@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (1.99.1 + aarch64-unknown-none)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.99.1
+          targets: aarch64-unknown-none
+          components: rustfmt, clippy
+
+      - name: Install QEMU (system aarch64)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-arm
+
+      # 交叉编译同时强制 missing_docs 与（Ferrocene 关闭时的）deny(warnings)
+      # 之外的常规警告：每个 crate 根都有 #![deny(missing_docs)]。
+      - name: Build hypervisor (cross-compile)
+        run: make build
+
+      # 主机侧纯逻辑单元测试：stage-2 构建器、分区、VM、调度器、IPC。
+      - name: Host unit tests
+        run: cargo test -p murus-hv-core
+
+      # doctest 强制：文档示例与代码脱节时构建直接失败。
+      - name: Doctests
+        run: cargo test --doc --workspace
+
+      # FP/SIMD/SVE 反汇编硬门禁（.text 段 0 条，退出码 0 才通过）。
+      - name: fp-audit gate
+        run: tools/fp-audit.sh
+
+      # 集成测试：make test-run 通过 semihosting SYS_EXIT 退出（QEMU 以 guest
+      # 退出码结束，0 = TEST PASS）。Linux 有 timeout 命令；加 30s 兜底防挂死。
+      - name: Integration test (make test-run)
+        run: timeout 30s make test-run 2>&1 | tee /tmp/test-run.log
+
+      # 断言：EL2 banner、至少 10 次切换、双 VM 计数器均出现、TEST PASS。
+      - name: Assert integration output
+        run: |
+          set -euo pipefail
+          grep -q "running at EL2" /tmp/test-run.log
+          grep -q "\[switch 1[01]\]" /tmp/test-run.log
+          grep -q "vm=0 counter=" /tmp/test-run.log
+          grep -q "vm=1 counter=" /tmp/test-run.log
+          grep -q "TEST PASS" /tmp/test-run.log
+          if grep -qiE "panic|unexpected sync trap|abort" /tmp/test-run.log; then
+            echo "unexpected panic/trap output" >&2
+            exit 1
+          fi

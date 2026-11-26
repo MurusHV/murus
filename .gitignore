@@ -1,0 +1,23 @@
+# Rust 构建产物
+/target/
+**/target/
+
+# 外部 Ferrocene 源码仓（独立 git 仓库，勿纳入 murus）
+/ferrocene/
+target-guest-stub/
+guest-stub.bin
+
+# 编辑器 / OS
+.DS_Store
+*.swp
+*~
+.idea/
+.vscode/
+
+# 链接器与工具生成物
+*.o
+*.elf
+
+# QEMU / 调试临时文件
+*.log
+gdb.log

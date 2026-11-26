@@ -1,0 +1,42 @@
+# Murus —— 车载 Rust Type-1 Hypervisor 的 Cargo workspace。
+#
+# 布局与 crate 边界见 doc/prompt-phase0.md §"Workspace 结构"与 ADR-002：
+#   hv-core            架构层（aarch64）但板级无关的核心：入口、stage-2、VM/上下文/调度、platform trait
+#   platform-qemu-virt QEMU virt 平台：内存布局常量、pl011、GICv3、EL2 物理定时器；产出最终 hypervisor 镜像
+#   guest-stub         嵌入的 EL1 bare-metal stub（单独 ELF，位置无关，被 include_bytes! 嵌入）
+#
+# 许可证与 crate 命名见 ADR-011：核心统一 Apache-2.0，内部 Cargo package 名用 murus-* 前缀。
+
+[workspace]
+resolver = "2"
+members = [
+    "crates/hv-core",
+    "crates/platform-qemu-virt",
+    "crates/guest-stub",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.99"
+license = "Apache-2.0"
+repository = "https://github.com/murus-hv/murus"
+authors = ["Murus contributors"]
+
+# 编码基线锁定见 rust-toolchain.toml（channel = "1.99.1"，对齐 Ferrocene 26.11）。
+# MSRV 契约（rust-version）只是文档性补充，真正的版本锁定由 rust-toolchain.toml 完成
+# （见 doc/ferrocene-certified-subset.md §6.1）。
+
+[workspace.lints.rust]
+# `ferrocene` 是本项目自定义 cfg：由各 crate 的 build.rs 试编译探测后自动打开。
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(ferrocene)'] }
+
+[profile.release]
+# CORE_CSTR_0020：必须 -C panic=abort（核心禁用 unwind）。
+panic = "abort"
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+
+[profile.dev]
+panic = "abort"

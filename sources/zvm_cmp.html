@@ -1,0 +1,774 @@
+﻿<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
+<!-- jsn_epic_pro 4.4.4 -->
+<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="zh-cn" lang="zh-cn" dir="ltr">
+<head><title>ZVM系统设计解析及典型Hypervisor对比分析-嵌入式与网络计算湖南省重点实验室</title><META Name="keywords" Content="嵌入式与网络计算湖南省重点实验室,系统,设计,解析,典型,对比,比分,分析,ZVM,Hypervisor" />
+<META Name="description" Content="引言汽车、航天、交通、电力等安全攸关的多OS混合部署场景对“确定性时延、强隔离、安全可靠、快速启动与可管理性”提出了高要求。以Linux为特权域（Domain0）的虚拟化架构常因跨特权级控制路径、上下文切换与I/O转发链路过长而引入额外开销与抖动，难以保证实时性。ZVM是一款以“RTOS原生虚拟化”为核心设计理念的Type 1 Hypervisor，将实时内核与虚拟化核心融合并运行于EL2层，以更短的控制路径、更少的代码规模与可预期的调..." />
+
+      
+  <meta http-equiv="content-type" content="text/html; charset=UTF-8" />
+  
+  <meta name="description" content="本室是在李仁发(Renfa Li)教授于2000年建立的&quot;计算机系统结构与工程&quot;研究室发展而来。建室初期只有一个教师，2个研究生。徐成博士是进入本室的第二个教师。到目前为止，本室已有教师12位、博士生16名、硕士生100余名，几年来发展迅速。2002年更名为&quot;嵌入式计算及系统&quot;实验室。为适应不断发展的需要，2005年10月更名为&quot;嵌入式系统及网络&quot;实验室。2013年更名为“嵌入式与网络计算湖南省重点实验室”。" />
+  <meta name="generator" content="Joomla! - Open Source Content Management" />
+    <link href="http://esnl.hnu.edu.cn/favicon.ico" rel="icon" type="image/x-icon" />
+  <link href="http://esnl.hnu.edu.cn/favicon.ico" rel="shortcut icon" type="image/x-icon" />
+  <!--
+  <title>指导老师</title>
+  <link href="/index.php/esnl-member/esnl-teacher?format=feed&amp;type=rss" rel="alternate" type="application/rss+xml" title="RSS 2.0" />
+  <link href="/index.php/esnl-member/esnl-teacher?format=feed&amp;type=atom" rel="alternate" type="application/atom+xml" title="Atom 1.0" />
+  <link href="templates/jsn_epic_pro/favicon.ico" rel="shortcut icon" type="image/vnd.microsoft.icon" /> -->
+  <link rel="stylesheet" href="../../dfiles/11215/media/system/css/modal.css" type="text/css" />
+  <link rel="stylesheet" href="../../dfiles/11215/components/com_imageshow/assets/css/style.css" type="text/css" />
+  <link rel="stylesheet" href="../../dfiles/11215/templates/system/css/system.css" type="text/css" />
+  <link rel="stylesheet" href="../../dfiles/11215/templates/system/css/general.css" type="text/css" />
+  <link rel="stylesheet" href="../../dfiles/11215/templates/jsn_epic_pro/css/template.css" type="text/css" />
+  <link rel="stylesheet" href="../../dfiles/11215/templates/jsn_epic_pro/css/template_blue.css" type="text/css" />
+  <link rel="stylesheet" href="../../dfiles/11215/templates/jsn_epic_pro/css/jsn_mobile.css" type="text/css" />
+  <link rel="stylesheet" href="../../dfiles/11215/templates/jsn_epic_pro/css/jsn_css3.css" type="text/css" />
+  <link rel="stylesheet" href="../../dfiles/21104/f4580091892f442f27361fdbea66ab2e_css.css" type="text/css" />
+  <link rel="stylesheet" href="../../dfiles/11215/plugins/jsnimageshow/themeclassic/assets/css/style.css" type="text/css" />
+  <link rel="stylesheet" href="../../dfiles/11215/plugins/jsnimageshow/themeclassic/assets/js/galleria/themes/classic/galleria.classic.css" type="text/css" />
+  <style type="text/css">
+#jsn-themeclassic-jsgallery-Lbh3P{
+                    width: 100%;
+                    background-color: #efefef;
+                    display:inline-table;}
+#jsn-themeclassic-jsgallery-Lbh3P .galleria-container {
+                    margin: 0 auto;
+                    padding: 0;
+                    background: #595959;
+                    border: 1px solid #cccccc;
+                    -webkit-border-radius: 0px;
+                    -moz-border-radius: 0px;
+                    border-radius: 0px;
+                    height: 250px;}
+#jsn-themeclassic-jsgallery-Lbh3P .galleria-container .galleria-stage{
+                    position: absolute;
+                    top:5%;
+                    bottom: 5%;
+                    left: 5%;
+                    right: 5%;
+                    overflow:hidden;}
+#jsn-themeclassic-jsgallery-Lbh3P .galleria-container .galleria-image-nav{
+                    position: absolute;
+                    top: 50%;
+                    margin-top: -62px;
+                    width: 100%;
+                    height: 62px;
+                    left: 0;}
+#jsn-themeclassic-jsgallery-Lbh3P .galleria-thumbnails .galleria-image {
+                    border: 2px solid rgba(255, 255, 255, 0.3);}
+#jsn-themeclassic-jsgallery-Lbh3P .galleria-thumbnails .galleria-image:hover {
+                    border: 2px solid #ff6200;
+                    filter: alpha(opacity=100);
+                    -moz-opacity: 1;
+                    -khtml-opacity: 1;
+                    opacity: 1;}
+#jsn-themeclassic-jsgallery-Lbh3P .galleria-thumbnails .active {
+                    border: 2px solid #ff6200;
+                    filter: alpha(opacity=100);
+                    -moz-opacity: 1;
+                    -khtml-opacity: 1;
+                    opacity: 1;}
+#jsn-themeclassic-jsgallery-Lbh3P .galleria-thumbnails  {
+                    height: 44px;}
+#jsn-themeclassic-jsgallery-Lbh3P .galleria-thumbnails-container{
+                    background-color: #000000;
+                    left: 0;
+                    right: 0;
+                    width: 100%;}
+#jsn-themeclassic-jsgallery-Lbh3P .galleria-thumbnails-list {
+                    margin-top: 5px;
+                    margin-left: 10px;
+                    margin-bottom: 5px;}
+#jsn-themeclassic-jsgallery-Lbh3P .galleria-carousel .galleria-thumbnails-list {
+                    margin-left: 30px;
+                    margin-right: 30px;}
+#jsn-themeclassic-jsgallery-Lbh3P .galleria-thumbnails .galleria-image {
+                    width: 60px;
+                    height: 40px;}
+#jsn-themeclassic-jsgallery-Lbh3P .galleria-thumbnails-container {
+                    height: 55px;
+                    bottom: 0;}
+#jsn-themeclassic-jsgallery-Lbh3P .galleria-info {
+                    color: #FFFFFF;
+                    display: none;
+                    position: absolute;
+                    text-align: left;
+                    top: 0;
+                    width: 100%;
+                    z-index: 4;
+                    left:0;}
+#jsn-themeclassic-jsgallery-Lbh3P .galleria-info .galleria-info-text {
+                    background: none repeat scroll 0 0 rgba(83, 51, 222, 0.7);
+                    padding: 12px;
+                    height: auto;}
+#jsn-themeclassic-jsgallery-Lbh3P .galleria-info .galleria-info-text .galleria-info-title{
+                    font-family: Verdana;
+font-size: 12px;
+font-weight: bold;
+text-align: left;
+color: #E9E9E9;}
+#jsn-themeclassic-jsgallery-Lbh3P .galleria-info .galleria-info-text .galleria-info-description{
+                    font-family: Arial;
+font-size: 11px;
+font-weight: normal;
+text-align: left;
+color: #AFAFAF;}
+#jsn-themeclassic-jsgallery-Lbh3P .galleria-info .galleria-info-text .galleria-info-image-link{
+                    font-family: Verdana;
+font-size: 11px;
+font-weight: bold;
+text-align: right;
+color: #E06614;}
+#jsn-themeclassic-jsgallery-Lbh3P .galleria-thumbnails-container .galleria-thumb-nav-right{
+                      background-position: -578px 10px;
+                      height: 55px;}
+#jsn-themeclassic-jsgallery-Lbh3P .galleria-thumbnails-container .galleria-thumb-nav-left{
+                      background-position: -495px 10px;
+                      height: 55px;}
+#jsn-themeclassic-jsgallery-Lbh3P .galleria-thumbnails-container .galleria-thumb-nav-left:hover{
+                       background-color: rgba(255, 255, 255, 0.3);}
+#jsn-themeclassic-jsgallery-Lbh3P .galleria-thumbnails-container .galleria-thumb-nav-right:hover{
+                       background-color: rgba(255, 255, 255, 0.3);}
+
+  </style>
+
+    <meta name="viewport" content="width=device-width" /><style type="text/css">
+    #jsn-page {
+        width: 1800px;}
+        
+    #jsn-pos-promo-left {
+        float: left;
+        width: 23%;
+        left: -100%;}
+    #jsn-pos-promo {
+        width: 100%;
+        left: 0;}
+    #jsn-pos-promo-right {
+        float: right;
+        width: 23%;}
+    
+    #jsn-content_inner {
+        right: 77%;}
+    #jsn-content_inner1 {
+        left: 77%;}
+        
+    #jsn-leftsidecontent {
+        float: left;
+        width: 23%;
+        left: -77%;}
+    #jsn-maincontent {
+        float: left;
+        width: 77%;
+        left: 23%;}
+    #jsn-rightsidecontent {
+        float: right;
+        width: 23%;}
+    
+    #jsn-pos-innerleft {
+        float: left;
+        width: 28%;
+        left: -100%;}
+    #jsn-centercol {
+        float: left;
+        width: 100%;
+        left: 0;}
+    #jsn-pos-innerright {
+        float: right;
+        width: 28%;}
+    
+        body.jsn-textstyle-business {
+            font-family: Arial, Helvetica, sans-serif;}
+        
+        body.jsn-textstyle-business h1,
+        body.jsn-textstyle-business h2,
+        body.jsn-textstyle-business h3,
+        body.jsn-textstyle-business h4,
+        body.jsn-textstyle-business h5,
+        body.jsn-textstyle-business h6,
+        body.jsn-textstyle-business #jsn-pos-mainmenu a,
+        body.jsn-textstyle-business #jsn-pos-mainmenu span,
+        body.jsn-textstyle-business #jsn-gotoplink,
+        body.jsn-textstyle-business .componentheading,
+        body.jsn-textstyle-business .contentheading {
+                font-family: 'Nobile', Verdana, Geneva, Arial, Helvetica, sans-serif;}
+        
+        body.jsn-textstyle-business.jsn-textsize-medium {
+            font-size: 75%;}
+    
+        div.jsn-modulecontainer ul.menu-mainmenu ul,
+        div.jsn-modulecontainer ul.menu-mainmenu ul li {
+            width: 200px;}
+        div.jsn-modulecontainer ul.menu-mainmenu ul ul {
+            margin-left: 199px;}
+        
+        div.jsn-modulecontainer ul.menu-sidemenu ul,
+        div.jsn-modulecontainer ul.menu-sidemenu ul li {
+            width: 200px;}
+        div.jsn-modulecontainer ul.menu-sidemenu li ul {
+            right: -200px;}
+        body.jsn-direction-rtl div.jsn-modulecontainer ul.menu-sidemenu li ul {
+            left: -200px;
+            right: auto;}
+        div.jsn-modulecontainer ul.menu-sidemenu ul ul {
+            margin-left: 199px;}
+        
+        .text-box,
+        .text-box-highlight,
+        .text-box-highlight:hover,
+        div[class*="box-"] div.jsn-modulecontainer_inner,
+        div[class*="solid-"] div.jsn-modulecontainer_inner,
+        div[class*="richbox-"] div.jsn-modulecontainer_inner,
+        div[class*="lightbox-"] div.jsn-modulecontainer_inner {
+            behavior: url(../../templates/jsn_epic_pro/includes/PIE.htc);}
+        .link-button {
+            zoom: 1;
+            position: relative;
+            behavior: url(../../templates/jsn_epic_pro/includes/PIE.htc);}
+         
+/* ===== 导航栏统一改版：深灰简约底 + 菜单居中 + 加粗大字号 ===== */
+/* 0. 导航文字专用字号（防止全局 span 规则把文字改回小字号） */
+#jsn-menu ul.menu-mainmenu li a,
+#jsn-menu ul.menu-mainmenu li span,
+#jsn-menu .my-nav-link {
+    font-family: "Microsoft YaHei", "微软雅黑", "SimHei", "黑体", sans-serif !important;
+    font-size: 17px !important;}
+
+/* 1. 深灰底：中性深灰蓝，无彩色边框，保持简约 */
+#jsn-menu {
+    background: #334155 !important;
+    border-top: 0 none !important;
+    border-bottom: 1px solid #1e293b !important;
+    padding: 6px 0 !important;
+    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.12) !important;}
+
+/* 2. 让导航容器占满整行，菜单才能真正居中 */
+#jsn-menu #jsn-pos-mainmenu {
+    float: none !important;
+    width: 100% !important;
+    margin: 0 !important;}
+
+#jsn-menu #jsn-pos-mainmenu .jsn-modulecontainer,
+#jsn-menu #jsn-pos-mainmenu .jsn-modulecontainer_inner,
+#jsn-menu #jsn-pos-mainmenu .jsn-modulecontent {
+    width: 100% !important;
+    float: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: none !important;
+    background-image: none !important;
+    border: 0 none !important;
+    box-shadow: none !important;}
+
+/* 3. 菜单横向排布并居中 */
+#jsn-menu ul.menu-mainmenu {
+    display: flex !important;
+    flex-wrap: wrap !important;
+    justify-content: center !important;
+    align-items: center !important;
+    gap: 4px !important;
+    padding: 0 12px !important;
+    margin: 0 !important;
+    clear: none !important;}
+
+#jsn-menu ul.menu-mainmenu > li {
+    float: none !important;
+    border-right: 0 none !important;}
+
+/* 4. 一级菜单项：白色粗体 + 半透明白胶囊悬停 */
+#jsn-menu ul.menu-mainmenu > li > a,
+#jsn-menu .my-nav-link {
+    display: block !important;
+    padding: 11px 20px !important;
+    border: 0 none !important;
+    border-radius: 8px !important;
+    color: #ffffff !important;
+    font-size: 17px !important;
+    font-weight: 700 !important;
+    line-height: 24px !important;
+    white-space: nowrap !important;
+    text-decoration: none !important;
+    transition: background-color 0.2s ease, color 0.2s ease;}
+
+#jsn-menu ul.menu-mainmenu > li > a:hover,
+#jsn-menu ul.menu-mainmenu > li.active > a,
+#jsn-menu ul.menu-mainmenu > li.current > a,
+#jsn-menu .my-nav-link:hover {
+    background-color: rgba(255, 255, 255, 0.14) !important;
+    box-shadow: none !important;
+    color: #ffffff !important;}
+
+/* 5. 下拉面板：白底圆角卡 */
+#jsn-menu ul.menu-mainmenu ul {
+    background: #ffffff !important;
+    border: 1px solid #e9edf3 !important;
+    border-radius: 12px !important;
+    box-shadow: 0 12px 28px rgba(16, 24, 40, 0.14) !important;
+    padding: 8px !important;
+    min-width: 190px !important;}
+
+#jsn-menu ul.menu-mainmenu ul li {
+    float: none !important;
+    width: 100% !important;
+    border: 0 none !important;}
+
+#jsn-menu ul.menu-mainmenu ul li a {
+    padding: 10px 16px !important;
+    border-radius: 8px !important;
+    color: #1f2937 !important;
+    font-size: 17px !important;
+    line-height: 24px !important;}
+
+/* 去掉模板自带的白箭头（在白色下拉面板上看不见） */
+#jsn-menu ul.menu-mainmenu ul li.parent > a {
+    background-image: none !important;}
+
+#jsn-menu ul.menu-mainmenu ul li:hover > a,
+#jsn-menu ul.menu-mainmenu ul li.active > a {
+    background-color: #eef4ff !important;
+    background-image: none !important;
+    color: #0056b3 !important;}
+
+/* 6. 去掉贯穿页面的左右两条 2px 黑色竖线 */
+#jsn-page {
+    border-left: 0 none !important;
+    border-right: 0 none !important;}
+
+        </style>    <!-- html5.js for IE less than 9 -->
+    <!--[if lt IE 9]>
+    <script src="../../dfiles/29559/svn/trunk/html5.js"></script>
+    <![endif]-->
+
+    <!-- css3-mediaqueries.js for IE less than 9 -->
+    <!--[if lt IE 9]>
+    <script src="../../dfiles/48034/svn/trunk/css3-mediaqueries.js"></script>
+    <![endif]-->
+<!--Announced by Visual SiteBuilder 9-->
+<link rel="stylesheet" type="text/css" href="../../_sitegray/_sitegray_d.css" />
+<script language="javascript" src="../../_sitegray/_sitegray.js"></script>
+<!-- CustomerNO:7765626265723230747a475d51535742000000004256 -->
+<link rel="stylesheet" type="text/css" href="../../content.vsb.css" />
+<script type="text/javascript" src="/system/resource/js/counter.js"></script>
+<script type="text/javascript">_jsq_(1002,'/content.jsp',2980,1453667000)</script>
+</head>
+<body id="jsn-master" class="jsn-textstyle-business jsn-textsize-medium jsn-color-blue jsn-direction-ltr jsn-specialfont jsn-css3 jsn-mobile">
+    <div id="jsn-page">
+            <div id="jsn-header">
+            <div id="jsn-logo">
+            <h1 class="jsn-topheading">嵌入式与网络计算湖南省重点实验室 - </h1><a href="../../" title=""><img src="../../main_images/logo_lab.png" alt="" id="jsn-logo-mobile" /><img src="../../dfiles/11215/templates/jsn_epic_pro/images/logo_lab.png" alt="" id="jsn-logo-desktop" style="width: 1150px; height: auto;" /></a>          </div>
+            <div id="jsn-headerright">
+                        </div>
+            <div class="clearbreak"></div>
+        </div>
+        <div id="jsn-body">
+                    <div id="jsn-menu">
+                            <div id="jsn-pos-mainmenu">
+                    <div class=" jsn-modulecontainer"><div class="jsn-modulecontainer_inner"><div class="jsn-modulecontent">
+<ul class="menu-mainmenu menu-iconmenu menu-richmenu">
+
+<li class="my-nav-item">
+    <a href="../../index.htm" class="my-nav-link">
+        <span>首页</span>
+    </a>
+</li>
+<li class="my-nav-item">
+    <a href="../../labinfo.htm" class="my-nav-link">
+        <span>实验室简介</span>
+    </a>
+</li>
+<li class="my-nav-item">
+    <a href="../../syscy/zdls.htm" class="my-nav-link">
+        <span>实验室成员</span>
+    </a>
+</li>
+<li class="my-nav-item">
+    <a href="../1038/2481.htm" class="my-nav-link">
+        <span>研究领域</span>
+    </a>
+</li>
+<li class="my-nav-item">
+    <a href="../1160/2490.htm" class="my-nav-link">
+        <span>技术产品</span>
+    </a>
+</li>
+<li class="my-nav-item">
+    <a href="../1027/2482.htm" class="my-nav-link">
+        <span>学术论文</span>
+    </a>
+</li>
+<li class="my-nav-item">
+    <a href="" class="my-nav-link">
+        <span>汽车电子</span>
+    </a>
+</li>
+<li class="my-nav-item">
+    <a href="../1175/2560.htm" class="my-nav-link">
+        <span>openEuler技术小组</span>
+    </a>
+</li>
+<li class="my-nav-item">
+    <a href="../1164/2529.htm" class="my-nav-link">
+        <span>Zephyr RTOS会员</span>
+    </a>
+</li>
+<li class="my-nav-item">
+    <a href="http://esnl.hnu.edu.cn/zvm/" class="my-nav-link">
+        <span>ZVM RTOS</span>
+    </a>
+</li>
+<li class="my-nav-item">
+    <a href="../1032/1025.htm" class="my-nav-link">
+        <span>关于我们</span>
+    </a>
+</li>
+
+</ul><div class="clearbreak"></div></div></div></div>
+                </div>
+                
+                      <span id="jsn-desktopswitch">
+                    <a href="../../?jsn_setmobile=no"></a>
+                </span>
+                <span id="jsn-mobileswitch">
+                    <a href="../../?jsn_setmobile=yes"></a>
+                </span>
+                
+                      <div id="jsn-sitetoolspanel"> </div>
+                        <div class="clearbreak"></div>
+            </div>
+                    <div id="jsn-content-top" class="">
+                <div id="jsn-promo">
+                                <div id="jsn-pos-promo">
+                        <div class=" jsn-modulecontainer"><div class="jsn-modulecontainer_inner"><div><div><div class="jsn-modulecontent"><!-- JSN IMAGESHOW FREE 4.5.5 - Theme Classic 1.2.1 --><div class="jsn-container"><div class="jsn-gallery"><div id="jsn-themeclassic-jsgallery-Lbh3P"><div id="jsn-themeclassic-galleria-Lbh3P">
+
+<a href="http://esnl.hnu.edu.cn/main_images/hnu.jpg">
+<img title="1.jpg" alt="" src="../../dfiles/11215/images/jsn_is_thumbs/images/sampledata/14562/hun.jpg" /></a>
+<!--
+<a href="http://esnl.hnu.edu.cn/main_images/1.jpg">
+<img title="1.jpg" alt="" src="dfiles/11215/images/jsn_is_thumbs/images/sampledata/14562/1.jpg" /></a>
+<a href="http://esnl.hnu.edu.cn/main_images/2.jpg">
+<img title="2.jpg" alt="" src="dfiles/11215/images/jsn_is_thumbs/images/sampledata/14562/2.jpg" /></a>
+<a href="http://esnl.hnu.edu.cn/main_images/3.jpg">
+<img title="3.jpg" alt="" src="dfiles/11215/images/jsn_is_thumbs/images/sampledata/14562/3.jpg" /></a>
+<a href="http://esnl.hnu.edu.cn/main_images/4.jpg">
+<img title="4.jpg" alt="" src="dfiles/11215/images/jsn_is_thumbs/images/sampledata/14562/4.jpg" /></a>
+<a href="http://esnl.hnu.edu.cn/main_images/5.jpg">
+<img title="5.jpg" alt="" src="dfiles/11215/images/jsn_is_thumbs/images/sampledata/14562/5.jpg" /></a>
+<a href="http://esnl.hnu.edu.cn/main_images/6.jpg">
+<img title="6.jpg" alt="" src="dfiles/11215/images/jsn_is_thumbs/images/sampledata/14562/6.jpg" /></a>
+-->
+
+</div></div><div class="jsn-themeclassic-seocontent">
+<p><a href="http://www.joomlashine.com" title="Joomla gallery">Joomla gallery</a> by joomlashine.com</p>
+<div><p>Main Promo Images</p><p></p><ul><li><p>1.jpg</p><p><a href="http://localhost/joomla/images/sampledata/Main Promo Images/1.jpg">http://localhost/joomla/images/sampledata/Main Promo Images/1.jpg</a></p></li><li><p>2.jpg</p><p><a href="http://localhost/joomla/images/sampledata/Main Promo Images/2.jpg">http://localhost/joomla/images/sampledata/Main Promo Images/2.jpg</a></p></li><li><p>3.jpg</p><p><a href="http://localhost/joomla/images/sampledata/Main Promo Images/3.jpg">http://localhost/joomla/images/sampledata/Main Promo Images/3.jpg</a></p></li><li><p>4.jpg</p><p><a href="http://localhost/joomla/images/sampledata/Main Promo Images/4.jpg">http://localhost/joomla/images/sampledata/Main Promo Images/4.jpg</a></p></li><li><p>5.jpg</p><p><a href="http://localhost/joomla/images/sampledata/Main Promo Images/5.jpg">http://localhost/joomla/images/sampledata/Main Promo Images/5.jpg</a></p></li><li><p>6.jpg</p><p><a href="http://localhost/joomla/images/sampledata/Main Promo Images/6.jpg">http://localhost/joomla/images/sampledata/Main Promo Images/6.jpg</a></p></li></ul></div></div>
+</div></div><div class="clearbreak"></div></div></div></div></div></div>
+                    </div>
+                                   
+                            <div class="clearbreak"></div>
+                </div>
+                        </div>
+                    <div id="jsn-content" class="jsn-hasleft ">
+                <div id="jsn-content_inner"><div id="jsn-content_inner1"><div id="jsn-content_inner2"><div id="jsn-content_inner3"><div id="jsn-content_inner4"><div id="jsn-content_inner5"><div id="jsn-content_inner6"><div id="jsn-content_inner7">
+                    <div id="jsn-maincontent">
+                        <div id="jsn-centercol">
+                            <div id="jsn-centercol_inner">
+                                        <div id="jsn-pos-breadcrumbs">
+                                    <span class="breadcrumbs pathway clearafter ">
+<span class="showHere">目前的位置: </span>
+
+                <a href="../../index.htm">首页</a>
+                <a href="../../index/sysxw.htm">实验室新闻</a>
+                <span class="current">正文</span>
+</span>
+                                </div>
+                                        <div id="jsn-mainbody-content">
+                                            <div id="jsn-mainbody">
+                                        
+<div id="system-message-container">
+</div>
+                                        <div class="com-content ">
+    
+<script language="javascript" src="/system/resource/js/dynclicks.js"></script><script language="javascript" src="../../_dwr/interface/NewsvoteDWR.js"></script><script language="javascript" src="../../_dwr/engine.js"></script><script language="javascript" src="/system/resource/js/news/newscontent.js"></script><LINK href="/system/resource/js/photoswipe/3.0.5.1/photoswipe.css" type="text/css" rel="stylesheet"><script language="javascript" src="/system/resource/js/photoswipe/3.0.5.1/klass.min.js"></script><script language="javascript" src="/system/resource/js/ajax.js"></script><form name="_newscontent_fromname">
+    <script language="javascript" src="/system/resource/js/jquery/jquery-latest.min.js"></script>
+
+<div style="    width: calc(100% - 48px);    max-width: 1200px;    margin: 24px auto;    padding: 24px 20px;    box-sizing: border-box;    background: #fff;">
+        <header style="text-align: center;">
+            <h1 style="font-weight:bold; text-align: center; font-size: 36px; font-weight: 700;">
+                ZVM系统设计解析及典型Hypervisor对比分析
+            </h1>
+
+            <div style="font-size: 18px;">
+                    &nbsp;
+            </div>
+
+            <div style="font-size: 18px;">
+                日期：2026年03月03日
+            </div>
+        </header>
+
+        <hr>
+
+
+
+        <div id="vsb_content">
+            <div class="v_news_content">
+<p><br></p>
+<p style="line-height: 2em;"><span style="color: rgb(0, 112, 192); font-size: 18px;"><strong><span style="color: rgb(0, 112, 192); font-family: 微软雅黑, &quot;Microsoft YaHei&quot;;">引言</span></strong></span></p>
+<p style="line-height: 2em;"><span style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;"><span leaf="" style="visibility: visible;">汽车、航天、交通、电力</span><span style="visibility: visible;">等</span><span leaf="" style="visibility: visible;">安全攸关的多OS</span><span style="visibility: visible;">混合部署</span><span style="visibility: visible;">场景对</span><span style="visibility: visible;">“</span><span style="visibility: visible;">确定性时延、强隔离、安全</span><span leaf="" style="visibility: visible;">可靠</span><span style="visibility: visible;">、快速启动与可管理性</span><span style="visibility: visible;">”</span><span style="visibility: visible;">提出了高要求。以</span><span style="visibility: visible;">Linux</span><span style="visibility: visible;">为特权域（</span><span style="visibility: visible;">Domain0</span><span style="visibility: visible;">）的虚拟化架构常因跨特权级控制路径、上下文切换与</span><span style="visibility: visible;">I/O</span><span style="visibility: visible;">转发链路过长而引入额外开销与抖动，难以</span><span leaf="" style="visibility: visible;">保证</span><span style="visibility: visible;">实时性。</span><span style="visibility: visible;">ZVM</span><span style="visibility: visible;">是一款以</span><span style="visibility: visible;">“RTOS</span><span style="visibility: visible;">原生虚拟化</span><span style="visibility: visible;">”</span><span style="visibility: visible;">为核心设计理念的Type 1 Hypervisor，将实时内核与虚拟化核心融合并运行于</span><span style="visibility: visible;">EL2</span><span style="visibility: visible;">层，以更短的控制路径、更少的代码规模与可预期的调度</span><span style="visibility: visible;">/</span><span style="visibility: visible;">中断行为，为<span class="" link-id="link-1772967511235-0.8082357543791834">嵌入式实时系统</span>提供面向工程落地的多OS混合部署底座。本文对</span><span style="visibility: visible;">ZVM</span><span style="visibility: visible;">的关键系统设计进行解析，并与</span><span style="visibility: visible;">Xen</span><span style="visibility: visible;">、</span><span style="visibility: visible;">Xvisor</span><span style="visibility: visible;">、</span><span style="visibility: visible;">Jailhouse</span><span style="visibility: visible;">、</span><span style="visibility: visible;">QNX Hypervisor</span><span style="visibility: visible;">等典型Hypervisor方案从架构设计、内核隔离方式、外设虚拟化、工具链及测试系统等维度进行对比，最后给出</span><span style="visibility: visible;">ZVM-RK3588</span><span style="visibility: visible;">发行版运行RTOS时的性能指标数据。</span></span></p>
+<p style="margin-bottom: 16px; line-height: 2em;"><span style="font-size: 18px; color: rgb(0, 112, 192);"><strong><span style="font-size: 18px; font-family: 微软雅黑, &quot;Microsoft YaHei&quot;;">一、ZVM系统设计解析</span></strong></span></p>
+<p style="margin-bottom: 16px; line-height: 2em;"><strong><span style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">1. 架构：RTOS原生虚拟化一体化架构</span></strong></p>
+<p style="line-height: 2em;"><span style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;"><span style="visibility: visible;">Xen</span><span style="visibility: visible;">与</span><span style="visibility: visible;">Jailhouse</span><span style="visibility: visible;">等</span><span style="visibility: visible;">Hypervisor</span><span style="visibility: visible;">在启动与管理流程中通常需要依赖运行于</span><span style="visibility: visible;">EL1</span><span style="visibility: visible;">层的</span><span style="visibility: visible;">Linux</span><span style="visibility: visible;">（特权域</span><span style="visibility: visible;">/Domain0</span><span style="visibility: visible;">）完成硬件</span><span leaf="" style="visibility: visible;">与系统</span><span style="visibility: visible;">初始化，</span><span style="visibility: visible;">Hypervisor</span><span style="visibility: visible;">运行于</span><span style="visibility: visible;">EL2层</span><span style="visibility: visible;">，二者跨特权级交互会引入额外的上下文切换与控制路径开销，从而限制性能上界并放大时延抖动。</span></span></p>
+<p style="line-height: 2em;"><span style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;"><span style="visibility: visible;">ZVM</span><span style="visibility: visible;">采用</span><span leaf="" style="visibility: visible;">了</span><span style="visibility: visible;">完全抛弃</span><span style="visibility: visible;">Domain0</span><span leaf="" style="visibility: visible;">的</span><span style="visibility: visible;">“RTOS</span><span style="visibility: visible;">内核</span><span style="visibility: visible;"> + </span><span style="visibility: visible;">原生虚拟化</span><span style="visibility: visible;">”</span><span style="visibility: visible;">的融合设计</span><span leaf="" style="visibility: visible;">，</span><span style="visibility: visible;">由实时内核自身完成硬件</span><span leaf="" style="visibility: visible;">与系统</span><span style="visibility: visible;">初始化并启动</span><span style="visibility: visible;">ZVM</span><span style="visibility: visible;">及客户</span><span style="visibility: visible;">OS</span><span leaf="" style="visibility: visible;">。</span><span style="visibility: visible;"><span leaf="" style="visibility: visible;">无论处理器支持VHE还是nVHE，实时内核与虚拟化核心均统一集成并运行于EL2 层，这正是依靠ZVM中自研的HyperVHE（超级VHE）统一了VHE与nVHE。相比之下，QNX Hypervisor与KVM仅在支持VHE的处理器上才能实现全栈 EL2 运行，在 nVHE 模式下的</span><span style="visibility: visible;"><span leaf="" data-pm-slice="1 1 [&quot;para&quot;,{&quot;tagName&quot;:&quot;p&quot;,&quot;attributes&quot;:{&quot;style&quot;:&quot;margin-bottom: 16px;line-height: 1.6em;&quot;},&quot;namespaceURI&quot;:&quot;http://www.w3.org/1999/xhtml&quot;},&quot;node&quot;,{&quot;tagName&quot;:&quot;span&quot;,&quot;attributes&quot;:{&quot;lang&quot;:&quot;EN-US&quot;},&quot;namespaceURI&quot;:&quot;http://www.w3.org/1999/xhtml&quot;}]" style="visibility: visible;">初始化</span></span><span leaf="" style="visibility: visible;">内核仍需运行于EL1</span><span style="visibility: visible;"><span leaf="" data-pm-slice="1 1 [&quot;para&quot;,{&quot;tagName&quot;:&quot;p&quot;,&quot;attributes&quot;:{&quot;style&quot;:&quot;margin-bottom: 16px;line-height: 1.6em;&quot;},&quot;namespaceURI&quot;:&quot;http://www.w3.org/1999/xhtml&quot;},&quot;node&quot;,{&quot;tagName&quot;:&quot;span&quot;,&quot;attributes&quot;:{&quot;lang&quot;:&quot;EN-US&quot;},&quot;namespaceURI&quot;:&quot;http://www.w3.org/1999/xhtml&quot;}]" style="visibility: visible;">层</span></span><span leaf="" style="visibility: visible;">。</span></span><span style="visibility: visible;">ZVM</span><span leaf="" style="visibility: visible;">所采用的</span><span style="visibility: visible;">RTOS</span><span style="visibility: visible;">原生虚拟化一体化架构</span><span leaf="" style="visibility: visible;">具备如下优势：</span></span></p>
+<ul class=" list-paddingleft-2" style="list-style-type: disc;">
+ <li><p style="line-height: 2em;"><strong><span style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">代码规模小</span></strong><span style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">：ZVM实时内核与虚拟化核心代码量＜4万行；包含BSP等子系统总代码量＜10万行。</span></p></li>
+ <li><p style="line-height: 2em;"><strong><span style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">启动快</span></strong><span style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">：上电到ZVM启动＜600 ms；上电到ZVM启动再到客户RTOS启动＜3秒。</span></p></li>
+ <li><p style="line-height: 2em;"><strong><span style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">性能优</span></strong><span style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">：相较业界公认性能优异的Jailhouse，ZVM整体性能提升＞30%，显著改善ARMv8.0虚拟化性能瓶颈。</span></p></li>
+ <li><p style="line-height: 2em;"><strong><span style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">高效通信</span></strong><span style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">：自研Zshm共享内存框架，读写区域无需加锁，在高并发下保持可预期性能；客户RTOS间端到端通信时延＜10 µs。</span></p></li>
+ <li><p style="line-height: 2em;"><strong><span style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">高精度同步</span></strong><span style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">：基于Zshm实现客户OS时间同步，同步耗时＜200 µs，同步精度＜10 ns。</span></p></li>
+</ul>
+<p style="line-height: 2em;"><span style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;"></span></p>
+<p style="text-align: center"><img src="/__local/4/FB/FB/D5611FCFC84E2B5ACED8703B417_D84500BA_5B0E.png" width="500" alt="5B0E" vsbhref="vurl" vurl="/_vsl/4FBFBD5611FCFC84E2B5ACED8703B417/D84500BA/5B0E" vheight="" vwidth="500" orisrc="/__local/4/FB/FB/D5611FCFC84E2B5ACED8703B417_D84500BA_5B0E.png" class="img_vsb_content"></p>
+<p style="line-height: 2em; text-align: center;"><strong><span style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">图1 RTOS原生虚拟化架构</span></strong><br></p>
+<p><br></p>
+<p style="line-height: 2em;"><strong><span style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">2. 内核：独占核心的隔离多内核形态</span></strong></p>
+<p style="line-height: 2em;"><span leaf="" style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">Xen</span><span leaf="" style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">、</span><span leaf="" style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">Xvisor</span><span leaf="" style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">等</span><span leaf="" style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">Hypervisor</span><span leaf="" style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">与客户</span><span leaf="" style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">OS</span><span leaf="" style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">内核共享物理</span><span leaf="" style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">CPU</span><span leaf="" style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">，调度与中断处理在同一核心上交替执行，在高负载或异常场景下可能引发抖动甚至异常传播：</span><span leaf="" style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">1</span><span leaf="" style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">）</span><span leaf="" style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">客户</span><span leaf="" style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">OS</span><span leaf="" style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">内核崩溃后</span><span leaf="" style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">CPU</span><span leaf="" style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">进入异常状态，</span><span leaf="" style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">Hypervisor</span><span leaf="" style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">仍可能被调度到该</span><span leaf="" style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">CPU</span><span leaf="" style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">核心而功能受损；</span><span leaf="" style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">2</span><span leaf="" style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">）</span><span leaf="" style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">客户</span><span leaf="" style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">OS</span><span leaf="" style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">也可能被</span><span leaf="" style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">Hypervisor</span><span leaf="" style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">抢占，导致实时性能下降</span><span leaf="" style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">；</span><span leaf="" style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">3</span><span leaf="" style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">）</span><span leaf="" style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">Xen</span><span leaf="" style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">通过</span><span leaf="" style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">Domain0</span><span leaf="" style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">管理客户</span><span leaf="" style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">OS</span><span leaf="" style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">的全生命周期，管理路径横跨</span><span leaf="" style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">EL1</span><span leaf="" style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">（</span><span leaf="" style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">Linux</span><span leaf="" style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">）和</span><span leaf="" style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">EL2</span><span leaf="" style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">（</span><span leaf="" style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">Hypervisor</span><span leaf="" style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">）两个特权层，</span><span leaf="" style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">导致路径过长、频繁上下文切换和实时性下降。</span></p>
+<p style="line-height: 2em;"><span leaf="" style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;"><span style="line-height: 1.6em;">ZVM为自身分配独立的物理CPU核心</span><span style="line-height: 1.6em;">，</span><span style="line-height: 1.6em;">各客户OS默认采用1V1静态绑核机制（每个客户OS独占一颗物理CPU核心）。由于各内核独占不同物理CPU，避免了调度竞争，从而保障</span><span style="line-height: 1.6em;">内核</span><span style="line-height: 1.6em;">隔离性与时间确定性。当某一客户OS内核崩溃时，异常仅被限制在其所属</span><span style="line-height: 1.6em;">CPU</span><span style="line-height: 1.6em;">核心内，不影响ZVM及其他客户OS的正常运行。此外，客户OS全生命周期管理内聚于EL2层的ZVM内部，控制路径无需经过EL1层，从而缩短管理链路并提升系统可预期性。</span></span></p>
+<p style="line-height: 2em;"><span style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;"></span></p>
+<p style="text-align: center"><img src="/__local/6/73/A6/00733A967E2B98D007B596B6284_CEDE18E7_783F.png" width="500" alt="783F" vsbhref="vurl" vurl="/_vsl/673A600733A967E2B98D007B596B6284/CEDE18E7/783F" vheight="" vwidth="500" orisrc="/__local/6/73/A6/00733A967E2B98D007B596B6284_CEDE18E7_783F.png" class="img_vsb_content"></p>
+<p style="line-height: 2em; text-align: center;"><strong><span style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">图2 ZVM绑核与多内核隔离</span></strong><br></p>
+<p><br></p>
+<p style="line-height: 2em;"><strong><span style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">3. 外设：内置外设虚拟化框架</span></strong></p>
+<p style="line-height: 2em;"><span style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;"><span leaf="">在</span><span leaf="">Xen</span><span leaf="">、</span><span leaf="">Jailhouse</span><span leaf="">等方案中，</span><span leaf="">用于</span><span leaf="">外设共享服务</span><span leaf="">的外设虚拟化框架</span><span leaf="">（例如</span><span leaf="">VirtIO</span><span leaf="">后端）常依赖</span><span leaf="">Domain0</span><span leaf="">协同实现。外设初始化、数据转发与中断处理通常沿</span><span leaf="">“</span><span leaf="">物理外设</span><span leaf=""> → Domain0 → Hypervisor → </span><span leaf="">客户</span><span leaf="">OS”</span><span leaf="">的多级链路传递</span><span leaf="">（如图</span><span leaf="">3 (a)</span><span leaf="">）</span><span leaf="">，链路跨越</span><span leaf="">EL1</span><span leaf="">与</span><span leaf="">EL2两层</span><span leaf="">，增加了端到端时延，并放大抖动。</span></span></p>
+<p style="line-height: 2em;"><span style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;"><span leaf="">ZVM</span><span leaf="">将外设后端集成在自身内部</span><span leaf="">（如图</span><span leaf="">3 (b</span><span leaf="">)</span><span leaf="">）</span><span leaf="">，使外设管理、数据处理与中断处理均在</span><span leaf="">EL2</span><span leaf="">层完成，</span><span leaf="">I/O</span><span leaf="">与中断路径不再经过位于EL1层的</span><span leaf="">Domain0</span><span leaf="">，从而显著缩短关键路径并消除对</span><span leaf="">Linux</span><span leaf="">的依赖。</span><span leaf="">此外，</span><span leaf="">ZVM在外设虚拟化框架中引入中断同步与冗余等机制，即使在外设高频中断触发场景下也能保证中断不漏发。测试结果表明，内置<span class="" link-id="link-1772967511237-0.6887007947390524">VirtIO</span>后端的性能损耗小于5%，端到端中断响应时间小于10微秒。</span></span></p>
+<p style="line-height: 2em;"><span style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;"></span></p>
+<p style="text-align: center"><img src="/__local/D/5B/FA/4A11971A60A2ECE2811ED51ACAE_47846057_49C8.png" width="601" vsbhref="vurl" vurl="/_vsl/D5BFA4A11971A60A2ECE2811ED51ACAE/47846057/49C8" vheight=" 258px" vwidth=" 601px" height="258" orisrc="/__local/D/5B/FA/4A11971A60A2ECE2811ED51ACAE_47846057_49C8.png" class="img_vsb_content" style="width: 601px; height: 258px;"></p>
+<p style="line-height: 2em; text-align: center;"><strong><span style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">图3 VirtIO后端处于Domain0与内置于Hypervisor的对比</span></strong></p>
+<p><br></p>
+<p style="line-height: 2em;"><strong><span style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">4. 工具：可视化管理工具VisualZVM</span></strong></p>
+<p style="line-height: 2em;"><span style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;"><span leaf="">VisualZVM</span><span leaf="">是</span><span leaf="">ZVM</span><span leaf="">配套的可视化管理工具，集烧录、交互、调试与测试于一体。</span><span leaf="">VisualZVM</span><span leaf="">运行于</span><span leaf="">PC</span><span leaf="">端，</span><span leaf="">ZVM</span><span leaf="">运行于嵌入式板卡端，二者在功能上紧密协同、在体系结构上相互独立。为兼顾管理效率与可靠性，两者采用以太网与串口双通道通信：以太网用于传输ZVM的状态数据与控制指令（资源管理、性能监控等），串口用于ZVM日志输出与异常调试的兜底保障。</span><span leaf="">VisualZVM</span><span leaf="">不参与</span><span leaf="">ZVM</span><span leaf="">执行路径，即便管理工具崩溃或通信中断，</span><span leaf="">ZVM</span><span leaf="">仍可独立稳定运行。主要能力如下：</span></span></p>
+<ul class=" list-paddingleft-2" style="list-style-type: disc;">
+ <li><p style="line-height: 2em;"><span style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;"><span leaf="">客户</span><span leaf="">OS内核的可视化管理：</span><span leaf="">包括创建、启动、暂停到删除的<span textstyle="">全生命周期管理</span>，支持对客户OS的</span><span leaf="">SMP</span><span leaf="">与</span><span leaf="">AMP</span><span leaf="">等多核分配模式。</span></span></p></li>
+ <li><p style="line-height: 2em;"><span style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;"><span textstyle="">客户OS外设的可视化管理：</span>呈现外设类型及其虚拟化方式（完全虚拟化、半虚拟化等）。</span></p></li>
+ <li><p style="line-height: 2em;"><span style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;"><span leaf="">客户OS的状态实时监控：实时展示客户</span><span leaf="">OS的</span><span leaf=""><span textstyle="">资源分配</span>（</span><span leaf="">CPU</span><span leaf="">核、内存、虚拟外设）<span textstyle="">与运行指标</span>（</span><span leaf="">CPU</span><span leaf="">利用率、中断数量、缓存命中率、时间同步精度等），实现配置与状态统一展示。</span></span></p></li>
+</ul>
+<p><br></p>
+<p style="line-height: 2em;"><span style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;"></span></p>
+<p style="text-align: center"><img src="/__local/1/64/A4/1C5DA6F442C78F387969C959025_4AB155D0_3E2A1.png" width="500" alt="3E2A1" vsbhref="vurl" vurl="/_vsl/164A41C5DA6F442C78F387969C959025/4AB155D0/3E2A1" vheight="" vwidth="500" orisrc="/__local/1/64/A4/1C5DA6F442C78F387969C959025_4AB155D0_3E2A1.png" class="img_vsb_content"></p>
+<p style="line-height: 2em; text-align: center;"><strong><span style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">图4 可视化管理工具VisualZVM</span></strong><br></p>
+<p><br></p>
+<p style="line-height: 2em;"><strong><span style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">5. 测试：自动化测试系统</span></strong></p>
+<p style="line-height: 2em;"><span style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;"><span leaf="">ZVM</span><span leaf="">通过</span><span leaf="">VisualZVM</span><span leaf="">提供自动化测试支持。测试程序集成于</span><span leaf="">ZVM</span><span leaf="">内部，并向</span><span leaf="">VisualZVM开放</span><span leaf="">标准化测试命令接口。测试程序基于预定义执行序列模拟典型运行场景，对关键模块进行白盒测试与验证。</span><span leaf="">VisualZVM</span><span leaf="">通过交互按钮向</span><span leaf="">ZVM</span><span leaf="">发送测试指令触发测试流程，</span><span leaf="">ZVM</span><span leaf="">按指令调用内部对应的测试程序执行并统计结果，再通过串口输出并在</span><span leaf="">VisualZVM</span><span leaf="">端展示</span><span leaf="" data-pm-slice="1 1 [&quot;para&quot;,{&quot;tagName&quot;:&quot;p&quot;,&quot;attributes&quot;:{&quot;style&quot;:&quot;margin-bottom: 16px;line-height: 1.6em;&quot;},&quot;namespaceURI&quot;:&quot;http://www.w3.org/1999/xhtml&quot;},&quot;node&quot;,{&quot;tagName&quot;:&quot;span&quot;,&quot;attributes&quot;:{&quot;lang&quot;:&quot;EN-US&quot;},&quot;namespaceURI&quot;:&quot;http://www.w3.org/1999/xhtml&quot;}]">统计</span><span leaf="" data-pm-slice="1 1 [&quot;para&quot;,{&quot;tagName&quot;:&quot;p&quot;,&quot;attributes&quot;:{&quot;style&quot;:&quot;margin-bottom: 16px;line-height: 1.6em;&quot;},&quot;namespaceURI&quot;:&quot;http://www.w3.org/1999/xhtml&quot;},&quot;node&quot;,{&quot;tagName&quot;:&quot;span&quot;,&quot;attributes&quot;:{&quot;lang&quot;:&quot;EN-US&quot;},&quot;namespaceURI&quot;:&quot;http://www.w3.org/1999/xhtml&quot;}]">结果</span><span leaf="">。测试覆盖</span><span leaf="">VirtIO</span><span leaf="">、</span><span leaf="">Zshm</span><span leaf="">通信、</span><span leaf="">vCPU</span><span leaf="">调度、客户</span><span leaf="">OS</span><span leaf="">生命周期管理、中断处理、系统性能与自恢复机制等（见表</span><span leaf="">1</span><span leaf="">）。</span></span></p>
+<p style="line-height: 2em; text-align: center;"><strong><span style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">表1 ZVM支持的自动化测试项</span></strong></p>
+<p style="text-align: center"><img src="/__local/9/B5/5F/642F6B64BCA46341BA93E073FBE_B456DB5F_12960.png" width="500" alt="12960" vsbhref="vurl" vurl="/_vsl/9B55F642F6B64BCA46341BA93E073FBE/B456DB5F/12960" vheight="" vwidth="500" orisrc="/__local/9/B5/5F/642F6B64BCA46341BA93E073FBE_B456DB5F_12960.png" class="img_vsb_content"></p>
+<p style="line-height: 2em;"><span style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;"> &nbsp; &nbsp;</span></p>
+<p><br></p>
+<p><br></p>
+<p style="line-height: 2em;"><span style="font-size: 18px; color: rgb(0, 112, 192);"><strong><span style="font-size: 18px; font-family: 微软雅黑, &quot;Microsoft YaHei&quot;;">二、ZVM与典型Hypervisor能力对照</span></strong></span></p>
+<p style="line-height: 2em;"><span style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;"><span leaf="">表</span><span leaf="">2</span><span leaf="">从系统依赖、隔离方式、外设虚拟化与工程化能力等维度对比多种Hypervisor方案。图中可以看出ZVM与QNX Hypervisor在系统设计上的理念是一致的。</span></span></p>
+<p style="line-height: 2em; text-align: center;"><strong><span style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">表2 ZVM与典型Hypervisor能力对照</span></strong></p>
+<p style="text-align: center"><img src="/__local/8/6E/23/F68819F27038F1648BC097DB628_B5BB9ABF_D9B0.png" width="500" alt="D9B0" vsbhref="vurl" vurl="/_vsl/86E23F68819F27038F1648BC097DB628/B5BB9ABF/D9B0" vheight="" vwidth="500" orisrc="/__local/8/6E/23/F68819F27038F1648BC097DB628_B5BB9ABF_D9B0.png" class="img_vsb_content"></p>
+<p style="line-height: 2em;"><span style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">&nbsp; &nbsp;&nbsp;</span></p>
+<p><br></p>
+<p style="line-height: 2em;"><span style="font-size: 18px; color: rgb(0, 112, 192);"><strong><span style="font-size: 18px; font-family: 微软雅黑, &quot;Microsoft YaHei&quot;;">三、ZVM-RK3588发行版性能测试结果</span></strong></span></p>
+<p style="line-height: 2em;"><span style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">表3给出了ZVM-RK3588发行版承载运行客户RTOS时的性能测试结果。该结果用于表征客户RTOS在虚拟化运行环境下的中断响应、任务切换与抢占等关键实时性指标,且不受负载变化影响，稳定性很好。</span></p>
+<p style="line-height: 2em; text-align: center;"><strong><span style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">表3 RTOS实时性指标测试结果</span></strong></p>
+<p><br></p>
+<p style="text-align: center"><img src="/__local/A/86/88/08E597E5D423B728356082425D4_50F09D6A_D9BB.png" width="500" alt="D9BB" vsbhref="vurl" vurl="/_vsl/A868808E597E5D423B728356082425D4/50F09D6A/D9BB" vheight="" vwidth="500" orisrc="/__local/A/86/88/08E597E5D423B728356082425D4_50F09D6A_D9BB.png" class="img_vsb_content"></p>
+<p style="line-height: 2em;"><span style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;">&nbsp; &nbsp;</span></p>
+<p style="line-height: 2em;"><span style="font-size: 18px; color: rgb(0, 112, 192);"><strong><span style="font-size: 18px; font-family: 微软雅黑, &quot;Microsoft YaHei&quot;;">结语</span></strong></span></p>
+<p style="line-height: 2em;"><span style="font-family: 微软雅黑, &quot;Microsoft YaHei&quot;; font-size: 16px;"><span leaf="">ZVM</span><span leaf="">通过</span><span leaf="">RTOS</span><span leaf="">内核与虚拟化核心的</span><span leaf="">EL2</span><span leaf="">融合、独占核心隔离机制与</span><span leaf="" data-pm-slice="1 1 [&quot;para&quot;,{&quot;tagName&quot;:&quot;p&quot;,&quot;attributes&quot;:{&quot;style&quot;:&quot;margin-bottom: 16px;line-height: 1.6em;&quot;},&quot;namespaceURI&quot;:&quot;http://www.w3.org/1999/xhtml&quot;},&quot;node&quot;,{&quot;tagName&quot;:&quot;span&quot;,&quot;attributes&quot;:{&quot;lang&quot;:&quot;EN-US&quot;},&quot;namespaceURI&quot;:&quot;http://www.w3.org/1999/xhtml&quot;}]">内置化外设后端，在嵌入式实时场景下兼顾性能与功能；配套的</span><span leaf="">VisualZVM</span><span leaf="">与自动化测试系统进一步提升了工程可用性与可维护性。</span></span></p>
+<p><br></p>
+<p><br></p>
+</div>
+        </div>
+
+        <div id="div_vote_id"></div>
+
+
+
+            <p style="text-align: right;">
+                    上一条：<a href="2981.htm">ZVM与Jailhouse性能测试对比报告</a>
+
+                    下一条：<a href="2979.htm">ZVM外设驱动模型与开发流程</a>
+            </p>
+
+        <p style="text-align: right;">
+            【<a href="javascript:window.opener=null;window.open('','_self');window.close();">关闭</a>】
+        </p>
+    </div>
+</form>
+
+    </div>
+                                    </div>
+                                        </div>
+                                    </div>
+                        </div>
+                            <div class="clearbreak"></div></div>
+                            <div id="jsn-leftsidecontent">
+                        <div id="jsn-leftsidecontent_inner">
+                            <div id="jsn-pos-left">
+                            <!--
+                                <div class="model-newnews box-blue jsn-icon-online jsn-modulecontainer">
+                                <div class="jsn-modulecontainer_inner">
+                                <div><div><h3 class="jsn-moduletitle">
+                                <span class="jsn-moduleicon">通知公告</span>
+                                </h3><div class="jsn-modulecontent"><!-- BEGIN 'DisplayNews by BK 2.1' -->  
+                                <!--<marquee behavior="scroll" direction="up" height="100" scrollamount="1" scrolldelay="30" onmouseover="this.stop()" onmouseout="this.start()"> 
+<div class="blogmodel-newnews box-blue jsn-icon-online">
+
+<!--#begineditable name="通知公告" viewid="200530" tagname="通知公告" action="" layout="" contype="" stylesysid="" template="" tplstyle="" clone="" istemp=""-->
+<!-- elementname<!--#endeditable -->
+<!--
+</div>
+
+ </marquee> <!-- END 'DisplayNews by BK 2.1' -->
+<!--<div class="clearbreak"></div></div></div></div></div></div> -->
+
+<div class="box-yellow icon-statistics jsn-modulecontainer">
+<div class="jsn-modulecontainer_inner">
+<div><div>
+<h3 class="jsn-moduletitle"><span class="jsn-moduleicon">友情链接</span></h3><div class="jsn-modulecontent"><span class="jsn-menu-toggle">Menu</span>
+<ul class="menu-treemenu">
+<script language="javascript" src="/system/resource/js/openlink.js"></script>  <li><a href="https://gitee.com/openeuler/zvm/">
+    <span>
+        ZVM开源项目   </span>
+  </a></li>
+  <li><a href="https://www.ccf.org.cn/Chapters/TC/TC_Listing/TCEBS/">
+    <span>
+        CCF嵌入式系统专委会   </span>
+  </a></li>
+  <li><a href="https://www.esbf.org/">
+    <span>
+        嵌入式系统联谊会   </span>
+  </a></li>
+  <li><a href="https://docs.openeuler.org/zh/docs/22.03_LTS/docs/Embedded/embedded.html">
+    <span>
+        openEuler Embedded   </span>
+  </a></li>
+  <li><a href="https://sigbed.org/">
+    <span>
+        ACM  SIGBED   </span>
+  </a></li>
+  <li><a href="https://www.sigbedchina.org/">
+    <span>
+        ACM SIGBED China   </span>
+  </a></li>
+  <li><a href="../1029/2887.htm">
+    <span>
+        2024国自科重点项目成果展示   </span>
+  </a></li>
+
+
+
+
+</ul><div class="clearbreak"></div></div></div></div></div></div>
+
+<div class="box-yellow icon-star jsn-modulecontainer">
+<div class="jsn-modulecontainer_inner"><div><div>
+<h3 class="jsn-moduletitle">
+<span class="jsn-moduleicon">实验室成员</span></h3>
+
+<div class="jsn-modulecontent"><span class="jsn-menu-toggle">Menu</span>
+
+<ul class="menu-treemenu">
+
+    
+<li>
+<a href="../../syscy/zdls.htm"><span>指导老师<span></a>
+</li>
+
+<!--
+<li>
+<a href="/system/go.jsp?treeid=1011&apptype=treetemp&urltype=tree.TreeTempUrl"><span>博士后<span></a>
+</li>
+-->
+
+<li>
+<a href="../../syscy/bsyjs.htm"><span>博士研究生<span></a>
+</li>
+
+
+<li>
+<a href="../../syscy/ssyjs.htm"><span>硕士研究生<span></a>
+</li>
+
+<li>
+<a href="../1173/2557.htm"><span>优秀本科生<span></a>
+</li>
+
+</ul>
+<div class="clearbreak"></div></div></div></div></div></div>
+
+<div>
+<div class="jsn-modulecontainer_inner">
+<h3 class="jsn-moduletitle">
+<span class="jsn-moduletitle" style="display: block; text-align: center; margin: 10px auto;">实验室公众号</span>
+<div class="jsn-modulecontent">
+<div>
+<img src="../../images/577.jpg" style="width:88%;display: block; text-align: center; margin: 0 auto;">
+</div>
+</div>
+</div>
+</div>
+
+ </div>
+</div>
+</div>
+<div class="clearbreak"></div></div></div></div></div></div></div></div></div>
+           </div>
+                    <div id="jsn-content-bottom">
+                            <div id="jsn-pos-content-bottom" class="jsn-modulescontainer jsn-horizontallayout jsn-modulescontainer1">
+                    <div class=" jsn-modulecontainer"><div class="jsn-modulecontainer_inner"><div><div><div class="jsn-modulecontent"><div class="footer1">嵌入式与网络计算湖南省重点实验室
+<br />版权所有 &#169; 2025 湖南大学
+</div>
+<div class="clearbreak"></div></div></div></div></div></div>
+                    <div class="clearbreak"></div>
+                </div>
+                        </div>
+                </div>
+            </div>
+<script src="../../dfiles/11215/media/system/js/mootools-core.js" type="text/javascript"></script>
+<script src="../../dfiles/11215/media/system/js/core.js" type="text/javascript"></script>
+<script src="../../dfiles/11215/media/system/js/caption.js" type="text/javascript"></script>
+<script src="../../dfiles/11215/media/system/js/mootools-more.js" type="text/javascript"></script>
+<script src="../../dfiles/11215/media/system/js/modal.js" type="text/javascript"></script>
+<script src="../../dfiles/11215/templates/jsn_epic_pro/js/jsn_noconflict.js" type="text/javascript"></script>
+<script src="../../dfiles/11215/templates/jsn_epic_pro/js/jsn_utils.js" type="text/javascript"></script>
+<script src="../../dfiles/11215/templates/jsn_epic_pro/js/jsn_template.js" type="text/javascript"></script>
+<script src="../../dfiles/11215/components/com_imageshow/assets/js/jquery.min.js" type="text/javascript"></script>
+<script src="../../dfiles/11215/plugins/jsnimageshow/themeclassic/assets/js/jsn_is_conflict.js" type="text/javascript"></script>
+<script src="../../dfiles/11215/plugins/jsnimageshow/themeclassic/assets/js/galleria/galleria-1.2.8.js" type="text/javascript"></script>
+<script src="../../dfiles/11215/plugins/jsnimageshow/themeclassic/assets/js/galleria/themes/classic/galleria.classic.js" type="text/javascript"></script>
+<script type="text/javascript">
+window.addEvent('load', function() {
+                new JCaption('img.caption');
+            });
+        window.addEvent('domready', function() {
+
+            SqueezeBox.initialize({});
+            SqueezeBox.assign($$('a.modal'), {
+                parse: 'rel'
+            });
+        });
+window.addEvent('domready', function() {
+            $$('.hasTip').each(function(el) {
+                var title = el.get('title');
+                if (title) {
+                    var parts = title.split('::', 2);
+                    el.store('tip:title', parts[0]);
+                    el.store('tip:text', parts[1]);
+                }
+            });
+            var JTooltips = new Tips($$('.hasTip'), { maxTitleChars: 50, fixed: false});
+        });
+            var templateParams                  = {};
+            templateParams.templatePrefix       = "JSN_Epic_PRO-";
+            templateParams.templatePath         = "/templates/jsn_epic_pro";
+            templateParams.enableRTL            = false;
+            templateParams.enableGotopLink      = true;
+            templateParams.enableMobile         = true;
+            templateParams.enableMobileMenuSticky   = true;
+
+            JSNTemplate.initTemplate(templateParams);
+    
+  jsnThemeClassicjQuery(function() {jsnThemeClassicjQuery("#jsn-themeclassic-galleria-Lbh3P").galleria({autoplay:8000,thumbnails: false,showImagenav: false,pauseOnInteraction: false,showInfo: false,infoPanelShowTitle: true,infoPanelShowDescription: true,popupLinks:true,imageClickAction:true,showImageLink:false,loop:true,thumbHeight:40,thumbPosition:"bottom",imageCrop: true,informationPanelClickAction:false,height:250, initialTransition: "fade", transition: "slide", thumbCrop: false, thumbFit: false, thumbQuality: false, showCounter: false, imageTimeout: 300000});});</script></body>
+</html>

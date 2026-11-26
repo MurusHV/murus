@@ -1,0 +1,87 @@
+//! The `murus` hypervisor image: the final aarch64 ELF linked at `0x40080000`.
+//!
+//! This binary supplies the two extern symbols referenced by `hv-core`'s
+//! `_start` (`murus_early_abort`, `murus_platform_run`) and the panic handler;
+//! the actual hypervisor logic lives in `hv-core`, and the board plumbing in the
+//! `platform_qemu_virt` library.
+
+#![no_std]
+#![no_main]
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(missing_docs)]
+#![cfg_attr(ferrocene, deny(warnings))]
+#![cfg_attr(ferrocene, deny(ferrocene::unvalidated))]
+
+use core::panic::PanicInfo;
+
+use murus_hv_core::Platform;
+use platform_qemu_virt::QEMU_VIRT;
+
+/// Prints an unsigned value as 16 lowercase hex digits using the platform UART.
+fn put_hex(v: u64) {
+    for shift in (0..16).rev() {
+        let nibble = ((v >> (shift * 4)) & 0xF) as u8;
+        let c = if nibble < 10 {
+            b'0' + nibble
+        } else {
+            b'a' + nibble - 10
+        };
+        QEMU_VIRT.putc(c);
+    }
+}
+
+/// Called by `hv-core`'s `_start` when `CurrentEL` is not EL2: report and halt.
+///
+/// `el` is the (right-shifted) exception level, so `2` means EL2, anything else
+/// means the image was booted at the wrong level.
+#[no_mangle]
+pub extern "C" fn murus_early_abort(el: u64) -> ! {
+    QEMU_VIRT.puts("Murus: fatal: not running at EL2 (CurrentEL=0x");
+    put_hex(el);
+    QEMU_VIRT.puts(")\r\n");
+    loop {
+        core::hint::spin_loop();
+    }
+}
+
+/// Called by `hv-core`'s `kernel_main`; hands control to the hypervisor core.
+#[no_mangle]
+pub extern "C" fn murus_platform_run() -> ! {
+    // SAFETY: `boot::run` is the one-shot hypervisor entry, called from the
+    // image's `kernel_main` at EL2.
+    unsafe { murus_hv_core::boot::run(&QEMU_VIRT) }
+}
+
+/// Panic handler: report the location and halt the machine.
+#[panic_handler]
+fn panic(info: &PanicInfo) -> ! {
+    QEMU_VIRT.puts("Murus: PANIC");
+    if let Some(loc) = info.location() {
+        QEMU_VIRT.puts(" at ");
+        QEMU_VIRT.puts(loc.file());
+        QEMU_VIRT.puts(":");
+        // The line number is rendered via a small decimal printer below.
+        put_dec(loc.line() as u64);
+    }
+    QEMU_VIRT.puts("\r\n");
+    loop {
+        core::hint::spin_loop();
+    }
+}
+
+/// Prints an unsigned value as decimal using the platform UART.
+fn put_dec(mut v: u64) {
+    let mut buf = [0u8; 20];
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (v % 10) as u8;
+        v /= 10;
+        if v == 0 {
+            break;
+        }
+    }
+    for b in &buf[i..] {
+        QEMU_VIRT.putc(*b);
+    }
+}

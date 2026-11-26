@@ -1,0 +1,15 @@
+[package]
+name = "murus-guest-stub"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Position-independent EL1 bare-metal guest stub embedded into the Murus hypervisor."
+
+[[bin]]
+name = "guest-stub"
+path = "src/main.rs"
+
+[dependencies]

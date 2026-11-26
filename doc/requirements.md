@@ -1,0 +1,89 @@
+# 需求编号规范与文档约定（requirements.md）
+
+本文档定义 Murus 的**需求管理规范**：需求如何编号、如何以 doc-comment 承载、如何随代码演进。这是认证证据链（certification evidence chain）的骨架——需求与代码同生命周期管理，靠编译器强制（`missing_docs` lint + doctest）保证不脱节。
+
+> 设计借鉴 Ferrocene 认证库的模式：需求以 doc-comment 形式内嵌在源码中，随代码一起评审、一起版本化。
+
+## 1. 需求编号规范
+
+**需求 ID = 模块路径**（编译器保证唯一，无需人工编号）。
+
+* 模块级需求 = 该模块的模块 doc-comment（`//!`）。
+* 函数级需求 = 该函数的 doc-comment（`///`）。
+* 常量/类型/结构体字段级需求 = 其 doc-comment。
+
+需求 ID 示例（对应源码路径）：
+
+| 需求 ID | 承载位置 | 含义 |
+| --- | --- | --- |
+| `murus_hv_core::stage2` | `crates/hv-core/src/stage2.rs` 模块 doc-comment | stage-2 页表构建的模块级需求 |
+| `murus_hv_core::stage2::Stage2Builder::build` | 该函数的 doc-comment | stage-2 构建函数的函数级需求 |
+| `murus_hv_core::partition::Access` | 该类型的 doc-comment | 分区访问权限编码需求 |
+
+编号优势：
+
+* **零人工分配成本**：`rustdoc` 的模块路径天然唯一、稳定；
+* **可 grep / 可追溯**：需求 ID 就是源码坐标，`cargo doc` 生成的需求列表与代码一一对应；
+* **变更即审计**：需求随代码在 git 中同 PR 演进，历史即证据。
+
+## 2. doc-comment 需求模板
+
+每个承载需求的 doc-comment **必须**包含以下四要素（缺一 `missing_docs` 之外还要靠 review 与 doctest 兜底）：
+
+```rust
+/// <一句话行为描述>。
+///
+/// # 行为
+/// <输入 → 输出的可观察行为；边界条件；对系统状态的影响>
+///
+/// # 示例
+/// ```
+/// <doctest：可编译、可运行的示例，主机侧 `cargo test --doc` 会执行>
+/// ```
+///
+/// # 安全性（unsafe 函数必填）
+/// <调用方必须满足的前置条件；违反会导致什么后果>
+///
+/// # Panic
+/// <何种输入会 panic；或明确写「不 panic」>
+pub fn ...
+```
+
+要点：
+
+* **行为描述**：写「做什么」，不写「怎么实现」（实现细节放普通注释，不进需求）；
+* **示例（doctest）**：示例既说明行为、又是回归测试——`cargo test --doc` 在 CI 强制执行；
+* **安全说明**：`unsafe fn` 必须有 `# 安全性` 段，说明调用契约（前置条件 + 违反后果）；
+* **panic 说明**：`# Panic` 段声明 panic 条件，或声明「不 panic」。
+
+## 3. 需求状态机
+
+每条需求经历三个状态，且**永不删除**（变更历史即审计证据）：
+
+```
+draft ──(PR 合并)──▶ approved ──(需求变更)──▶ retired
+```
+
+* **draft**：PR 中的新需求/修改中的需求，尚未合入 `develop`/`main`；
+* **approved**：随 PR 合并进入 `develop` 即 approved；所有已合并代码中的 doc-comment 默认都是 approved；
+* **retired**：需求变更时，旧需求（旧 doc-comment 内容）**标记 retired 后保留其历史**，新需求重新进入 draft → approved。
+
+状态在 git 历史中天然记录：
+
+* 「旧需求 retired」= 修改该 doc-comment 的 commit，其 diff 即「旧需求 → 新需求」的完整变更证据；
+* 任何需求的历史都可通过 `git log -p -- <模块路径>` 追溯，无需额外的状态表。
+
+## 4. 文档变更管理约定
+
+* **文档与代码同 PR 变更**：改动函数签名、行为、unsafe 契约的 PR，必须同步更新对应 doc-comment；CI 的 `missing_docs` + doctest 使「改了代码忘改文档」直接编译失败。
+* **需求变更流程**：旧需求内容在原 doc-comment 位置被替换（历史保留在 git），新内容重新评审、随 PR 重新 approved；不允许把需求挪到别处「另起炉灶」——需求 ID（模块路径）本身不变，变的是其内容历史。
+* **changelog 规范**：
+    * 顶层 `CHANGELOG.md`（Phase 1 引入，Phase 0 以 Conventional Commits 的提交历史充当 changelog）；
+    * 每个 release 记录：新增/变更/退役的需求 ID 集合 + 对应 PR 链接；
+    * 语义化版本：`main` 分支的 tag 号即 release 号（见 [`CONTRIBUTING.md`](../CONTRIBUTING.md) 分支模型）。
+
+## 5. 与 CI 的挂钩
+
+* `#![deny(missing_docs)]`：所有公开项必须有 doc-comment，否则交叉编译失败；
+* `cargo test --doc`：所有 doc-comment 中的示例必须可运行且通过；
+* `tools/fp-audit.sh`：反汇编硬门禁（与需求 `murus_hv_core::arch` 的「hypervisor 不碰 FP/SIMD」对应）。

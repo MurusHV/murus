@@ -1,0 +1,11 @@
+[package]
+name = "murus-hv-core"
+description = "Architecture-level (aarch64) hypervisor core: EL2 entry, stage-2 builder, VM/context/scheduler, platform trait."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]

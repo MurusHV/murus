@@ -1,0 +1,17 @@
+[build]
+target = "aarch64-unknown-none"
+
+[target.aarch64-unknown-none]
+# 裸机目标默认就用 rustup 自带的 rust-lld，不需要 aarch64-elf-gcc
+rustflags = [
+  "-C", "link-arg=-Tlinker.ld",
+  "-C", "relocation-model=static",
+]
+
+# 与上面保持一致；Hypervisor 基线用 softfloat 变体（核心不依赖 FPU），
+# cargo 的 [target.*] 不支持通配符，必须单独列一份。
+[target.aarch64-unknown-none-softfloat]
+rustflags = [
+  "-C", "link-arg=-Tlinker.ld",
+  "-C", "relocation-model=static",
+]

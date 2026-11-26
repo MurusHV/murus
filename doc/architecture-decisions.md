@@ -1,0 +1,259 @@
+# 架构决策记录（ADR）—— Murus 车载 Rust Type-1 Hypervisor
+> 说明：本文件由 2026-11-18 项目立项讨论起草，2026-11-25 依据《核查报告-2026-11-24》完成首轮裁决修订（ADR-003/004/005/009/010 的二选一已裁决并写入对应条目），2026-11-26 状态复核：ADR-001/002/006/007/008 已被愿景与 Phase 0 文档作为既定决策引用，状态由提议改为已裁决并补入摘要行。每条记录采用“背景 / 决策 / 后果 / 备选”格式，已定案条目（已裁决/已采纳）另含“摘要”行；ADR-008 含故障恢复与更新边界。项目名称与许可证见 ADR-011。
+>
+
+---
+
+## ADR-001：采用分离内核 + 静态分区的架构路线
++ **状态**：已裁决
++ **摘要**：最小分离内核只做 CPU/内存/中断隔离与固定分区调度（TCB 目标 1–2 万行，Phase 0 末实测校准），设备后端与策略全部下沉特权服务 VM；宏内核与动态调度路线均放弃。
++ **背景**：车载 Hypervisor 的可认证性取决于两个因素：TCB 规模与免干扰论证的可行性。宏内核路线（设备驱动进核心）使 TCB 过大；动态调度（overcommit、负载均衡）使干扰分析在数学上不可行。车载场景的本质是"混合关键性 + 静态资源划分"，不需要数据中心的能力。
++ **决策**：静态分区分离内核。最小 Hypervisor 核心（目标 1–2 万行）只负责 CPU/内存/中断隔离与固定分区调度；设备虚拟化后端、日志、策略全部下沉到特权服务 VM。结构对齐 AVP 规范 §2.4 的 "separation kernel" 路线。TCB 行数口径：1–2 万行指 hv-core + arch + platform crate 中参与隔离论证的代码（配置验证器是证据工具，不计入 TCB 但计入证据范围），在 Phase 0 结束后首次实测校准该口径。
++ **CPU 分配模型**：固定时间预算表（TDM budget table）——每个 vCPU 的时间预算在启动配置中静态确定、运行期不可变；1:1 绑定（vCPU↔物理核独占）为生产常态，超配时仅 QM vCPU 参与固定时间片分时，安全 vCPU 永不参与分时（免干扰论证的硬性前提）。注意：vCPU 的"虚拟"来自异常模型虚拟化（vGIC/vTimer/陷阱），而非分时——即使 1:1 绑定，每次中断/异常/hypercall 仍经 EL2。
++ **后果**：TCB 最小化、免干扰论证可行、认证成本随核心规模下降；代价是跨 VM 服务请求需要 IPC 路径（性能预算需测量），且特权服务 VM 是交付物的一部分（它的开发与安全论证也是项目工作）。
++ **备选**：宏内核路线（QNX Hypervisor 式）；动态调度路线（Xen 式）——均放弃。
+
+## ADR-002：平台适配采用"声明式配置 + platform crate"，不建统一抽象框架
++ **状态**：已裁决
++ **摘要**：平台差异用三件套适配——声明式配置、每 SoC 一个 platform crate、平台验证工具，不建统一 trait 抽象框架；统一抽象框架与 C 实现路线均放弃。
++ **背景**：ARM SoC 的差异位于语义层（GICv2/v3/v4 中断虚拟化模型、SMMUv2/v3 命令机制、errata、EL2 所有权、启动链），无法用 trait 抽象干净——抽象要么泄漏到热路径、要么退化为最小公分母。Jailhouse（配置驱动 + 极小内核）与 Xen ARM（平台代码按目录硬隔离、由 SoC 厂商贡献）的实践均支持此判断。
++ **决策**：平台适配由三件套构成，而非抽象层：
+    1. **声明式配置**（DT 或自定义格式）：VM 分区、内存图、中断路由、直通设备——静态分区下大多数"适配"本质是配置；
+    2. **每 SoC 一个 platform crate**：GIC/SMMU/timer/串口驱动，实现明确的 platform trait；trait 允许随平台演化，不承诺早期冻结接口。约束：platform crate 只依赖 hv-core 公开导出的最小 trait 集与配置类型，**不得反向依赖核心内部类型**（否则 Phase 2 多 SoC 时抽象会泄漏回核心）；trait 最小集在 Phase 1 结束时首次冻结并记录版本；
+    3. **配置验证工具**：启动期/编译期校验配置合法性——它是"框架感"的真正来源，也是安全论证的证据件。
++ **后果**：移植新 SoC = 写一个 crate + 一份配置 + 过一遍验证器；配置验证器进入认证证据链。
++ **备选**：统一抽象层（Linux 式 drivers/ 框架）——对个人/小团队项目不可行，放弃。
+
+## ADR-003：SMMU/IOMMU 编程责任归特权服务 VM（program-then-lock）
++ **状态**：已裁决（Phase 1 按服务 VM 方案实现原型，Phase 2 真板攻击面分析后最终裁决）
++ **摘要**：SMMU 这道 DMA 防火墙由服务 VM 开机时配置，核心全量审计后锁定，运行期无人能改；Phase 1 原型、Phase 2 真板定案，锁不住则回退核心自管。
++ **背景**：设备隔离依赖 SMMU 的 stage-2 转换（DMA 视角的 GPA→PA 映射）。一个需要澄清的前提：SMMU 是 MMIO 设备而非 CPU 系统寄存器——"谁能碰它的寄存器"取决于谁的 stage-2 页表映射了 SMMU MMIO 区间，与 CPU 异常级别无直接关系（非虚拟化 Linux 的内核 SMMU 驱动就跑在 EL1）。因此 SMMU 编程存在两种归属：Hypervisor 核心（隔离最强、TCB 显著增大，需完整 SMMU 驱动与大量 errata workaround）或特权服务 VM（TCB 最小、但需论证特权 VM 行为受限）。
++ **决策**：归特权服务 VM（Jailhouse/Gunyah 资源管理 VM 模式），采用 program-then-lock 时序，阶段划分按裁决执行：**Phase 1 在 QEMU 按服务 VM 方案实现原型，Phase 2 真板完成攻击面分析后最终裁决，保留核心所有权（seL4 模式）回退**。时序五步：
+    1. **映射**：核心启动时只把 SMMU MMIO 区间映射进特权 VM 的 stage-2（其他 guest 无映射，不可见）；
+    2. **配置**：特权 VM 在 EL1 完成全部 SMMU 编程（静态分区系统设备拓扑固定，一次配完）；
+    3. **全量审计**：核心保留只读映射，读回**全部 stream table entry、全部 SMMU 寄存器与别名寄存器**，与构建期生成的预期配置哈希比对（不是只比对"关键"寄存器——隔离效果由 stream table/SMR、TCU 配置、多级表、别名寄存器共同决定，且服务 VM 自己的设备项同样必须审计，防止它在窗口期给自己的设备配置全内存 DMA）；
+    4. **锁定**：核心撤销所有 VM 对 SMMU MMIO 的写访问，随后 `TLBI` + `DSB`/`ISB`，并实测验证写访问确实触发 fault——此后运行期无任何 VM（包括被攻破的特权 VM）能改 SMMU 寄存器；
+    5. **枚举验证**：锁定前必须枚举是否存在可间接改 SMMU 的通道——MMIO 别名、secure/EL3 通道、power/clock/reset 寄存器。若 Phase 2 发现 SMMU 受 EL3/安全固件持有、EL2 无法读全部寄存器或全量审计不可行，则回退到核心所有权。  
+核心不包含 SMMU 驱动，只保留对 SMMU MMIO 映射的控制权（几行映射配置）+ 全量审计算法。
++ **后果**：核心 TCB 显著缩小，SMMU 驱动复杂度（stream table、errata workaround）被挡在认证核心之外；安全论证新增一条分支——"特权 VM 在配置窗口期行为正确 + 全量审计通过 + 锁定生效（含写 fault 实测）"。窗口期论证需说明：窗口如何缩短、服务 VM 在窗口期的度量/受限手段、审计失败的处置（拒绝进入锁定 → 停机或回退核心所有权）。运行期若需动态 SMMU 操作（静态车载系统通常不需要），走 hypercall 门控转发（核心持最小"命令转发器"）这一中间地带。直通 VM 先于特权 VM 启动时的 SMMU 启动状态约束见 ADR-010。本决策的可验证假设清单见「安全概念」SA-003-1/2/3。
++ **备选**：核心所有权（seL4 模式）——保留为 Phase 2 回退；hypercall 门控转发——运行期动态需求的中间地带。
+
+## ADR-004：设备接口采用 SOAFEE/GENIVI AVP 规范的 virtio-mmio 模型
++ **状态**：已裁决（只读映射 + 写 trap 方案）
++ **摘要**：guest 的设备寄存器页只读映射，写操作经 stage-2 fault 由核心转发给服务 VM；virtqueue 共享内存直通，核心不解析 virtio 语义。
++ **背景**：行业收敛方向是"接口收敛、实现分散"；AVP 规范（2025-02）定义了存储、通信、图形、音频、CAN、GPIO、传感器、看门狗等 virtio 设备接口，是 SOAFEE 生态的事实合同。Murus 只实现 AVP 的**设备子集**（Phase 1：存储、网络、vsock 起步）；IOMMU、USB、摄像头、媒体编解码、加密/TEE/RPMB 等 AVP 设备类别在后续阶段按需实现，不代表不打算支持。
++ **决策**：virtio-mmio + AVP 规范作为对外设备接口合同。Phase 0 仅预留接口层，Phase 1 实现 blk/net 后端（由特权服务 VM 承载）。"接口层"实际横跨三个角色，明确如下：
+    1. **Guest 侧**：virtio-mmio 前端驱动，由 guest OS 自带标准生态实现；
+    2. **Hypervisor 核心**：最小转发管线——**寄存器页以只读方式映射进 guest stage-2；guest 写寄存器触发 stage-2 permission fault，由 EL2 转发给服务 VM；virtqueue 共享内存读写直通；doorbell 写天然走 trap**（AArch64 stage-2 已映射的页不会因普通访问自动 trap，只有未映射或权限 fault 才 trap，因此"映射"与"陷阱"必须按本语义统一，两者不再矛盾）。核心**不解析 virtio 语义**：只做寄存器窗口的读写转发与 doorbell 注入，不解析 feature/queue 语义（语义全部在服务 VM）；
+    3. **特权服务 VM**：真正的设备实现（寄存器语义模拟、virtqueue 处理、后端硬件驱动），基于 Linux 的 vhost/QEMU/crosvm 生态。
++ **安全依赖链边界**（约束条款）：virtio 后端只服务 QM guest（IVI 等）与安全 guest 的 QM 部分（日志、调试、OTA）；**安全 guest 的安全相关设备（传感器、显示、执行器）必须走 SMMU 直通，不得经由服务 VM 的 virtio 后端**——否则 Linux 服务 VM 的复杂度会被拖入安全论证。服务 VM 在安全论证中的唯一安全相关活动是 ADR-003 的启动期 SMMU 配置（限定在 program-then-lock 框架内）。
++ **服务 VM 资源预算**（Linux 裁剪量级）：无显示/GPU/Android 框架，仅 vhost 后端 + 硬件驱动 + 极简用户态（musl + busybox，无 systemd）；预期内存 128–256 MB、1 个小核（A55/A510 级）、启动 ~1 s——四个 VM 中最小，约占舱驾 SoC 内存 1–3%。启动顺序约束：IVI 设备可用性依赖服务 VM 就绪（静态分区 + 并行启动下可控）。
++ **后果**：与 SOAFEE 生态对齐，采纳者的 guest 可复用成熟 virtio 驱动；代价是设备模型实现工作量后置到 Phase 1。显示例外见 ADR-009（显示合层不走通用 virtio 后端）。共享寄存器页的 cache/ordering、写转发失败语义、所有权边界的可验证假设见「安全概念」SA-004-1/2/3。
++ **备选**：私有 para-virtual 接口——无生态、无驱动复用，放弃。
+
+## ADR-005：语言与工具链——Rust（no_std）+ Ferrocene 合格子集 + 明确 panic 策略
++ **状态**：已裁决（核心禁 alloc；Miri/Kani 范围已限定）
++ **摘要**：核心只用 no_std 且禁用动态分配，内存全部静态分配/池化——项目决策（简化 TCB 与认证证据），不是 Ferrocene 限制；服务 VM 与 guest 不受限。
++ **背景**：Rust 提供内存安全的构造性证据与长期维护性；Ferrocene 提供经 ISO 26262 鉴定的 rustc 工具链（编译器工具置信度 TCL3/ASIL D；core 库子集自 26.02 起 ASIL B/SIL2；alloc 子集等级需按证书确认，不默认 ASIL D），但其合格子集（Language Specification）对语言特性有限制。若现在不遵守子集，日后将写出无法认证的代码。
++ **决策**：
+    1. 核心全部 no_std，**禁用 std 与 alloc（动态分配）**——所有内存静态分配/池化。这是项目决策（简化 TCB、避免 alloc 子集等级与认证 allocator 的额外证据义务），不是 Ferrocene 限制。服务 VM 与 Linux guest 不受此限（它们不在认证核心内）；
+    2. 从第一天遵守 Ferrocene 语言子集（以子集允许的特性为准，不为便利引入受限特性）；
+    3. panic 策略：无 unwind；panic handler = 记录状态 + 进入安全态（wfi/复位），该策略本身写入安全手册；
+    4. unsafe 圈禁于 arch/platform crate，开启 `deny(unsafe_op_in_unsafe_fn)`，用 cargo-geiger 监控 unsafe 密度；**Miri + Kani 只覆盖可执行的纯逻辑（页表构建器、布局校验、状态机）**——Miri 不能执行 MMIO/inline asm/平台寄存器访问，Kani 对 inline asm 与平台代码同样受限；MMIO/汇编路径用代码审计、单元测试、故障注入 poka-yoke 覆盖，不承诺 Miri/Kani 全覆盖。
++ **后果**：认证工具链路径可行、内存安全证据构造性生成；代价是语言特性受限、unsafe 论证义务集中在少数模块。
++ **备选**：C（生态成熟但证据成本高、维护性差）；Rust 全特性（日后无法认证）——均放弃。
+
+## ADR-006：安全定位——certification-ready 证据包，而非宣称 ASIL 认证
++ **状态**：已裁决
++ **摘要**：交付 certification-ready 证据管线（需求追踪、覆盖率、故障注入、安全手册骨架、AoU 模板、GSN 骨架）与 LTS 冻结分支，供采纳者 fork-and-certify，不宣称 ASIL 认证。
++ **背景**：认证按"冻结配置"取证，开源按"持续演化"生存，二者本质冲突；上游开源项目通常不持有覆盖所有配置的证书（持有者是其认证过的商业变体或特定冻结配置）。但行业存在真实空缺：没有开源 Hypervisor 把认证证据管线作为一等公民交付。
++ **决策**：项目交付 certification-ready 资产，与代码同等地位：需求追踪框架（需求 ID 嵌入测试名、自动生成追踪矩阵）、覆盖率管线（MC/DC 就绪）、故障注入框架（注入 guest 故障验证遏制行为）、安全手册骨架、AoU 假设清单模板、GSN 安全案例骨架。提供 LTS 冻结分支，供采纳者 fork-and-certify。本项目不宣称 ASIL 认证——证据包是给采纳者对冻结 fork 取证的起点。后续（Phase 1 末起）还应补充：安全计划、Item Definition、HARA、TARA（ISO 21434）、依赖/许可证策略、SBOM、可复现构建、工具鉴定计划。
++ **后果**：差异化定位成立（证据管线是护城河）；fork-and-certify 被设计为预期使用方式而非风险；代价是工具链工程投入大于 Hypervisor 本体投入。
++ **备选**：宣称"ASIL-D 设计"——误导且不可辩护，放弃。
+
+## ADR-007：开发平台策略——QEMU 先行（单核→多核参考形态），RK3588S 真板跟进
++ **状态**：已裁决
++ **摘要**：QEMU 先行做机制验证（Phase 0 单核双 VM，Phase 1 SMP + 4-VM 参考形态与边缘超配），RK3588S 真板 Phase 2 跟进；直接真板开发路线放弃。
++ **背景**：QEMU 支撑 CI、社区贡献与验证，避免真板 errata 与硬件调试开销吞噬精力；4-VM 参考形态与 QM 边缘超配涉及新的机制面（SMP、TDM 预算执行），必须在真板前于 QEMU 完成验证。真板选择以“已持有 + 启动链开放 + 可拿 EL2”为最高优先级。
++ **决策**：
+    1. Phase 0：QEMU virt 单核双 VM（机制原型）；Phase 1：QEMU SMP + 4-VM 参考配置 + 边缘超配验证；
+    2. Phase 2 真板第一目标：**ROC-RK3588S-PC（RK3588S：4×Cortex-A76 + 4×Cortex-A55，Mali-G610，6 TOPS NPU）**——已持有；启动链开放（TF-A + U-Boot，可在 EL2 交接镜像）；**CPU/GIC/UART 等基础外设 mainline 支持较好；DC/GPU/NPU/摄像头/编解码依赖 vendor BSP 与固件，Phase 2 必须把 BSP 版本、ATF/U-Boot、errata、blob 许可列入预算**；CPU/GPU/NPU 规格与满配 RK3588 一致（S 版仅精简 PCIe/显示/网口等接口）；同代存在车规变体 RK3588M，**但其 AEC-Q100/温度等级未经核验，不写"已车规"类结论**；
+    3. 定位：RK3588S 为**开发平台**（验证架构、流程与性能），非车规 SoC——生产形态目标仍为车规平台（i.MX8M 系列、TI AM62x、瑞萨 R-Car 白盒 SDK），后续按采纳者需求追加 platform crate。
++ **后果**：迭代快、可自动化、真板移植成本后置（errata 风险亦后置，Phase 2 预算显式预留）；开发平台与生产平台分离——架构与流程验证不被车规 SoC 获取难度阻塞，但 Phase 2 结论需在车规平台上复核。
++ **备选**：直接真板开发——调试效率低，放弃；先车规平台后开发平台——获取成本与调试门槛高，放弃。
+
+## ADR-008：范围纪律——明确不做清单
++ **状态**：已裁决
++ **摘要**：不做动态调度、overcommit、live migration、多核负载均衡与 x86；hypercall 面保持 capability 风格最小集，新增即评审；恢复与更新限定静态预配置 + 整体切换 + 快速重启。
++ **决策**：不做动态调度、overcommit、live migration、多核负载均衡、x86 支持；hypercall 面保持 capability 风格最小集合（按需新增，新增即评审）。**任何新增 hypercall 必须带：capability（权限对象）、调用者、失败语义、证据 ID**——否则“最小集”会随时间膨胀。
++ **故障恢复与更新边界**（不做项对应的正面形态，2026-11-25 讨论确定）：静态分区哲学下，“恢复”与“更新”的允许形态是**静态预配置 + 整体切换 + 快速重启**，禁止形态是**运行期迁移/换二进制**：
+
+| 诉求 | 边界 |
+| --- | --- |
+| 硬件救核（lockstep 锁步核/安全岛/spare core） | 兼容——SoC 硬件层特性，对 Hypervisor 透明，无需软件参与 |
+| 核故障检测与遏制 | 支持——EL2 监控 RAS/watchdog/故障中断，检测到安全核失效即复位到安全态（ADR-005 的 panic 语义） |
+| 预配置降级模式 | 支持——启动配置静态定义“正常/降级”两套，核故障后整体切换 + 快速重启；不做运行期救核迁移（与 ADR-001 固定 TDM 预算冲突，换核即免干扰论证重做） |
+| 分区重启（单 VM 复位重建） | 支持——静态分区基础设施，其他 VM 不受影响 |
+| guest 内 OTA（A/B 分区、原子切换、失败回滚） | 支持——guest 层自管 + Hypervisor 提供分区复位，GB 44496 的法规形态 |
+| VM 热迁移 / Hypervisor live-update | 不做——运行期换资源映射/二进制 = 冻结配置的证据链断裂；Hypervisor 更新走**冷更新 + A/B 双镜像 + 快速重启（冷启动 <100 ms）+ 回滚**；Rust-Shyper 式 live-update 无认证包袱，与 Murus 定位相反，仅作对照 |
+
+
++ **后果**：范围可控，可认证性不被破坏，性能预算可测量。
++ **备选**：无——此条为负向约束，违反任一即退出车载定位。
+
+## ADR-009：显示所有权与单屏合层策略（DC 直通仪表 VM + 硬件多平面合层）
++ **状态**：已裁决（方案 A：DC 硬件多平面合成；仪表 VM 不读 Android 像素）
++ **摘要**：DC 直通仪表 VM，Android 只写自己的 framebuffer，仪表只配置平面（地址/格式/z 序）不读 Android 像素；Android 失效时安全内容照常显示。
++ **背景**：舱驾一体参考形态为 4 VM：特权 Linux 服务 VM + 仪表 VM（ASIL-B）+ Android IVI VM（QM）+ ADAS VM（混合关键性，安全通道直通）。当全舱只有一块屏幕时（大屏化趋势），仪表安全内容与 IVI 画面必须合层显示——这是显示路径安全论证的核心场景。多屏反而是简单情况：每块屏幕的 DC 分别直通给对应 VM。"共享 framebuffer 合成"与"DC 多平面"是两种不同架构（前者仪表合成器读 Android 像素再合成，后者仪表只配置平面），本条裁决选后者。
++ **决策**（单屏方案，方案 A：DC 硬件多平面）：
+    1. **DC 直通给仪表 VM**：显示控制器是安全显示路径的终点，归仪表 VM 所有；其他 VM 的 stage-2 不含 DC MMIO 映射，物理上无法接触显示输出；
+    2. **GPU 直通给 Android VM**：Android 是 GPU 大户；仪表 UI 刻意保持简单（指针、速度数字、警告灯），CPU 渲染进自己的平面即可，无需 GPU；
+    3. **共享 framebuffer 由 Hypervisor 分配**：Android 的 GPU 渲染结果落于 Hypervisor 分配的共享 framebuffer 区，作为 DC 平面 1（z 序在下）的扫描源——**Android 只写、DC 只读；仪表 VM 只拿到平面配置权（地址、格式、z 序），不拿 Android 缓冲的读权限**，仪表合成器不读 Android 像素；
+    4. **合层由 DC 硬件完成，配置权归仪表 VM**：DC 多平面硬件合成——平面 1（Android 画面，z 序在下）+ 平面 2（仪表安全内容，z 序在上）。合成器角色归仪表 VM：安全内容的合成本身是安全相关功能，应住在安全 VM（它负责配置两个平面的地址/格式/z 序，不做像素搬运）；
+    5. **同步机制**（Phase 2 实测选型，二选一或组合）：dma-buf fence / 共享计数器 / 双缓冲——明确谁 signal、谁 wait、超时如何降级；
+    6. **格式与 cache 约束**（Phase 2 核验）：linear vs AFBC/tiled；stride、像素格式、色彩空间；DC 是否支持 Android GPU 的输出格式（不支持时需 GPU 写回 linear）；framebuffer cache 属性（non-cacheable/coherent）、SMMU 映射权限、fanout；
+    7. **帧活性监控**：仪表 VM 通过共享计数器/fence 检测 Android 掉帧/死机（**不读 Android 像素**）；掉帧/死机时安全内容照常扫描输出，必要时退化到静态安全层。
++ **安全论证抓手**：平面隔离（Android 只能污染自己的平面内存，stage-2 强制；DC 寄存器对其不可达）+ 仪表 VM 对 Android 缓冲只配置不读取（不引入"读恶意像素"攻击面）+ z 序保证（安全内容永远在上层）+ 帧活性降级。三者合起来，仪表 ASIL-B 的论证**不依赖"Android 行为正常"这一假设**。此模式与 QNX 座舱的行业标准做法一致。
++ **后果**：显示后端（合成器）归仪表 VM 而非服务 VM——对 ADR-004 的补充：显示是"仪表 VM 拥有的硬件功能 + 面向 Android 的画面共享接口"，不是通用 virtio 后端；仪表 VM 因此承担显示服务器职责（合理归属，因为安全内容合成属于安全相关功能）。多屏部署下该策略自然退化为逐屏直通。DC/GPU 的 DMA 侧 SMMU 约束（平面隔离成立的硬性前提）见「安全概念」SA-009-1/2/3。**若 SA-009-1 不成立（DC 无法做 SMMU stage-2 细粒度 DMA 限制），方案 A 回退为「静态 DC 配置归 Hypervisor」（启动时写入平面基址/格式/z 序 + 锁定，DC 不再直通任何 VM）——该回退已采纳为 SA-009-1 的默认失效路径（2026-11-25）。**
++ **平台依赖**：依赖 SoC DC 的多平面硬件合成能力，且简单 overlay 平面可独立静态配置（安全子集论证的前提，见 ADR-010）——Phase 2 核验 RK3588S VOP3 的多平面能力。
++ **备选**：Android 独占屏幕 + 仪表并入 Android + 外部 ASIL MCU 驱动独立安全显示区——低成本的"仪表并入 Android"路线，与 4 VM 分离架构冲突，放弃；virtio-gpu 模拟合层——性能与实时性不可接受，放弃。
+
+## ADR-010：启动时序与早期显示策略（仪表关键路径不经过服务 VM）
++ **状态**：已裁决（阶段 0 仅非安全显示；SMMU 启动优先 B/C）
++ **摘要**：安全警告灯归仪表 VM，早期固件显示仅限非安全内容；SMMU 启动优先“核心写最小流表”或“先配 SMMU 再启仪表”，不留 DMA 裸奔窗口。
++ **背景**：典型 OEM 要求点火后 1–2 秒内显示关键警告灯。直通架构下，仪表显示依赖的只有 CPU 核、自身内存、DC——均为 Hypervisor 静态分配，服务 VM 与 Android 不在仪表的关键路径上（静态分区 + 直通的架构红利）。仪表 OS 选型（RTOS vs Linux）受到启动时序的硬约束。
++ **决策**：
+    1. **分阶段显示**：阶段 0（可选）固件级早期显示，**内容限定为非安全 splash/便利信息（QM，在安全论证之外）；安全相关警告灯（制动、电池、转向等）一律不在阶段 0 承诺，归阶段 1 仪表 VM 负责**；阶段 1 静态安全层——预置位图的警告灯/车速框直接 blit 到 overlay 平面，仅依赖 Hypervisor + 仪表 VM 自身；阶段 2 完整动态 UI + CAN 实时数据；
+    2. **仪表 VM 自包含约束**：字体、警告灯位图、UI 资源全部预置于仪表 VM 自身内存分区，早期显示不得通过 virtio 从服务 VM 获取资源——防止服务 VM 被拉回关键路径；
+    3. **启动顺序策略**：Hypervisor 就绪后优先启动仪表 VM；服务 VM 与 Android 并行启动（不同核、静态分配），不做串行依赖——VM 启动不得串行经过特权 VM，内核需原生支持任意启动顺序（每 VM 独立启动配置 + 并行启动能力）；
+    4. **SMMU 启动状态约束**（直通 VM 先于特权 VM 启动的成立条件）：直通设备的 DMA（如 DC 读 framebuffer）需要 SMMU 流可用，而 SMMU 配置责任归特权 VM（ADR-003）——三种解法择一：A. 启动期默认 bypass（隔离生效前窗口内仅可信 VM 活跃、无不可信 DMA 源，安全论证关闭该窗口；仅在 boot chain 能证明"窗口内所有 bus master 都可信且无恶意 DMA"时可用）；B. **核心从静态配置写最小流表项**（早期 VM 设备的静态初始化，区别于通用 SMMU 驱动）；C. **特权 VM 先配置 SMMU 再启动仪表**（警告灯上屏推迟至 ~1.5 s，预算变紧）。**裁决：优先 B 或 C，A 仅作兜底**，Phase 2 实测后从 B/C 中定案。B/C 的取舍依据 bus master 清单（见下）与 SMMU 寄存器的 EL2 可达性（若 SMMU 受 EL3 控制，B 不可行，C 成为唯一选项）；
+    5. **bus master 清单**（Phase 2 逐项核验默认状态/配置者/窗口关闭点）：BootROM、U-Boot、DC、GPU、NPU、ISP、USB、PCIe、eMMC、以太网、DSP、安全固件——仅说"没有不可信 VM"不足够，固件自身的 DMA 同样要枚举；
+    6. **仪表 OS 选型约束**：RTOS 路线警告灯上屏 ~0.9–1.2 s，从容达标；Linux 路线 ~1.6–2.3 s，需极简裁剪（initramfs、fastboot）才可压进 2 s——启动时序是"仪表用什么 OS"问题里最硬的工程约束。
++ **时间预算**（保守估算，Phase 2 实测校准）：
+
+| 路径 | 固件 | Hypervisor | 仪表 VM | DC/面板初始化 | 警告灯上屏时刻 |
+| --- | --- | --- | --- | --- | --- |
+| RTOS 仪表 | ~400 ms | ~100 ms（项目冷启动 KPI） | ~200 ms | ~200 ms | ~0.9–1.2 s |
+| 精简 Linux 仪表 | ~400 ms | ~100 ms | ~800 ms–1.5 s | ~300 ms | ~1.6–2.3 s |
+
+
++ **后果**：Hypervisor"冷启动 <100 ms"KPI 直接服务于该链路，成为硬指标；安全论证的起点定义为"仪表 VM 接管显示时"（阶段 0 固件显示仅限非安全内容，不进入安全论证——该边界由阶段 0 的内容限定保证，而非仅靠 QM 标签）；服务 VM 的启动速度不再影响任何安全功能。
++ **后续阶段关注**：发动机点火瞬间电压跌落（crank 场景）导致的显示复位问题，属电源管理与快速恢复范畴，Phase 2 起处理，SoC 选型时留意低电压显示保持能力。
++ **备选**：仪表早期显示经由服务 VM 中转——把服务 VM 拉回关键路径，否定；阶段 1 静态安全层由 Hypervisor 承担——向 TCB 引入显示代码，与分离内核哲学冲突，否定。
+
+## ADR-011：项目名与许可证——Murus，Apache-2.0
++ **状态**：已采纳
++ **摘要**：项目定名 Murus，核心代码统一 Apache-2.0；AVP 中文版（CC BY-NC-SA）独立存放 murus-docs，GPL 模块单独仓库，Ferrocene 不 vendor。
++ **背景**：项目名与许可证此前为待决项（旧文档曾倾向 BSD-3-Clause 或 MIT/Apache-2.0 双许可）。项目名影响 crate 命名、仓库地址与文档标题，必须在 Phase 0 前定稿；许可证决定第三方组件能否混入同一仓库。
++ **决策**：
+    1. **项目名 Murus**（拉丁语"墙"，与分离内核/隔离边界的隐喻一致）；仓库名 `murus`（核心）及 `murus-*` 前缀家族（platforms/services/guest/evidence/docs/hw/labs）；
+    2. **crate 命名**：`murus` 在 crates.io 已被占用（tmux 插件管理器），但本项目不发布 crate，内部 Cargo package 名可直接用 `murus`；若未来要发布，再改用 `murus-core`、`murus-arch-aarch64`、`murus-platform-qemu-virt` 等前缀；GitHub org、域名、商标发布前单独复查；
+    3. **许可证 Apache-2.0**：核心/平台/服务用户态/证据工具统一 Apache-2.0；根目录放 `LICENSE`、`NOTICE`；每个源文件加 SPDX 头；用 REUSE 或 cargo-deny 做合规检查；
+    4. **许可边界**：AVP 中文整理版是 CC BY-NC-SA 4.0 衍生作品（原 AVPS 正文前言声明 BY-NC-SA；官方页脚版权字符串误写 CC-BY-SA，以正文前言为准），**不得并入 Apache-2.0 仓库**，独立放 `murus-docs` 并保留署名、非商业性使用与相同方式共享；Linux 内核模块 GPL-2.0-only 单独仓库；TF-A（BSD-3-Clause）、U-Boot（GPL-2.0+）走 third_party 或补丁；Ferrocene（MIT/Apache-2.0）不 vendor。
++ **后果**：命名与许可风险清零，Phase 0 可直接建仓；fork-and-certify 采纳者的许可证义务简单清晰。
++ **备选**：BSD-3-Clause（Gunyah 先例，但生态协同面窄于 Apache-2.0）；MIT/Apache-2.0 双许可（增加合规维护面，无必要）；GPL（与商业化采纳者冲突）——均放弃。
+
+---
+
+## 安全概念：Phase 1 关键假设清单（SA-003 / SA-004 / SA-009）
+> 说明：本节把 ADR-003/004/009 中「安全论证依赖、但尚未被代码或硬件证实」的命题显式写成**可验证假设（Safety Assumption，SA）**，对应《核查报告-2026-11-24》§14.4 的三条设计残余风险。每条假设含 **断言 / 论证依据 / 验证方法 / 验证阶段 / 失效处置** 五要素。约定：Phase 1 = QEMU 原型（算法与故障注入可验）；Phase 2 = 真板（硬件行为必须实测）。「失效处置」是假设不成立时的回退路径，不等于当前已失败。
+>
+
+### SA-003：SMMU program-then-lock 的窗口期与锁定可信
+**SA-003-1　窗口期服务 VM 行为受限（可信且可度量）**
+
++ **断言**：从 SMMU MMIO 映射进服务 VM stage-2，到核心完成全量审计并锁定（撤销写访问）之间的窗口内，服务 VM 只「搬运」构建期生成的静态 SMMU 配置，不自主调度、不写预期之外的 stream entry。
++ **论证依据**：审计只能检测「已写入的内容与预期不符」，无法阻止「审计之后、锁定之前再次写入」；若窗口内服务 VM 可自主写 SMMU，隔离在锁定前即被破坏。
++ **验证方法（Phase 1）**：把服务 VM 的 SMMU 配置降为「搬运静态镜像」（输入是构建期产物，非现场计算）；度量窗口长度（映射→锁定的指令/事务数）并断言窗口内服务 VM 无自主调度（单线程、无中断抢占、无其他可用设备）；故障注入——让服务 VM 在窗口内写一个越权 stream entry，验证核心全量审计捕获并拒绝进入锁定（停机或回退）。
++ **验证阶段**：Phase 1 原型验证「搬运正确性 + 审计捕获 + 锁定生效」；Phase 2 真板复核窗口期攻击面。
++ **失效处置**：若窗口无法缩短到可论证、或无法证明窗口内服务 VM 无自主调度，回退核心所有权（seL4 模式，ADR-003 备选）。
+
+**SA-003-2　全量审计覆盖所有影响隔离的 SMMU 状态**
+
++ **断言**：审计覆盖全部 stream table entry、SMR、TCU（含多级表）、全部寄存器与别名寄存器，且**覆盖服务 VM 自己的设备项**（防止窗口内给自己设备开全内存 DMA）。
++ **论证依据**：任一遗漏的 stream entry/别名寄存器都可能构成「给某设备开全内存 DMA」的旁路。
++ **验证方法**：构建期生成预期配置哈希的枚举源 = 同一份 SoC 静态设备拓扑 + SMMU 数据手册；提供「覆盖矩阵」证明审计读取了手册列出的每个影响隔离的寄存器/表项；别名寄存器通过遍历 SMMU MMIO 区间的已知别名地址集覆盖。
++ **验证阶段**：Phase 1 用 QEMU SMMUv3 模型验证审计算法与哈希比对；Phase 2 真板核对别名与 EL3 持有。
++ **失效处置**：若 Phase 2 发现 EL3/安全固件持有部分 SMMU 寄存器、EL2 无法读全部状态，则全量审计不可行，回退核心所有权。
+
+**SA-003-3　锁定不可绕过（写 fault 实测 + 间接通道已枚举）**
+
++ **断言**：锁定后无任何 VM 能改 SMMU 寄存器——直接 MMIO 写触发 stage-2 permission fault（实测），且不存在 MMIO 别名、secure/EL3、power/clock/reset 等间接改写通道。
++ **论证依据**：直接撤销写访问是必要条件而非充分条件；别名或 reset/power 寄存器可能绕过。
++ **验证方法**：锁定后注入一次写 SMMU MMIO 的尝试，断言触发 fault 且 SMMU 状态未变；枚举 SoC 所有可映射到 SMMU 寄存器的间接通道并在锁定前关闭/由核心独占。
++ **验证阶段**：Phase 1 验证「直接写 fault」；Phase 2 真板枚举别名/power/clock/reset/EL3。
++ **失效处置**：发现无法关闭的间接通道，则把该通道寄存器也纳入核心只读/独占映射，或回退核心所有权。
+
+### SA-004：virtio-mmio 只读映射 + 写 trap 的共享寄存器页语义
+**SA-004-1　共享寄存器页的 stage-2 属性与 cache/ordering 一致**
+
++ **断言**：同一物理 virtio-mmio 寄存器页，在 guest stage-2 中只读映射、在服务 VM stage-2 中可写映射，且**两处均为 Device 内存（non-cacheable、强序）**；guest 读该页读到的永远是「服务 VM 最近写入的设备寄存器值」，无陈旧 cache 行、无撕裂。
++ **论证依据**：MMIO 寄存器页必须按 Device 内存映射；否则 guest 读命中陈旧 cache，或观察到服务 VM 写与 guest 读之间的乱序/撕裂。
++ **验证方法（Phase 1）**：QEMU + 一个最小 virtio 设备验证——服务 VM 写寄存器值 → guest 读同地址 → 断言读到新值；连续读写压测无撕裂；对映射属性做静态断言（页表属性 = Device-nGnRnE）。
++ **验证阶段**：Phase 1。
++ **失效处置**：若平台 cache 属性无法统一（罕见），改为「服务 VM 写后显式 DSB、guest 读前显式 DSB」，并写入 platform crate 注释与安全手册。
+
+**SA-004-2　写转发的失败/超时语义已定义**
+
++ **断言**：guest 写寄存器触发 stage-2 permission fault → EL2 记录写地址/值 → 转发服务 VM；服务 VM 未就绪/超时/崩溃时，转发有确定失败语义（丢弃 + 错误计数 + guest 侧复位），guest 不挂死、核心不 panic、不泄漏状态。
++ **论证依据**：写 trap 把一次 guest MMIO 写变成跨 VM 往返；服务 VM 不可用时转发必失败，必须有确定语义，否则 guest 设备驱动永久等待。
++ **验证方法**：故障注入——服务 VM 停机后让 guest 写设备寄存器，断言 guest 收到明确失败/设备 reset、核心不 panic；超时路径单独单测。
++ **验证阶段**：Phase 1。
++ **失效处置**：采用「doorbell/寄存器写 fire-and-forget + 错误计数 + guest 超时复位」的简化语义，避免把重试状态机引入 TCB。
+
+**SA-004-3　共享页所有权边界清晰（guest 只读 / 服务 VM 可写 / 其余无映射）**
+
++ **断言**：该寄存器页 stage-2 归属为 guest 只读、服务 VM 可写、其余 VM 无映射；核心转发路径对每次写访问校验来源（仅限该 guest 的该设备区间），不存在越权转发。
++ **论证依据**：若有 VM 能映射该页或伪造转发请求，隔离与设备模型同时被破坏。
++ **验证方法**：静态检查 stage-2 构建器输出的「每页 owner + 权限矩阵」；动态注入非法 VM 写，断言 fault 且不转发。
++ **验证阶段**：Phase 1。
++ **失效处置**：权限矩阵由配置验证器强制（ADR-002），越权配置在启动期被拒绝。
+
+### SA-009：显示平面隔离的 DMA 侧约束（DC 与 GPU 的 SMMU 限制）
+**SA-009-1　DC 的 DMA 读被 SMMU 限制到共享 framebuffer**
+
++ **断言**：DC 作为 bus master，其 SMMU stream 的 stage-2 只映射 Android 共享 framebuffer（平面 1 源）与仪表自身平面（平面 2 源），不含仪表 VM 内存分区其余部分或其他任何 VM 内存——即使被攻破的仪表 VM 把 DC 扫描基址指向任意 IPA，DC 的 DMA 读也会被 SMMU 拒绝，读不到越权内存。
++ **论证依据**：「仪表 VM 只配置不读 Android 像素」只约束 CPU stage-2，DC 是独立 DMA master，其读不受 CPU stage-2 限制；若 DC 流配置错误，被攻破的仪表 VM 可让 DC 扫描任意内存并显示，把任意内存内容变成可见信息——破坏机密性与平面隔离。
++ **验证方法（Phase 2 真板）**：配置 DC 的 SMMU 流仅允许 framebuffer 区域；让仪表 VM 故意把 DC 基址指向越权 IPA，断言 DC 读被 SMMU fault 拦截（屏不显示越权内容 + fault 计数）。
++ **验证阶段**：Phase 2 真板（RK3588S VOP3/MMU-600）；Phase 1 在安全概念中列为硬性前提（不进 TCB，进 AoU）。
++ **失效处置**（若 SoC DC 不支持对自身 DMA 做 SMMU stage-2 细粒度限制，方案 A 不成立，按优先级备案）：
+    1. **静态 DC 配置归 Hypervisor（****✅**** 已采纳为默认失效路径，2026-11-25）**：DC 不再直通任何 VM——启动时由 Hypervisor（或 EL3 固件）一次性写入平面基址/格式/z 序（指向固定 framebuffer carveout），随后锁定 DC MMIO 写访问；仪表 VM 与 Android 只写各自 framebuffer 的像素内容、不再编程 DC。保留 DC 硬件多平面合成（零拷贝、硬件合层），同时堵死「被攻破的仪表 VM 重编程 DC 读任意内存」泄密通道；TCB 只增加一个「静态显示配置 + 锁定」小模块（固定寄存器写 + 锁定，非完整显示驱动），与 ADR-003「核心写最小 SMMU 流表」、ADR-010「核心写最小流表」同一模式。
+    2. **仪表 VM 独占显示 + 受限 copy 通道**：无额外硬件，但把 Android 像素 copy/解析放上安全路径、需软件合成，牺牲 ADR-009 追求的零拷贝/硬件合层（即「仪表合成器读 Android 画面」方案 B 的受控版）。
+    3. **外部 ASIL MCU 驱动安全显示**：行业标准「安全岛」，最强隔离，代价是额外硬件与 BOM。
++ **失效处置第 1 档对两侧 guest 的驱动影响**（2026-11-25 定论）：相比方案 A，第 1 档**不新增**任何 guest 定制，反而减负——
+    - **仪表 VM**：方案 A 需 DC/VOP 驱动（编程平面基址/格式/z 序，Rockchip VOP 寄存器组复杂）；第 1 档退化为 framebuffer 写者（往固定内存刷像素），安全关键代码更小。自研 bare-metal Rust 栈从零写且写得更少；Zephyr+LVGL 的 `flush` 回调指向固定地址即可，LVGL 本体零改动、省掉 VOP 驱动移植。
+    - **Android VM**：方案 A 里 Android 本就不拥有 DC（DC 直通仪表 VM），所以「渲染到固定 framebuffer、不编程扫描输出」在两种方案下完全相同，第 1 档对 Android **零新增**改动。Android 唯一共有的工作是显示栈顶层从「真 KMS/VOP 扫描输出」换成「渲染到 framebuffer」——用 mainline `simplefb`/`virtio-gpu`/`drm_fbdev_emulation`/render-node 的标准配置（GPU 驱动与 SurfaceFlinger 不动），属平台配置而非定制驱动，虚拟化 Android（云手机/模拟器）已有成熟先例。
+    - **净结论**：第 1 档只是把「DC 编程」从仪表 VM 驱动搬进 Hypervisor 静态配置，仪表 VM 因此省掉 DC 驱动，Android 无新增成本。
+
+**SA-009-2　Android GPU 的 DMA 写被限制到共享 framebuffer**
+
++ **断言**：Android GPU 的 SMMU stream stage-2 只映射 Android 自身内存 + 共享 framebuffer 写区，不含仪表 VM 内存/安全 VM 内存——即使 Android 被攻破，GPU 也无法 DMA 写仪表平面。
++ **论证依据**：若 GPU 可写仪表平面内存，Android 就能伪造安全内容/覆盖警告灯，平面隔离失效。
++ **验证方法（Phase 2 真板）**：Android 侧尝试让 GPU 写越权 IPA，断言 SMMU fault 拦截。
++ **验证阶段**：Phase 2 真板。
++ **失效处置**：同 SA-009-1；GPU 的 SMMU 流隔离是 QM 大客户端与安全 VM 共存于一块屏幕的 DMA 防火墙，必须成立。
+
+**SA-009-3　同步/帧活性监控不读像素，掉帧判定不依赖 Android 可信**
+
++ **断言**：仪表 VM 对 Android 帧活性的监控只经共享计数器/fence（元数据），不读 Android 像素；掉帧/死机判定基于仪表侧独立超时计时器，不依赖 Android 主动上报。
++ **论证依据**：一旦仪表 VM 读 Android 像素，就引入「解析恶意像素」攻击面；掉帧检测若依赖 Android 主动 signal，被攻破的 Android 可谎报「正常」。
++ **验证方法**：Phase 2 实测超时降级路径；代码审计确认监控路径无对 Android framebuffer 的读；Phase 1 在 QEMU 验证「计数器/fence 协议」纯逻辑。
++ **验证阶段**：Phase 2（Phase 1 验证协议纯逻辑）。
++ **失效处置**：掉帧检测用仪表侧独立 watch，超时即降级到静态安全层（阶段 1 位图）。
+
+---
+
+## Phase 2 定案项（硬件核验门）
+> 以下各项的架构决策均已作出，仅待 Phase 2 真板实测确认——不是开放设计问题。
+>
+
+1. **ADR-003 的最终裁决**：已裁决为"Phase 1 服务 VM 方案原型 + Phase 2 真板攻击面分析后定案"；Phase 2 依据：SMMU 受 EL3 控制程度、全量审计可行性、bus master 清单；回退方案：核心所有权（seL4 模式）；
+2. **ADR-009 的平台依赖核验**：核验 RK3588S VOP3 多平面硬件合成能力（Phase 2 硬性核验项）；同步机制（fence/计数器/双缓冲）与格式/cache 约束 Phase 2 实测选型；**SA-009-1 失效处置已定**（2026-11-25）——若 DC 无法做 SMMU stage-2 细粒度 DMA 限制，回退第 1 档「静态 DC 配置归 Hypervisor（启动写入 + 锁定）」，已采纳为默认失效路径；
+3. **ADR-010 的 SMMU 启动方案**：已裁决为优先 B（核心写最小流表）或 C（先配 SMMU 再启仪表），Phase 2 实测定案，A（默认 bypass）仅作兜底；
+4. **仪表 OS 选型**（Phase 2 真板阶段定案，候选分层）：
+    - 行业标准答案：QNX OS for Safety（ASIL-D 认证、Screen 图形栈）——闭源昂贵，定位为"目标 guest 兼容性"而非开发选项；
+    - 开源首选：Zephyr + LVGL（Zephyr 目标 IEC 61508 SIL3/SC3，但 scope 待定、认证尚未完成；LVGL Safe 声称 ASIL-B，目前 v0.1.0 preview 尚未鉴定——两者均**不能写成"已获批准/认证推进中"**，生产级需集成方主导鉴定；本田/瑞萨/NXP 等参与，含 Rust 支持路线）；
+    - 项目原生路线：自研 bare-metal Rust 安全显示栈（ADR-009/010 已将安全显示压缩为"静态 overlay + 帧活性 + CAN 数据"极小子集；与 ADR-005 Rust 栈同构，DC 子集驱动由 platform crate 承担；无先例）；
+    - 兜底：ASIL-B 认证 Linux（EB corbos Linux / Red Hat IVOS，2026-10 有量产级仪表展示）——启动时序压不住时启用；
+    - 决策点：SoC 厂商安全显示 SDK 覆盖 RTOS 则走 Zephyr + LVGL，否则自研 Rust 最小栈。
+

@@ -1,0 +1,130 @@
+# toolchain-setup.md
+> 本文记录本机为 **Ferrocene 26.11.0 认证基线（Rust 1.99.1）** 所做的工具链安装、版本锁定与交叉编译验证，便于在其他开发机复现，也作为环境侧的审计记录。
+>
+> 基线依据见 [ferrocene-certified-subset.md](./ferrocene-certified-subset.md) §2.3、§3.4 与 §6；Phase 0 的完整要求见 [prompt-phase0.md](./prompt-phase0.md)。两态构建（开发用普通 rustc、认证检查用 Ferrocene）见 subset 文档第 7 节。
+
+## 1. 结论速览
+
+| 项 | 值 |
+| --- | --- |
+| 主机 | Intel Mac（`x86_64-apple-darwin`，macOS 12 / Apple Clang 14） |
+| rustup | 1.29.3 |
+| 编码基线工具链（开发用） | `1.99.1-x86_64-apple-darwin`（`rustc 1.99.1 (58cf8f9c3 2026-10-13)`） |
+| 全局默认工具链 | `stable` = 1.100.0（保持不变，不影响其他项目） |
+| 仓库内生效工具链 | 由仓库根 `rust-toolchain.toml` 覆盖为 1.99.1 |
+| 交叉编译 target | `aarch64-unknown-none`（**项目基线，唯一可认证目标**）、`aarch64-unknown-none-softfloat`（仅 lab 实验，不在 Ferrocene 支持列表） |
+| 认证构建环境 | 本机**不做**认证构建：需 `x86_64-unknown-linux-gnu` 主机 + 订阅版 Ferrocene 26.11.x（见 subset 文档 §3.4） |
+| LLVM 工具 | 1.99.1 自带 `llvm-tools-preview`（`rust-objcopy` / `llvm-objdump` / `llvm-cov` 等） |
+| 模拟器 | QEMU 11.1.3（`~/.local/qemu/bin/qemu-system-aarch64`，aarch64-softmmu，TCG） |
+| Ferrocene 源码 | `ferrocene/`，已检出 `release/1.99`，`src/version = 1.99.1`，`ferrocene/version = 26.11.0`，本地 tag `26.11` |
+
+## 2. 安装命令（复现用）
+
+```sh
+export PATH="$HOME/.cargo/bin:$PATH"
+
+rustup toolchain install 1.99.1 \
+  --profile default \
+  --component llvm-tools-preview \
+  --target aarch64-unknown-none,aarch64-unknown-none-softfloat
+```
+
+- `--profile default` 带入 rustc / cargo / rust-docs / rustfmt / clippy；
+- 两个 aarch64 target 都装，但**只有 `aarch64-unknown-none` 是认证目标**（`-softfloat` 变体不在
+  Ferrocene 支持列表内，见 subset 文档 §3.4）；softfloat 仅保留给 lab 里已有的实验程序；
+- **不需要** `aarch64-elf-gcc`：`aarch64-unknown-none*` 是内置 target，链接器用 rustup 自带的
+  `rust-lld`，`llvm-tools-preview` 提供 ELF→bin 与反汇编工具。
+
+## 3. 版本锁定：仓库根 `rust-toolchain.toml`
+
+```toml
+[toolchain]
+channel = "1.99.1"
+profile = "default"
+components = ["rustfmt", "clippy", "llvm-tools-preview"]
+targets = ["aarch64-unknown-none", "aarch64-unknown-none-softfloat"]
+```
+
+效果（任何在该仓库目录下执行的 `cargo` / `rustc`）：
+
+```
+$ rustup show active-toolchain
+1.99.1-x86_64-apple-darwin (overridden by '/Users/aningsk/work/Hypervisor/rust-toolchain.toml')
+$ rustc --version
+rustc 1.99.1 (58cf8f9c3 2026-10-13)
+```
+
+仓库外仍是全局默认的 1.100.0。`targets` / `components` 字段让新机器 clone 后首次编译时
+rustup 自动补齐组件，不依赖手工 `rustup target add`。
+
+> 副作用：`ferrocene/`（编译器源码）位于本仓库内，在其中直接跑 `cargo` 也会被解析到 1.99.1。
+> 将来若要构建 Ferrocene 工具链本身，需按它自己的 bootstrap 流程使用专用工具链，
+> 可在该目录临时 `rustup override set <bootstrap-toolchain>` 覆盖。
+
+## 4. 交叉编译验证（1.99.1 实测）
+
+在 `lab/hello-aarch64`（`no_std`、`panic=abort`、rust-lld + `linker.ld`）：
+
+```sh
+cargo build --release                                   # aarch64-unknown-none（.cargo/config.toml 默认）
+cargo build --release --target aarch64-unknown-none-softfloat
+```
+
+两个产物均为 `ELF 64-bit LSB executable, ARM aarch64, statically linked`。
+
+QEMU 实测输出（同一份二进制分别以 EL1 / EL2 启动）：
+
+```
+[hello-aarch64] Rust bare-metal is running on QEMU virt (aarch64)
+[hello-aarch64] output via PL011 UART @ 0x0900_0000
+[hello-aarch64] CurrentEL = EL1        # ./run.sh  （-M virt -cpu cortex-a53）
+[hello-aarch64] CurrentEL = EL2        # ./run-hyp.sh（-M virt,virtualization=on,gic-version=3 -cpu max）
+[hello-aarch64] exiting through ARM semihosting (SYS_EXIT)
+```
+
+softfloat 产物同样在 `run-hyp.sh` 下跑到 EL2，说明 lab 的交叉编译链路可用——
+但该 target **不可用于认证交付**（不在 Ferrocene 支持列表）：`./run-hyp.sh target/aarch64-unknown-none-softfloat/release/hello-aarch64`。
+
+> 期间修掉了 lab 的一个配置缺陷：`.cargo/config.toml` 原来只给 `aarch64-unknown-none`
+> 配了 `-Tlinker.ld`，用 softfloat target 时链接器找不到 `__stack_top`；已为
+> `aarch64-unknown-none-softfloat` 补上同样的 rustflags（Cargo 的 `[target.*]` 不支持通配符）。
+
+## 5. llvm-tools 不在 PATH（rustup 不为它建代理）
+
+`~/.cargo/bin` 里没有 `rust-objcopy`：rustup 只对 rustc/cargo/rustfmt/clippy 等建代理，
+llvm-tools 的二进制留在工具链 sysroot 内。因此不要按旧习惯直接写 `rust-objcopy`，用：
+
+```sh
+TOOL_BIN="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin"
+"$TOOL_BIN/rust-objcopy" -O binary <elf> <bin>
+"$TOOL_BIN/llvm-objdump" -d <elf>
+"$TOOL_BIN/llvm-cov" ...
+```
+
+上面的 `$(rustc ...)` 会自动解析到仓库锁定的 1.99.1（在仓库内执行时），工具版本与编译器一致。
+Phase 0 的 Makefile 建议把 `TOOL_BIN` 做成变量，避免硬编码路径。
+
+## 6. 环境侧的已知细节
+
+1. **PATH**：交互式 zsh 已在 `~/.zshrc` 里 `export PATH="$HOME/.cargo/bin:$PATH"`；
+   非登录/非交互 shell（如脚本）不读该文件，需自行 export。
+2. **Ferrocene 白名单与规范的路径**：相对本仓库根是 `ferrocene/ferrocene/doc/`
+   （`ferrocene/` 下还有一层 `ferrocene/` 产品目录），即
+   `ferrocene/ferrocene/doc/symbol-report.csv`（release/1.99 快照 8957 行）。
+   [ferrocene-certified-subset.md](./ferrocene-certified-subset.md) 中的路径按此已校正。
+3. **白名单条目带 turbofish**：泛型类型上的关联函数写作 `core::option::Option::<T>::unwrap`，
+   简写 `core::option::Option::unwrap` 匹配不到；查询务必用全限定名（见 subset 文档 §3.2 的注意）。
+4. **不需要 nightly**：1.99.1 稳定版即可；Phase 0 明确不要求 nightly 特性。
+5. **两态构建与认证入口**：每个 crate 根有 `#![cfg_attr(ferrocene, deny(warnings))]` /
+   `#![cfg_attr(ferrocene, deny(ferrocene::unvalidated))]`，cfg 由该 crate 的 `build.rs`
+   试编译探测后自动打开（模板 `lab/hello-aarch64/build.rs`）。认证检查统一走
+   `tools/ferrocene-check.sh`（普通 rustc 下退出码 3；漏配 crate 根退出码 5；
+   softfloat 目标退出码 4）。**不要用 `RUSTFLAGS` 传 `--cfg ferrocene`**：它会覆盖
+   `.cargo/config.toml` 的 target rustflags，丢掉 `-Tlinker.ld`（详见 subset 文档 §7）。
+6. **认证构建只能在 x86_64 Linux 上做**：`x86_64-apple-darwin` 的 Ferrocene 支持已在 25.08 移除，
+   本机 Intel Mac 即便订阅也拿不到可用二进制；需 CI runner / Linux 容器 / 虚拟机。
+7. **反汇编审计**：构建后跑 `tools/fp-audit.sh`（在产物目录直接跑，自动扫 `./target` 与仓库根
+   `target` 的最终 ELF；也可显式传 ELF 路径）。退出码：0 = 无 FP/SIMD；1 = 命中（逐条打印地址与
+   指令）；2 = 用法错误 / 找不到产物 / 不是 ARM64 ELF。为什么需要它、三条判定规则与"`u8` 循环被
+   自动向量化成 NEON"的实测，见 subset 文档 §3.5。
+8. **QEMU 不在 PATH**：用 `~/.local/qemu/bin/qemu-system-aarch64`，lab 的脚本已内置该回退路径。

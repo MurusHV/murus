@@ -1,0 +1,20 @@
+[package]
+name = "murus-platform-qemu-virt"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "QEMU virt (aarch64) platform for Murus: pl011, GICv3, EL2 physical timer."
+
+[lib]
+name = "platform_qemu_virt"
+path = "src/lib.rs"
+
+[[bin]]
+name = "murus"
+path = "src/main.rs"
+
+[dependencies]
+murus-hv-core = { path = "../hv-core" }

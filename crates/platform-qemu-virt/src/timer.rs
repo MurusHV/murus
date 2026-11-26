@@ -1,0 +1,40 @@
+//! EL2 physical timer (CNTHP) driver: the 1 ms scheduling quantum source.
+//!
+//! `HCR_EL2.IMO` routes the physical timer interrupt to EL2; the GIC delivers
+//! it as PPI 26. Each expiry reloads `CNTHP_TVAL_EL2` for the next quantum.
+
+/// Number of milliseconds in one scheduling quantum.
+const MS_PERIOD: u64 = 1000;
+
+/// Arms the EL2 physical timer and enables its interrupt.
+///
+/// # Safety
+/// Must be called once, at EL2, after GIC PPI 26 is configured.
+pub unsafe fn init() {
+    unsafe {
+        reload();
+        // CNTHP_CTL_EL2: ENABLE (bit 0) = 1, IMASK (bit 1) = 0.
+        core::arch::asm!("msr cnthp_ctl_el2, {v}", v = in(reg) 1u64);
+    }
+}
+
+/// Reloads the timer for the next 1 ms quantum.
+///
+/// # Safety
+/// Must be called at EL2 with the timer accessible.
+pub unsafe fn reload() {
+    let ticks = cntfrq() / MS_PERIOD;
+    unsafe {
+        core::arch::asm!("msr cnthp_tval_el2, {v}", v = in(reg) ticks);
+    }
+}
+
+/// Reads the system counter frequency (`CNTFRQ_EL0`).
+fn cntfrq() -> u64 {
+    let v: u64;
+    // SAFETY: reading CNTFRQ_EL0 is always permitted at EL2.
+    unsafe {
+        core::arch::asm!("mrs {v}, cntfrq_el0", v = out(reg) v);
+    }
+    v
+}
