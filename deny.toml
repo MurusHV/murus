@@ -8,17 +8,20 @@
 # if a dependency is ever added, its license must be Apache-2.0 or MIT.
 
 [advisories]
-vulnerability = "deny"
-unmaintained = "warn"
-yanked = "warn"
+# `unmaintained` selects the scope of the unmaintained-crate detection, not a
+# severity: the allowed values are `all` / `workspace` / `transitive` / `none`.
+# `workspace` fails only when an unmaintained crate is a direct dependency of a
+# workspace member. Vulnerability advisories always emit errors (no knob).
+unmaintained = "workspace"
+yanked = "deny"
 
 [bans]
 multiple-versions = "warn"
 
 [licenses]
-# Only license identifiers from the SPDX list are accepted here.
+# Every license is denied unless explicitly listed here, so there is no
+# separate copyleft/deny knob in current cargo-deny.
 allow = [
     "Apache-2.0",
     "MIT",
 ]
-copyleft = "deny"

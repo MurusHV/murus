@@ -41,7 +41,10 @@ pub unsafe fn save_sysregs(ctx: &mut GuestContext) {
     ctx.tpidrro_el0 = mrs!("tpidrro_el0");
     ctx.cntv_ctl_el0 = mrs!("cntv_ctl_el0");
     ctx.cntv_cval_el0 = mrs!("cntv_cval_el0");
-    ctx.cntv_tval_el0 = mrs!("cntv_tval_el0");
+    // CNTV_TVAL_EL0 is deliberately **not** saved: reading it with
+    // CNTV_CTL_EL0.ENABLE = 0 returns an UNKNOWN value, and it is not restored
+    // either (A4) — the virtual timer is Phase 1 scope. The field stays in
+    // `GuestContext` for Phase 1 but is unused here.
     ctx.cntkctl_el1 = mrs!("cntkctl_el1");
 }
 

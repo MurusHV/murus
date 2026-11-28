@@ -10,6 +10,9 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
+[lints]
+workspace = true
+
 [features]
 # Enables the deterministic test harness: `boot::run` terminates via semihosting
 # SYS_EXIT after TEST_SWITCHES context switches instead of running forever (B5).

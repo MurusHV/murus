@@ -33,6 +33,16 @@ jobs:
       - name: Build hypervisor (cross-compile)
         run: make build
 
+      # Clippy gate (N-3/N-5): lint the aarch64 code paths (cross) and the
+      # host-testable pure logic. The cross target deliberately omits
+      # `--all-targets` (tests/benches have no host to run against
+      # aarch64-unknown-none). `-D warnings` makes every lint a hard failure.
+      - name: Clippy (cross, aarch64)
+        run: cargo clippy --target aarch64-unknown-none --workspace --lib --bins -- -D warnings
+
+      - name: Clippy (host, hv-core all-targets)
+        run: cargo clippy -p murus-hv-core --all-targets -- -D warnings
+
       # Host-side pure-logic unit tests: stage-2 builder, partition, VM,
       # scheduler, IPC, memory layout.
       - name: Host unit tests

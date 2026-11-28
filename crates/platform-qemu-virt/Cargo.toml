@@ -10,6 +10,9 @@ repository.workspace = true
 authors.workspace = true
 description = "QEMU virt (aarch64) platform for Murus: pl011, GICv3, EL2 physical timer."
 
+[lints]
+workspace = true
+
 [lib]
 name = "platform_qemu_virt"
 path = "src/lib.rs"

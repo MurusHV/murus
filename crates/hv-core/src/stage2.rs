@@ -24,9 +24,11 @@
 //! # Stage-2 descriptor bit definitions (4 KB granule)
 //!
 //! * `[1:0]`   Descriptor type: `0b11` = table (Level-1 -> Level-2), `0b01` = block (Level-2)
-//! * `[5:2]`   MemAttr: 4-bit `MAIR_EL2` index (0 = Normal WB, 1 = Device-nGnRnE).
-//!             This indexing is only valid because `VTCR_EL2.DS = 1`; with DS = 0
-//!             this field would be a direct encoding where 0 = Device-nGnRnE.
+//! * `[5:2]`   MemAttr: 4-bit Table D8-96 **direct encoding** (`0b1111` = Normal
+//!   Outer/Inner Write-Back Cacheable, `0b0000` = Device-nGnRnE).
+//!   It is **not** a `MAIR_EL2` index — `MAIR_EL2` only supplies
+//!   attributes for EL2 stage-1 translations, and EL2 has no stage-1
+//!   (`HCR_EL2.E2H = 0`, `SCTLR_EL2.M = 0`).
 //! * `[6]`     S2AP[0] (stage-2 access permission, read; `0b11` = read-write, `0b01` = read-only)
 //! * `[7]`     S2AP[1] (stage-2 access permission, write)
 //! * `[9:8]`   SH (`0b11` = Inner Shareable)
@@ -117,7 +119,7 @@ impl Stage2Builder {
     ///     size: 0x10000000, // 256 MiB
     ///     access: Access::ReadWrite,
     ///     executable: true,
-    ///     memattr: 0,
+    ///     memattr: 0b1111, // Normal Outer/Inner Write-Back Cacheable
     /// };
     ///
     /// let mut table = [0u8; STAGE2_SIZE];
@@ -132,10 +134,10 @@ impl Stage2Builder {
         if out.len() < STAGE2_SIZE {
             return Err(Stage2Error::BufferTooSmall);
         }
-        if partition.base % BLOCK_SIZE != 0 {
+        if !partition.base.is_multiple_of(BLOCK_SIZE) {
             return Err(Stage2Error::UnalignedBase);
         }
-        if partition.size == 0 || partition.size % BLOCK_SIZE != 0 {
+        if partition.size == 0 || !partition.size.is_multiple_of(BLOCK_SIZE) {
             return Err(Stage2Error::UnalignedSize);
         }
         let end = partition
@@ -195,7 +197,7 @@ impl Stage2Builder {
         let mut desc = 0u64;
         // [1:0] = block
         desc |= 0b01;
-        // [5:2] = MemAttr (4-bit MAIR_EL2 index; valid because VTCR_EL2.DS = 1)
+        // [5:2] = MemAttr (4-bit Table D8-96 direct encoding; not a MAIR index)
         desc |= ((partition.memattr & 0xF) as u64) << 2;
         // [6] = S2AP[0], [7] = S2AP[1]
         desc |= (partition.access.s2ap_bits() & 0b01) << 6;
@@ -229,7 +231,7 @@ mod tests {
             size: 0x10000000, // 256 MiB
             access: Access::ReadWrite,
             executable: true,
-            memattr: 0,
+            memattr: 0b1111, // Normal Outer/Inner Write-Back Cacheable
         }
     }
 
@@ -269,8 +271,8 @@ mod tests {
             assert_eq!((desc >> 54) & 1, 0);
             // AF = 1
             assert_eq!((desc >> 10) & 1, 1);
-            // MemAttr = 0
-            assert_eq!((desc >> 2) & 0xF, 0);
+            // MemAttr = 0b1111 (Normal Outer/Inner Write-Back Cacheable)
+            assert_eq!((desc >> 2) & 0xF, 0b1111);
         }
 
         // The rest of the Level-2 table (unmapped) must fault (0).

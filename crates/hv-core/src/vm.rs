@@ -136,6 +136,10 @@ impl GuestContext {
     ///
     /// All other EL1 system registers are set to their reset values (MMU off,
     /// `SCTLR_EL1.M = 0`).
+    ///
+    /// # Panics
+    ///
+    /// This function does not panic.
     pub fn new_entry(entry_pc: u64, counter_addr: u64, sp_el1: u64) -> Self {
         let mut ctx = GuestContext {
             x: [0; 31],
@@ -174,6 +178,11 @@ pub struct Vm {
     pub partition: Partition,
     /// Guest context.
     pub context: GuestContext,
+    /// Whether this VM has been terminated (e.g. after an unexpected synchronous
+    /// trap) and must no longer be scheduled. When a guest faults, the
+    /// hypervisor records evidence, marks it halted, and continues scheduling
+    /// the remaining VM(s) instead of halting the whole machine (A3).
+    pub halted: bool,
 }
 
 #[cfg(test)]

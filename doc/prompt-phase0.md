@@ -39,7 +39,7 @@
     - `VTCR_EL2`：T0SZ、SL0、TG0、PS、IRGN0、ORGN0、SH0、VS、HA/HD（按需）；
     - `VTTBR_EL2`：BADDR、VMID（VMID 分配策略与切换时 TLB 失效策略）；对齐要求；起始级；
     - `HCR_EL2`：VM、RW、IMO/FMO/AMO、TGE=0、E2H=0（Type-1 典型）；
-    - `MAIR_EL2`：stage-2 内存属性（attr0=Normal WB 供 RAM、attr1=Device-nGnRnE 供 MMIO；stage-2 描述符的 `MemAttr[3:0]` 是 **MAIR 索引**——仅当 `VTCR_EL2.DS=1` 时成立，DS=0 时它是直接属性编码，本阶段固定 DS=1 走 MAIR）、S2AP、XN、AF；
+    - `MAIR_EL2`：**本阶段不配置**——`MAIR_EL2` 只提供 EL2 自己 stage-1 翻译的属性编码（`HCR_EL2.E2H=0` 且 `SCTLR_EL2.M=0`，EL2 无 stage-1）；stage-2 描述符的 `MemAttr[3:0]` 是 **Table D8-96 直接编码**（`0b1111`=Normal WB 供 RAM、`0b0000`=Device-nGnRnE 供 MMIO），**不是 MAIR 索引**（`VTCR_EL2.DS` 属 FEAT_LPA2、cortex-a72 无此特性该位 RES0，且 DS 只影响输出地址/shareability 编码、与 MemAttr 无关）、S2AP、XN、AF；
     - TLB 失效：每次 stage-2 修改后 `TLBI VMALLS12E1`/`TLBI IPAS2E1` + `DSB ISH` + `ISB`；
 2. **最小 GICv3**（物理侧，不含 vGIC）：仅初始化 CPU0 的 redistributor 与 distributor，使能 EL2 物理定时器中断（`CNTHP` PPI，需配置 `HCR_EL2` 相关陷阱位与 `CNTHP_CTL_EL2`）；补 `ICC_SRE_EL2`（使能 EL2 系统寄存器接口）、`ICC_*` 系统寄存器、`GICR_WAKER`、优先级/group、EOImode 配置；GIC 代码放 platform crate；
 3. **虚拟定时器（Phase 0 范围收窄）**：`CNTHP_EL2` 产生周期中断驱动时间片轮转（建议 1ms）；切换时保存/恢复 guest 的 `CNTV_CTL_EL0`/`CNTV_CVAL_EL0`（或采用 offset 方式，二选一并说明理由）。**guest 的虚拟定时器中断投递（vTimer + vGIC）不做**——没有 vGIC 就无法投递虚拟中断，该项整体移到 Phase 1（`ICH_*` 寄存器、LR 注入、维护中断一并延后），vision 路线图已同步；

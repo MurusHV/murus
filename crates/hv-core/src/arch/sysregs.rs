@@ -81,31 +81,21 @@ const VTCR_EL2_SH0: u64 = 0b11 << 12;
 const VTCR_EL2_TG0: u64 = 0b00 << 14;
 /// PS = 0b000 (32-bit physical address; 2 GB RAM is sufficient).
 const VTCR_EL2_PS: u64 = 0b000 << 16;
-/// DS = 1: the stage-2 MemAttr[3:0] field is a `MAIR_EL2` index (not a direct
-/// encoding). Without this, MemAttr=0 would decode to Device-nGnRnE and the RAM
-/// partitions would lose Normal-cacheable semantics.
-const VTCR_EL2_DS: u64 = 1 << 32;
 
-/// VTCR_EL2 initial value: `0x1_0000_3560` (HA=0, HD=0: AF is pinned to 1 by
-/// software; DS=1: MemAttr indexes MAIR_EL2).
+/// VTCR_EL2 initial value: `0x3560` (HA=0, HD=0: AF is pinned to 1 by software).
+///
+/// Note: `VTCR_EL2.DS` (bit 32) is part of FEAT_LPA2 and is RES0 on Cortex-A72;
+/// it is intentionally left 0. Even where FEAT_LPA2 exists, `DS` only affects
+/// output-address/shareability encoding — never whether `MemAttr[3:0]` is a
+/// `MAIR_EL2` index. Stage-2 `MemAttr[3:0]` is **always** a Table D8-96 direct
+/// encoding, so `MAIR_EL2` is not programmed here (see `crate::stage2`).
 pub const VTCR_EL2_INIT: u64 = VTCR_EL2_T0SZ
     | VTCR_EL2_SL0
     | VTCR_EL2_IRGN0
     | VTCR_EL2_ORGN0
     | VTCR_EL2_SH0
     | VTCR_EL2_TG0
-    | VTCR_EL2_PS
-    | VTCR_EL2_DS;
-
-// ---- MAIR_EL2 ---------------------------------------------------------------
-/// attr0 = Normal memory, Inner/Outer Write-Back non-transient = `0xFF`.
-const MAIR_ATTR_NORMAL_WB: u64 = 0xFF;
-/// attr1 = Device-nGnRnE = `0x00`.
-const MAIR_ATTR_DEVICE_NGNRN: u64 = 0x00;
-
-/// MAIR_EL2 initial value: `0x0000_00FF` (attr0=Normal WB, attr1=Device-nGnRnE).
-/// Used by the stage-2 MemAttr field because `VTCR_EL2.DS = 1`.
-pub const MAIR_EL2_INIT: u64 = MAIR_ATTR_NORMAL_WB | (MAIR_ATTR_DEVICE_NGNRN << 8);
+    | VTCR_EL2_PS;
 
 // ---- SCTLR_EL2 --------------------------------------------------------------
 /// SCTLR_EL2 initial value: `0x0`.
@@ -118,7 +108,12 @@ pub const MAIR_EL2_INIT: u64 = MAIR_ATTR_NORMAL_WB | (MAIR_ATTR_DEVICE_NGNRN << 
 pub const SCTLR_EL2_INIT: u64 = 0x0;
 
 /// Configures the EL2 system registers: SPSel=1 (use SP_EL2 at EL2), SCTLR_EL2,
-/// HCR_EL2, VTCR_EL2, MAIR_EL2.
+/// HCR_EL2, VTCR_EL2.
+///
+/// `MAIR_EL2` is deliberately **not** programmed: it only provides the attribute
+/// encodings for EL2's own stage-1 translations, and with `HCR_EL2.E2H = 0` and
+/// `SCTLR_EL2.M = 0` EL2 performs no stage-1 translation. Stage-2 `MemAttr[3:0]`
+/// is a Table D8-96 direct encoding and does not consult `MAIR_EL2`.
 ///
 /// # Safety
 /// Must be called exactly once, at EL2, before entering any guest.
@@ -129,12 +124,10 @@ pub unsafe fn configure_el2() {
             "msr sctlr_el2, {sctlr}",
             "msr hcr_el2, {hcr}",
             "msr vtcr_el2, {vtcr}",
-            "msr mair_el2, {mair}",
             "isb",
             sctlr = in(reg) SCTLR_EL2_INIT,
             hcr = in(reg) HCR_EL2_INIT,
             vtcr = in(reg) VTCR_EL2_INIT,
-            mair = in(reg) MAIR_EL2_INIT,
         );
     }
 }

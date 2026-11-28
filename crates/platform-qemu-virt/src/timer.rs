@@ -3,7 +3,8 @@
 //! EL2 physical timer (CNTHP) driver: the 1 ms scheduling quantum source.
 //!
 //! `HCR_EL2.IMO` routes the physical timer interrupt to EL2; the GIC delivers
-//! it as PPI 26. Each expiry reloads `CNTHP_TVAL_EL2` for the next quantum.
+//! it as PPI 26. Each expiry reloads `CNTHP_CVAL_EL2` (absolute) for the next
+//! quantum.
 
 /// Number of milliseconds in one scheduling quantum.
 const MS_PERIOD: u64 = 1000;

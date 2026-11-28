@@ -90,14 +90,16 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
         size: layout.vm0_size,
         access: Access::ReadWrite,
         executable: true,
-        memattr: 0,
+        // Table D8-96 direct encoding: 0b1111 = Normal, Outer/Inner Write-Back
+        // Cacheable (RAM). MAIR_EL2 does not apply to stage-2 attributes.
+        memattr: 0b1111,
     };
     let vm1_part = Partition {
         base: layout.vm1_base,
         size: layout.vm1_size,
         access: Access::ReadWrite,
         executable: true,
-        memattr: 0,
+        memattr: 0b1111,
     };
 
     // 2. Build the stage-2 tables.
@@ -126,6 +128,7 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
             vm0_part.counter_addr(),
             vm0_part.guest_stack_addr(),
         ),
+        halted: false,
     };
     let vm1 = Vm {
         id: VmId::Vm1,
@@ -135,6 +138,7 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
             vm1_part.counter_addr(),
             vm1_part.guest_stack_addr(),
         ),
+        halted: false,
     };
 
     unsafe {
@@ -175,7 +179,8 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
 ///
 /// Decodes `ESR_EL2.imm16`: `hvc #0` = YIELD (switch), `hvc #1` = LOG (print and
 /// return to the same guest). Any other synchronous trap (e.g. an unhandled data
-/// abort) prints and halts the machine.
+/// abort) records evidence, terminates the faulting VM, and continues scheduling
+/// the remaining VM(s) — it never halts the whole machine (A3).
 ///
 /// # Safety
 /// Called by the vector-table assembly with `x0 = GuestContext pointer` and the
@@ -190,8 +195,14 @@ pub unsafe extern "C" fn hv_sync_handler(ctx: *mut GuestContext) -> ! {
         let imm = (esr & 0xFFFF) as u16;
 
         if ec != 0x16 {
+            // Not an hvc: a guest fault. Record evidence, terminate the faulting
+            // VM (A3), and continue scheduling the other VM instead of halting
+            // the whole machine.
             let hv = hv();
-            hv.platform.puts("[Murus] unexpected sync trap EC=");
+            let current = hv.scheduler.current();
+            hv.platform.puts("[Murus] guest fault vm");
+            put_dec(hv.platform, current.index() as u64);
+            hv.platform.puts(" ec=");
             put_hex(hv.platform, ec);
             hv.platform.puts(" esr=");
             put_hex(hv.platform, esr);
@@ -202,7 +213,8 @@ pub unsafe extern "C" fn hv_sync_handler(ctx: *mut GuestContext) -> ! {
             hv.platform.puts(" hpfar=");
             put_hex(hv.platform, arch::sysregs::read_hpfar_el2());
             hv.platform.putc(b'\n');
-            hv.platform.exit(2);
+            hv.vms[current.index()].halted = true;
+            switch_next();
         }
 
         match imm {
@@ -326,7 +338,18 @@ unsafe fn switch_next() -> ! {
         // 2. Advance the scheduler.
         hv.scheduler.advance();
 
-        // 3. Deterministic exit after the threshold — test mode only (B5). In
+        // 3. Skip halted VMs (A3): a terminated VM is never re-entered. With
+        //    exactly two VMs, at most one extra advance is needed; if both are
+        //    halted there is nothing left to schedule, so halt the machine.
+        if hv.vms[hv.scheduler.current().index()].halted {
+            hv.scheduler.advance();
+            if hv.vms[hv.scheduler.current().index()].halted {
+                hv.platform.puts("[Murus] all VMs halted\n");
+                halt();
+            }
+        }
+
+        // 4. Deterministic exit after the threshold — test mode only (B5). In
         //    `make run` the hypervisor switches forever.
         #[cfg(feature = "test-run")]
         if hv.scheduler.should_exit() {
@@ -344,11 +367,11 @@ unsafe fn switch_next() -> ! {
         };
         let to_ctx = core::ptr::addr_of_mut!(hv.vms[to.index()].context);
 
-        // 4. Switch stage-2 + invalidate TLB + update CURRENT_CONTEXT.
+        // 5. Switch stage-2 + invalidate TLB + update CURRENT_CONTEXT.
         arch::sysregs::set_vttbr(to_vmid, to_table);
         arch::vectors::CURRENT_CONTEXT = to_ctx;
 
-        // 5. Restore and enter the next guest.
+        // 6. Restore and enter the next guest.
         arch::context::restore_sysregs(&*to_ctx);
         arch::context::restore_and_eret(to_ctx);
     }

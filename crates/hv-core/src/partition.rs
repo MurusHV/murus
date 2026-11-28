@@ -62,7 +62,7 @@ impl Access {
 ///     size: 0x10000000, // 256 MiB
 ///     access: Access::ReadWrite,
 ///     executable: true,
-///     memattr: 0,
+///     memattr: 0b1111, // Normal Outer/Inner Write-Back Cacheable
 /// };
 ///
 /// assert!(p.is_2m_aligned());
@@ -79,9 +79,11 @@ pub struct Partition {
     pub access: Access,
     /// Whether execution is permitted (`false` sets XN in the descriptor).
     pub executable: bool,
-    /// MAIR_EL2 attribute index (0 = Normal WB, 1 = Device-nGnRnE). Valid
-    /// because the hypervisor sets `VTCR_EL2.DS = 1`, making MemAttr[3:0] a
-    /// MAIR_EL2 index rather than a direct encoding.
+    /// Stage-2 `MemAttr[3:0]` **direct encoding** (ARM ARM Table D8-96):
+    /// `0b1111` = Normal Outer/Inner Write-Back Cacheable (RAM), `0b0000` =
+    /// Device-nGnRnE (MMIO). This is **not** a `MAIR_EL2` index — `MAIR_EL2`
+    /// only supplies attributes for EL2 stage-1 translations, which are disabled
+    /// (`HCR_EL2.E2H = 0`, `SCTLR_EL2.M = 0`).
     pub memattr: u8,
 }
 
@@ -89,7 +91,7 @@ impl Partition {
     /// Whether this partition satisfies the Phase 0 stage-2 2 MiB alignment
     /// constraint.
     pub const fn is_2m_aligned(&self) -> bool {
-        self.base % (2 * 1024 * 1024) == 0 && self.size % (2 * 1024 * 1024) == 0
+        self.base.is_multiple_of(2 * 1024 * 1024) && self.size.is_multiple_of(2 * 1024 * 1024)
     }
 
     /// Returns the counter address (`base + GUEST_COUNTER_OFFSET`).
@@ -113,18 +115,23 @@ impl Partition {
     }
 }
 
+// Compile-time layout invariants (AOU-005): the per-VM regions (guest code,
+// counter, IPC ring, guest stack) must all fit within the first 2 MiB block of
+// a partition and must not overlap. Enforced here rather than in a test so a
+// violation is a build error, not a test failure.
+const _: () = {
+    assert!(GUEST_CODE_OFFSET < GUEST_COUNTER_OFFSET);
+    assert!(GUEST_COUNTER_OFFSET < GUEST_IPC_OFFSET);
+    assert!(
+        GUEST_IPC_OFFSET as usize + crate::ipc::IPC_TOTAL_BYTES <= GUEST_STACK_OFFSET as usize
+    );
+    assert!(GUEST_STACK_OFFSET < 2 * 1024 * 1024);
+    assert!(GUEST_CODE_OFFSET < 2 * 1024 * 1024);
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ipc::IPC_TOTAL_BYTES;
-
-    #[test]
-    fn offset_constants_are_inside_first_2m_block() {
-        assert!(GUEST_CODE_OFFSET < 2 * 1024 * 1024);
-        assert!(GUEST_COUNTER_OFFSET < 2 * 1024 * 1024);
-        assert!(GUEST_IPC_OFFSET < 2 * 1024 * 1024);
-        assert!(GUEST_STACK_OFFSET < 2 * 1024 * 1024);
-    }
 
     #[test]
     fn access_s2ap_encoding() {
@@ -139,7 +146,7 @@ mod tests {
             size: 0x10000000,
             access: Access::ReadWrite,
             executable: true,
-            memattr: 0,
+            memattr: 0b1111,
         };
         assert!(p.is_2m_aligned());
         assert_eq!(p.counter_addr(), 0x50001000);
@@ -155,18 +162,8 @@ mod tests {
             size: 0x10000000,
             access: Access::ReadWrite,
             executable: true,
-            memattr: 0,
+            memattr: 0b1111,
         };
         assert!(!p.is_2m_aligned());
-    }
-
-    #[test]
-    fn layout_regions_do_not_overlap() {
-        // The code, counter, IPC and guest stack regions must fit within the
-        // first 2 MiB block and must not overlap (AOU-005).
-        assert!(GUEST_CODE_OFFSET < GUEST_COUNTER_OFFSET);
-        assert!(GUEST_COUNTER_OFFSET < GUEST_IPC_OFFSET);
-        assert!(GUEST_IPC_OFFSET as usize + IPC_TOTAL_BYTES <= GUEST_STACK_OFFSET as usize);
-        assert!(GUEST_STACK_OFFSET < 2 * 1024 * 1024);
     }
 }

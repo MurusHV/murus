@@ -126,6 +126,16 @@
 
 ---
 
+## AOU-012 stage-2 内存属性使用 Table D8-96 直接编码
+
+**假设**：stage-2 描述符的 `MemAttr[3:0]` 按 **Table D8-96 直接编码**解释（RAM 分区 `0b1111` = Normal Outer/Inner Write-Back Cacheable，MMIO 分区 `0b0000` = Device-nGnRnE），**与 `VTCR_EL2.DS` / `MAIR_EL2` 无关**。`MAIR_EL2` 只提供 EL2 自己 stage-1 翻译的属性编码，而本项目 `HCR_EL2.E2H=0`、`SCTLR_EL2.M=0`（EL2 无 stage-1），故 `MAIR_EL2` 不配置、`VTCR_EL2.DS` 保持 0（cortex-a72 无 FEAT_LPA2，该位 RES0）。
+
+**为什么成立**：DDI 0487 的 `MAIR_EL2` Purpose 明文限定为「stage 1 translations at EL2」；`VTCR_EL2.DS` 属 FEAT_LPA2、只影响输出地址/shareability 编码。首轮曾错误地把 `MemAttr[3:0]` 当作 MAIR 索引并置 `DS=1`（导致 RAM 分区被映射为 Device-nGnRnE），第二轮 review 已纠正为直接编码。
+
+**证据 ID**：`EVID-MEMATTR-DIRECT`（Phase 1 回填）
+
+---
+
 ## 维护约定
 
 * 新增「对环境/硬件的承诺」时，追加新的 `AOU-xxx` 条目；改动既有假设时，**标记 retired 并保留历史**（规则同 [`requirements.md`](./requirements.md) §3 需求状态机）。

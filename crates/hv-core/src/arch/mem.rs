@@ -19,6 +19,7 @@ global_asm!(
     r#"
     .section .text
     .globl memset
+    .type memset, %function
 memset:
     // memset(dst: x0, c: w1, n: x2) -> x0
     mov     x3, x0
@@ -29,8 +30,10 @@ memset:
     b.ne    2b
 1:
     ret
+    .size memset, . - memset
 
     .globl memcpy
+    .type memcpy, %function
 memcpy:
     // memcpy(dst: x0, src: x1, n: x2) -> x0
     mov     x3, x0
@@ -42,8 +45,10 @@ memcpy:
     b.ne    2b
 1:
     ret
+    .size memcpy, . - memcpy
 
     .globl memmove
+    .type memmove, %function
 memmove:
     // memmove(dst: x0, src: x1, n: x2) -> x0
     mov     x3, x0
@@ -68,8 +73,10 @@ memmove:
     b.ne    4b
 3:
     ret
+    .size memmove, . - memmove
 
     .globl memcmp
+    .type memcmp, %function
 memcmp:
     // memcmp(a: x0, b: x1, n: x2) -> w0
     cbz     x2, 3f
@@ -86,5 +93,6 @@ memcmp:
 2:
     sub     w0, w3, w4
     ret
+    .size memcmp, . - memcmp
 "#
 );

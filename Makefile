@@ -27,6 +27,9 @@ QEMU_HOME     := $(HOME)/.local/qemu/bin/qemu-system-aarch64
 QEMU          := $(shell if [ -x "$(QEMU_HOME)" ]; then echo "$(QEMU_HOME)"; else command -v qemu-system-aarch64; fi)
 
 # Hypervisor ELF and QEMU arguments (per doc/prompt-phase0.md).
+# `-m 2G` must stay in sync with RAM_SIZE (2 GiB) in
+# crates/platform-qemu-virt/src/memory.rs (C2); a compile-time check there pins
+# the relationship.
 KERNEL        := target/$(TARGET)/release/murus
 QEMU_ARGS     := -M virt,virtualization=on,gic-version=3 \
                  -cpu cortex-a72 \

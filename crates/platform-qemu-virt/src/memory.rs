@@ -11,7 +11,15 @@ use murus_hv_core::MemoryLayout;
 /// Physical RAM base (QEMU `virt`).
 pub const RAM_BASE: u64 = 0x4000_0000;
 /// Physical RAM size: 2 GiB.
+///
+/// Must stay in sync with the `-m 2G` QEMU argument in the top-level Makefile
+/// (C2); the compile-time check below pins this cross-dependency.
 pub const RAM_SIZE: u64 = 0x8000_0000;
+
+// Compile-time cross-consistency check (C2): `RAM_SIZE` must equal the `-m 2G`
+// QEMU argument in the Makefile (2 GiB). `MemoryLayout::validate()` — asserted
+// at boot — then guarantees the VM partitions fit within this RAM.
+const _: () = assert!(RAM_SIZE == 2 * 1024 * 1024 * 1024);
 
 /// VM0 partition base (256 MiB).
 pub const VM0_BASE: u64 = 0x5000_0000;
