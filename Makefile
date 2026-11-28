@@ -1,19 +1,24 @@
-# Murus Phase 0 —— 顶层 Makefile
+# SPDX-FileCopyrightText: 2026 Murus contributors
+# SPDX-License-Identifier: Apache-2.0
+# Murus Phase 0 — top-level Makefile.
 #
-# 目标：
-#   make build      构建 hypervisor（release，aarch64-unknown-none）
-#   make run        在 QEMU 中交互运行（打印 EL2 banner 与调度行，Ctrl-A x 退出）
-#   make test       运行主机侧单元测试（cargo test -p murus-hv-core）
-#   make debug      在 QEMU 中挂起并启动 GDB stub（localhost:1234）
-#   make test-run   确定性运行：切换 N 次后 semihosting 退出并断言 TEST PASS
-#   make clean      清理构建产物
+# Targets:
+#   make build      build the hypervisor (release, aarch64-unknown-none)
+#   make run        run interactively in QEMU (prints the EL2 banner and switch
+#                   lines forever; quit with Ctrl-A x)
+#   make test       run host-side unit tests (cargo test -p murus-hv-core)
+#   make debug      suspend QEMU and start a GDB stub (localhost:1234)
+#   make test-run   deterministic run: exit via semihosting after N switches
+#                   and assert TEST PASS
+#   make clean      remove build artifacts
 #
-# 环境：本机 `cargo`/`rustc` 位于 `~/.cargo/bin`（不在默认 PATH）。注意 GNU Make
-# 对「无 shell 元字符的简单命令」会走 execvp 快路径、直接用 Make 进程自身的
-# 环境 PATH（`export PATH` 只对经 shell 运行的 recipe 生效），因此 CARGO/QEMU 必须
-# 解析为绝对路径，不能依赖 `export PATH`。
+# Environment: `cargo`/`rustc` live in `~/.cargo/bin` (not on the default PATH).
+# GNU Make runs a recipe command with no shell metacharacters through an execvp
+# fast path using Make's own process environment, so `export PATH` only affects
+# commands that actually run through a shell. CARGO and QEMU must therefore be
+# absolute paths rather than relying on `export PATH`.
 
-# ---- 工具链（绝对路径，规避 Make execvp 快路径的 PATH 问题）---------------
+# ---- Toolchain (absolute paths; see execvp note above) ----------------------
 export PATH := $(HOME)/.cargo/bin:$(PATH)
 
 TARGET        := aarch64-unknown-none
@@ -21,7 +26,7 @@ CARGO         := $(HOME)/.cargo/bin/cargo
 QEMU_HOME     := $(HOME)/.local/qemu/bin/qemu-system-aarch64
 QEMU          := $(shell if [ -x "$(QEMU_HOME)" ]; then echo "$(QEMU_HOME)"; else command -v qemu-system-aarch64; fi)
 
-# Hypervisor ELF 与 QEMU 参数（与 doc/prompt-phase0.md 一致）
+# Hypervisor ELF and QEMU arguments (per doc/prompt-phase0.md).
 KERNEL        := target/$(TARGET)/release/murus
 QEMU_ARGS     := -M virt,virtualization=on,gic-version=3 \
                  -cpu cortex-a72 \
@@ -36,21 +41,26 @@ all: build
 build:
 	$(CARGO) build --release --target $(TARGET)
 
-# 交互运行：一直打印调度行，直到用户用 Ctrl-A x 退出 QEMU。
+# Interactive run: prints switch lines until the user quits QEMU with Ctrl-A x.
 run: build
 	$(QEMU) $(QEMU_ARGS)
 
-# 主机侧单元测试（stage-2 构建器、分区、VM、调度器、IPC）。
+# Host-side unit tests (stage-2 builder, partition, VM, scheduler, IPC).
 test:
 	$(CARGO) test -p murus-hv-core
 
-# GDB 调试：QEMU 挂起并监听 localhost:1234，另开终端 `gdb-multiarch` 连接。
+# GDB debugging: QEMU suspends and listens on localhost:1234; connect with
+# `gdb-multiarch` from another terminal.
 debug: build
 	$(QEMU) $(QEMU_ARGS) -s -S
 
-# 确定性运行：hypervisor 切换 TEST_SWITCHES(=12) 次后通过 semihosting SYS_EXIT
-# 退出，QEMU 以 guest 的退出码结束；0 = TEST PASS。
-test-run: build
+# Deterministic run: build with the `test-run` feature so `boot::run` exits via
+# semihosting SYS_EXIT after TEST_SWITCHES(=12) context switches, ending QEMU
+# with the guest's exit code; 0 = TEST PASS. `make run`/`make build` remain
+# feature-free and run forever (B5: separate termination for run vs test-run).
+test-run:
+	$(CARGO) build --release --target $(TARGET) \
+		-p murus-platform-qemu-virt --features test-run
 	$(QEMU) $(QEMU_ARGS) \
 		-semihosting-config enable=on,target=native
 

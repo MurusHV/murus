@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Murus contributors
+# SPDX-License-Identifier: Apache-2.0
 [package]
 name = "murus-platform-qemu-virt"
 version.workspace = true
@@ -15,6 +17,10 @@ path = "src/lib.rs"
 [[bin]]
 name = "murus"
 path = "src/main.rs"
+
+[features]
+# Mirrors hv-core's test harness feature (B5).
+test-run = ["murus-hv-core/test-run"]
 
 [dependencies]
 murus-hv-core = { path = "../hv-core" }

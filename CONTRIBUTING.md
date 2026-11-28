@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2026 Murus contributors -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 # 贡献指南（CONTRIBUTING.md）
 
 本文件规定 Murus 的**分支模型**、提交与代码约定。核心原则：认证证据链必须与代码同生命周期管理，因此「文档义务」由编译器强制（`missing_docs` lint + doctest），任何破坏文档与代码一致性的改动会在 CI 直接失败。

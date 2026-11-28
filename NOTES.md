@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2026 Murus contributors -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 # 开发过程记录（NOTES.md）
 
 本文件记录 Phase 0 实现过程中得到的**关键结论**与**实测结果**，供 Phase 1 及后续阶段直接复用，避免重新踩坑。内容分四部分：QEMU 启动参数结论、EL2 自检结果、GICv3 初始化要点、Phase 1 待修问题清单。
@@ -29,7 +31,9 @@ cmp x1, #2         // 2 = EL2
 b.ne not_el2       // 非 EL2 → 打印错误 + 停机
 ```
 
-实测：`-M virt,virtualization=on -cpu cortex-a72` 下 `CurrentEL = 0x8`（EL2），启动 banner 第 2 行输出 `[Murus] running at EL2 on aarch64`。自检逻辑正确、非 EL2 分支已验证（去掉 `virtualization=on` 会走 `murus_early_abort`）。
+实测：`-M virt,virtualization=on -cpu cortex-a72` 下 `CurrentEL = 0x8`（EL2），启动 banner 第 2 行输出 `[Murus] running at EL2 on aarch64`。自检逻辑正确。
+
+> 注意：非 EL2 分支**此前有缺陷**——`b.ne not_el2` 早于栈指针设置，此时 sp=0，`bl murus_early_abort` 入栈回绕到 `0xFFFF..FFF0`，导致非 EL2 时报错路径自身崩溃（串口零字节）。现已把 `msr spsel,#1` + 栈设置移到 CurrentEL 自检**之前**（`arch/boot.rs`），非 EL2 分支才有合法栈可用。
 
 ## 3. GICv3 初始化要点（物理侧，仅 CPU0）
 

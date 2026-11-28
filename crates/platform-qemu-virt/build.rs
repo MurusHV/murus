@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Murus contributors
+// SPDX-License-Identifier: Apache-2.0
 //! Build script for `murus-platform-qemu-virt`.
 //!
 //! Three jobs:

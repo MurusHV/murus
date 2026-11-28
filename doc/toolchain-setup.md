@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2026 Murus contributors -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 # toolchain-setup.md
 > 本文记录本机为 **Ferrocene 26.11.0 认证基线（Rust 1.99.1）** 所做的工具链安装、版本锁定与交叉编译验证，便于在其他开发机复现，也作为环境侧的审计记录。
 >

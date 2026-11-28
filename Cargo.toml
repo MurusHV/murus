@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Murus contributors
+# SPDX-License-Identifier: Apache-2.0
 # Murus —— 车载 Rust Type-1 Hypervisor 的 Cargo workspace。
 #
 # 布局与 crate 边界见 doc/prompt-phase0.md §"Workspace 结构"与 ADR-002：

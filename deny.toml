@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: 2026 Murus contributors
+# SPDX-License-Identifier: Apache-2.0
+# cargo-deny configuration for Murus (F1).
+# Reference: https://embarkstudios.github.io/cargo-deny/
+#
+# Murus has zero third-party runtime dependencies (Cargo.lock lists only the
+# three workspace crates), so this file is mostly a forward-looking guardrail:
+# if a dependency is ever added, its license must be Apache-2.0 or MIT.
+
+[advisories]
+vulnerability = "deny"
+unmaintained = "warn"
+yanked = "warn"
+
+[bans]
+multiple-versions = "warn"
+
+[licenses]
+# Only license identifiers from the SPDX list are accepted here.
+allow = [
+    "Apache-2.0",
+    "MIT",
+]
+copyleft = "deny"

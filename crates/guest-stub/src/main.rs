@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Murus contributors
+// SPDX-License-Identifier: Apache-2.0
 //! Position-independent EL1 bare-metal guest stub.
 //!
 //! The stub is compiled to a raw blob and copied into each VM partition by the
@@ -10,6 +12,14 @@
 //!
 //! Hypercalls used:
 //!   * `hvc #1` — `LOG`: print the value in `x0`, then return to the guest.
+//!
+//! # Unsafe boundary
+//!
+//! This crate's real unsafety lives in [`core::arch::global_asm!`] (the `_start`
+//! entry point), which `cargo-geiger` does not instrument — so a geiger report
+//! of "0 unsafe functions" here does not mean "no unsafe code", it means "the
+//! unsafe code is in assembly". The only `unsafe` *Rust* is the `wfi` halt in
+//! the panic handler below.
 
 #![no_std]
 #![no_main]
@@ -39,10 +49,15 @@ _start:
 );
 
 /// The stub has no panic-recovery path: any panic (there is no Rust code that
-/// can panic here) simply halts the guest.
+/// can panic here) halts the guest in a low-power loop (B4).
 #[panic_handler]
 fn panic(_info: &PanicInfo) -> ! {
     loop {
-        core::hint::spin_loop();
+        // `wfi` halts until the next interrupt instead of busy-spinning.
+        // SAFETY: `wfi` is always safe to execute at EL1; it has no memory
+        // clobbers beyond the architectural wait state.
+        unsafe {
+            core::arch::asm!("wfi", options(nomem, nostack, preserves_flags));
+        }
     }
 }

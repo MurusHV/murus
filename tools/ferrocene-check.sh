@@ -1,47 +1,58 @@
 #!/usr/bin/env bash
-# 用 Ferrocene 工具链验证「只使用认证子集」。
+# SPDX-FileCopyrightText: 2026 Murus contributors
+# SPDX-License-Identifier: Apache-2.0
+# Verify "certified subset only" using the Ferrocene toolchain.
 #
-# 背景：ferrocene::unvalidated lint 与 #[ferrocene::prevalidated] 属性是 Ferrocene 对
-# rustc 的补丁，普通 rustc（含官方 1.99.1）不认识：裸写会得到
+# Background: the `ferrocene::unvalidated` lint and the `#[ferrocene::prevalidated]`
+# attribute are Ferrocene-only patches on top of rustc; a stock rustc (including the
+# official 1.99.1) does not know them and would fail with
 #   error[E0710]: unknown tool name `ferrocene`
-# 所以源码中的标注全部用自定义 cfg `ferrocene` 门控（见 crate 根的
+# The source therefore gates all of those annotations behind a custom cfg named
+# `ferrocene` (see the crate-root
 # `#![cfg_attr(ferrocene, deny(warnings))]` /
-# `#![cfg_attr(ferrocene, deny(ferrocene::unvalidated))]` 与
-# doc/ferrocene-certified-subset.md §7）。
+# `#![cfg_attr(ferrocene, deny(ferrocene::unvalidated))]` lines and
+# doc/ferrocene-certified-subset.md §7).
 #
-# cfg 由各 crate 的 build.rs 试编译探测后自动打开，**不用 RUSTFLAGS**：
-# RUSTFLAGS 会整体覆盖 .cargo/config.toml 里的 [target.*] rustflags，
-# 把 -Tlinker.ld 之类的链接参数丢掉（实测链接期报 undefined symbol: __stack_top）。
+# The cfg is turned on automatically by each crate's build.rs after a trial compile;
+# do NOT use RUSTFLAGS: RUSTFLAGS overrides the [target.*] rustflags in
+# .cargo/config.toml wholesale and would drop linker flags such as `-Tlinker.ld`
+# (observed as undefined symbol: __stack_top at link time).
 #
-# 本脚本的职责：
-#   1. 探测当前 rustc 是否带 Ferrocene 补丁（能编译 ferrocene::unvalidated）；
-#      否 → 明确报错退出码 3，提示必须使用 Ferrocene 认证工具链，绝不静默跳过检查；
-#   2. 是 → 设 FERROCENE_REQUIRED=1（build.rs 探测失败即 panic，杜绝静默关闭）
-#      后执行 cargo（默认 build --release）。
+# Responsibilities of this script:
+#   1. Probe whether the current rustc carries the Ferrocene patches (can compile
+#      `ferrocene::unvalidated`). If not, fail loudly with exit code 3 and require
+#      the Ferrocene certified toolchain — never silently skip the check.
+#   2. If it does, run cargo (default `build --release`) with FERROCENE_REQUIRED=1,
+#      which makes build.rs panic if the probe fails, preventing a certified build
+#      from silently degrading on a stock rustc.
 #
-# 退出码：0 正常；1 探测出现意外失败；2 找不到 Cargo.toml；3 编译器不是 Ferrocene；
-#         4 指定了 softfloat 目标；5 有 crate 根漏配认证 cfg_attr。
+# Exit codes: 0 OK; 1 unexpected probe failure; 2 Cargo.toml not found;
+#             3 compiler is not Ferrocene; 4 softfloat target requested;
+#             5 a crate root is missing the certified cfg_attr annotations.
 #
-# 用法（在 Cargo workspace 根目录执行）：
+# Usage (run from the Cargo workspace root):
 #   tools/ferrocene-check.sh                              # cargo build --release
-#   tools/ferrocene-check.sh test                        # 主机侧单元测试
+#   tools/ferrocene-check.sh test                        # host-side unit tests
 #   tools/ferrocene-check.sh build --release --target aarch64-unknown-none
 #
-# 认证构建的硬性前提（doc/ferrocene-certified-subset.md §3.4）：
-#   * Ferrocene 26.11.x 二进制（订阅版 tarball；自行编译源码不构成认证物项）；
-#   * 在 x86_64-unknown-linux-gnu 主机上执行；
-#   * 目标必须是 aarch64-unknown-none（软浮点变体不在 Ferrocene 支持列表内）。
+# Hard prerequisites for a certified build (doc/ferrocene-certified-subset.md §3.4):
+#   * a Ferrocene 26.11.x binary (subscription tarball; compiling from source does
+#     not produce a certified artifact);
+#   * execution on an x86_64-unknown-linux-gnu host;
+#   * the target must be aarch64-unknown-none (the softfloat variant is not in
+#     Ferrocene's supported list).
 
 set -euo pipefail
 
-# 默认在 Cargo workspace 根执行；也允许在已经有 Cargo.toml 的子目录（如 lab）里直接跑。
+# Run from the Cargo workspace root by default, but also allow a subdirectory that
+# already has a Cargo.toml (e.g. lab).
 invoked_from=$PWD
 repo_root=$(cd "$(dirname "$0")/.." && pwd)
 if [ ! -f "$invoked_from/Cargo.toml" ] && [ -f "$repo_root/Cargo.toml" ]; then
     cd "$repo_root"
 fi
 
-# 非交互 shell（脚本、CI）通常不带 rustup 的 bin 目录，先补 PATH。
+# Non-interactive shells (scripts, CI) usually miss rustup's bin directory; add it.
 if ! command -v rustc >/dev/null 2>&1; then
     for dir in "${CARGO_HOME:-}" "$HOME/.cargo/bin"; do
         if [ -n "$dir" ] && [ -d "$dir" ]; then
@@ -52,13 +63,14 @@ if ! command -v rustc >/dev/null 2>&1; then
 fi
 
 if ! command -v rustc >/dev/null 2>&1; then
-    echo "error: rustc 不在 PATH（需要 rustup 安装的 1.99.1 或 Ferrocene 工具链）" >&2
+    echo "error: rustc is not on PATH (need the rustup-installed 1.99.1 or a Ferrocene toolchain)" >&2
     exit 2
 fi
 
 if [ ! -f Cargo.toml ]; then
-    echo "error: 当前目录（$(pwd)）与仓库根都没有 Cargo.toml；请在 Cargo workspace 根执行。" >&2
-    echo "       Phase 0 骨架尚未建立时，可先在 lab 里试：" >&2
+    echo "error: no Cargo.toml in the current directory ($(pwd)) nor in the repo root;" >&2
+    echo "       run from the Cargo workspace root." >&2
+    echo "       Before the Phase 0 skeleton exists, you can try inside lab:" >&2
     echo "       (cd lab/hello-aarch64 && ../../tools/ferrocene-check.sh)" >&2
     exit 2
 fi
@@ -66,9 +78,10 @@ fi
 for arg in "$@"; do
     case "$arg" in
         *softfloat*)
-            echo "error: '$arg' 不是 Ferrocene 认证目标：aarch64-unknown-none-softfloat" >&2
-            echo "       不在 Ferrocene 支持列表内（35 个受支持目标中只有 aarch64r82/aarch64v8r" >&2
-            echo "       有 softfloat 变体）。Hypervisor 基线请用 aarch64-unknown-none。" >&2
+            echo "error: '$arg' is not a Ferrocene certified target:" >&2
+            echo "       aarch64-unknown-none-softfloat is not in Ferrocene's supported" >&2
+            echo "       list (of 35 supported targets only aarch64r82/aarch64v8r have" >&2
+            echo "       softfloat variants). Use aarch64-unknown-none for the hypervisor." >&2
             exit 4
             ;;
     esac
@@ -85,31 +98,33 @@ RS
 if ! rustc --edition 2021 "$probe_dir/probe.rs" -o "$probe_dir/probe" >"$probe_dir/log" 2>&1; then
     if grep -qE 'E0710|unknown tool name .ferrocene.' "$probe_dir/log"; then
         {
-            echo "error: 当前编译器不支持 ferrocene::unvalidated"
-            echo "       $(rustc --version -v | head -1)（$(command -v rustc)）"
-            echo "       这是普通 rustc，没有 Ferrocene 的认证补丁。"
-            echo "       认证子集检查必须在 Ferrocene 26.11.x 工具链下执行（订阅版二进制 +"
-            echo "       x86_64-unknown-linux-gnu 主机，目标 aarch64-unknown-none）。"
-            echo "       参见 doc/ferrocene-certified-subset.md §7 与 §3.4。"
+            echo "error: the current compiler does not support ferrocene::unvalidated"
+            echo "       $(rustc --version -v | head -1) ($(command -v rustc))"
+            echo "       This is a stock rustc without Ferrocene's certification patches."
+            echo "       Certified-subset checks must run under a Ferrocene 26.11.x toolchain"
+            echo "       (subscription binary + x86_64-unknown-linux-gnu host,"
+            echo "       target aarch64-unknown-none)."
+            echo "       See doc/ferrocene-certified-subset.md §7 and §3.4."
         } >&2
         exit 3
     fi
-    echo "error: 探测 ferrocene lint 时出现意外失败：" >&2
+    echo "error: unexpected failure while probing the ferrocene lint:" >&2
     cat "$probe_dir/log" >&2
     exit 1
 fi
 
-echo "==> 编译器支持 ferrocene::unvalidated：$(rustc --version)"
+echo "==> compiler supports ferrocene::unvalidated: $(rustc --version)"
 
-# 编译器支持 ≠ 每个 crate 都开了检查：build.rs 探测只作用于"有 build.rs 的 crate"，
-# 新加的 crate 若忘了复制 build.rs / crate 根 cfg_attr，认证作业会静默漏检。
-# 这里按 cargo metadata 列出所有 crate 根，逐个确认带 deny 标注。
+# Compiler support is not the same as every crate having the check enabled: the
+# build.rs probe only affects crates that have a build.rs. A newly added crate that
+# forgets to copy build.rs / the crate-root cfg_attr would silently skip the check.
+# Enumerate all crate roots via cargo metadata and confirm the deny annotations.
 if ! crate_roots=$(cargo metadata --no-deps --format-version 1 2>/dev/null \
     | grep -o '"src_path":"[^"]*"' | sed 's/.*:"//; s/"$//'); then
     crate_roots=""
 fi
 if [ -z "$crate_roots" ]; then
-    echo "warning: 无法通过 cargo metadata 枚举 crate 根，跳过 crate 根认证标注检查" >&2
+    echo "warning: cannot enumerate crate roots via cargo metadata; skipping the crate-root annotation check" >&2
 else
     missing=""
     for root in $crate_roots; do
@@ -122,19 +137,21 @@ else
         fi
     done
     if [ -n "$missing" ]; then
-        echo "error: 以下 crate 根缺少 Ferrocene 认证标注（两态构建不完整）：$missing" >&2
-        echo "       每个 crate 根需要：" >&2
+        echo "error: the following crate roots are missing the Ferrocene certification" >&2
+        echo "       annotations (the two-state build is incomplete):$missing" >&2
+        echo "       Each crate root needs:" >&2
         echo '         #![cfg_attr(ferrocene, deny(warnings))]' >&2
         echo '         #![cfg_attr(ferrocene, deny(ferrocene::unvalidated))]' >&2
-        echo "       以及同名 build.rs（模板见 lab/hello-aarch64/build.rs）。" >&2
-        echo "       参见 doc/ferrocene-certified-subset.md §7。" >&2
+        echo "       plus a matching build.rs (template in lab/hello-aarch64/build.rs)." >&2
+        echo "       See doc/ferrocene-certified-subset.md §7." >&2
         exit 5
     fi
 fi
 
-# 不再注入 RUSTFLAGS（会覆盖 .cargo/config.toml 的 target rustflags）。
-# 认证模式由 build.rs 的 rustc-cfg=ferrocene 打开；FERROCENE_REQUIRED=1 让 build.rs
-# 在探测失败时直接 panic，保证"认证构建"不会在普通 rustc 上静默降级。
+# Do not inject RUSTFLAGS (it overrides the target rustflags in .cargo/config.toml).
+# Certified mode is enabled by each build.rs's rustc-cfg=ferrocene; FERROCENE_REQUIRED=1
+# makes build.rs panic when the probe fails, so a "certified build" can never silently
+# degrade on a stock rustc.
 export FERROCENE_REQUIRED=1
 
 if [ "$#" -eq 0 ]; then
@@ -142,5 +159,5 @@ if [ "$#" -eq 0 ]; then
 fi
 
 echo "==> cargo $*"
-echo "    FERROCENE_REQUIRED=1（认证 lint：deny(warnings) + deny(ferrocene::unvalidated)）"
+echo "    FERROCENE_REQUIRED=1 (certified lints: deny(warnings) + deny(ferrocene::unvalidated))"
 exec cargo "$@"

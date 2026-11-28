@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Murus contributors
+// SPDX-License-Identifier: Apache-2.0
 //! GICv3 physical-side initialization for CPU0 on the QEMU `virt` machine.
 //!
 //! Phase 0 only uses the physical interrupt path: the EL2 physical timer

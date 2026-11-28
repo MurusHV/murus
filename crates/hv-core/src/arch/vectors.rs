@@ -1,14 +1,20 @@
-//! EL2 异常向量表与 trap 入口（unsafe 圈禁区）。
+// SPDX-FileCopyrightText: 2026 Murus contributors
+// SPDX-License-Identifier: Apache-2.0
+//! EL2 exception vector table and trap entry (the `unsafe` core).
 //!
-//! 向量表置于 `.vectors` 段（由链接脚本放置），每项 128B（0x80）对齐。仅实现
-//! 需要的两项：`0x400`（sync lower EL，AArch64 → hvc）与 `0x480`（IRQ lower EL →
-//! CNTHP 定时器），其余 `b .` 停机。
+//! The vector table lives in the `.vectors` section (placed by the linker
+//! script), with each entry 128 B (0x80) aligned. Only the two needed entries
+//! have real handlers — `0x400` (sync from lower EL, AArch64 → `hvc`) and
+//! `0x480` (IRQ from lower EL → CNTHP timer) — and the rest route to controlled
+//! "unexpected" handlers rather than silently branching to themselves (B2).
 
 use crate::vm::GuestContext;
 
-/// 当前运行 VM 的上下文指针（trap 入口汇编读、核心更新）。
+/// The currently running VM's context pointer (read by the trap-entry assembly,
+/// updated by the core).
 ///
-/// trap 入口汇编用 `adrp/ldr` 取此符号的值；`boot` 在切换时更新它。
+/// The trap-entry assembly loads this symbol's value with `adrp`/`ldr`; `boot`
+/// updates it on every switch.
 #[no_mangle]
 pub static mut CURRENT_CONTEXT: *mut GuestContext = core::ptr::null_mut();
 
@@ -20,7 +26,8 @@ core::arch::global_asm!(
     .endm
 
     .macro save_guest_gprs
-        // 先借 [sp,#-16]! 暂存 guest x30，再把 x30 复用为 ctx 基址
+        // Borrow [sp,#-16]! to stash the guest x30, then reuse x30 as the ctx
+        // base pointer.
         str  x30, [sp, #-16]!
         adrp x30, CURRENT_CONTEXT
         ldr  x30, [x30, :lo12:CURRENT_CONTEXT]
@@ -41,7 +48,8 @@ core::arch::global_asm!(
         stp  x28, x29, [x30, #224]
         ldr  x1, [sp], #16
         str  x1, [x30, #240]
-        // 重置 EL2 栈顶，防止 Rust 调用帧在每次 trap 时累积
+        // Reset the EL2 stack top so Rust call frames do not accumulate on
+        // every trap.
         ldr  x1, =__stack_top
         mov  sp, x1
         mov  x0, x30
@@ -52,22 +60,26 @@ core::arch::global_asm!(
     .global el2_vector_table
     .type el2_vector_table, %object
 el2_vector_table:
-    ventry .
-    ventry .
-    ventry .
-    ventry .
-    ventry .
-    ventry .
-    ventry .
-    ventry .
-    ventry sync_lower_el
-    ventry irq_lower_el
-    ventry .
-    ventry .
-    ventry .
-    ventry .
-    ventry .
-    ventry .
+    // 0x000-0x380: exceptions taken at EL2 (SP0 then SPx). Unexpected -> halt.
+    ventry el2_unexpected   // sync, EL2 (SP0)
+    ventry el2_unexpected   // IRQ, EL2 (SP0)
+    ventry el2_unexpected   // FIQ, EL2 (SP0)
+    ventry el2_unexpected   // SError, EL2 (SP0)
+    ventry el2_unexpected   // sync, EL2 (SPx)
+    ventry el2_unexpected   // IRQ, EL2 (SPx)
+    ventry el2_unexpected   // FIQ, EL2 (SPx)
+    ventry el2_unexpected   // SError, EL2 (SPx)
+    // 0x400-0x580: exceptions taken from lower EL (AArch64).
+    ventry sync_lower_el    // sync, lower EL AArch64 (hvc)
+    ventry irq_lower_el     // IRQ, lower EL AArch64 (CNTHP)
+    ventry lower_unexpected // FIQ, lower EL AArch64
+    ventry lower_unexpected // SError, lower EL AArch64
+    // 0x600-0x780: exceptions taken from lower EL (AArch32). Never taken in
+    // Phase 0 (HCR_EL2.RW = 1 keeps the guest in AArch64).
+    ventry el2_unexpected   // sync, lower EL AArch32
+    ventry el2_unexpected   // IRQ, lower EL AArch32
+    ventry el2_unexpected   // FIQ, lower EL AArch32
+    ventry el2_unexpected   // SError, lower EL AArch32
     .size el2_vector_table, . - el2_vector_table
 
     .section .text, "ax"
@@ -84,19 +96,37 @@ irq_lower_el:
     save_guest_gprs
     bl   hv_irq_handler
     b    .
+
+    // Lower-EL FIQ/SError: save guest GPRs then call the Rust handler.
+    .global lower_unexpected
+    .type lower_unexpected, %function
+lower_unexpected:
+    save_guest_gprs
+    bl   lower_unexpected_handler
+    b    .
+
+    // EL2-level unexpected: no guest GPRs to save (the GPRs are the
+    // hypervisor's own); call the Rust handler, which halts in a low-power loop.
+    .global el2_unexpected
+    .type el2_unexpected, %function
+el2_unexpected:
+    bl   el2_unexpected_handler
+    b    .
     "#
 );
 
-/// 安装 EL2 向量表（写 VBAR_EL2）。
+/// Installs the EL2 vector table (writes VBAR_EL2).
 ///
 /// # Safety
-/// 必须在 EL2 执行、启用中断前调用一次。
+/// Must be called once at EL2 before enabling interrupts.
 pub unsafe fn install() {
     unsafe {
         core::arch::asm!(
             "adrp x0, el2_vector_table",
-            // `adrp` 只给页基址；`.vectors` 段 ALIGN(0x800) 落在页内非零偏移，
-            // 必须补上低 12 位，否则 VBAR_EL2 指向页首而非向量表首项。
+            // `adrp` only gives the page base; the `.vectors` section is
+            // ALIGN(0x800), which lands at a non-zero offset within a page, so
+            // the low 12 bits must be added — otherwise VBAR_EL2 points at the
+            // page start rather than the first vector entry.
             "add x0, x0, :lo12:el2_vector_table",
             "msr vbar_el2, x0",
             "isb",

@@ -1,12 +1,17 @@
-//! 标量 `memcpy`/`memset`/`memmove`/`memcmp` 覆盖实现（aarch64）。
+// SPDX-FileCopyrightText: 2026 Murus contributors
+// SPDX-License-Identifier: Apache-2.0
+//! Scalar `memcpy`/`memset`/`memmove`/`memcmp` override implementations (aarch64).
 //!
-//! `compiler_builtins` 自带的 `mem*` 系列用 NEON 向量化实现；Hypervisor 在 EL2
-//! 运行且必须不触碰 FP/SIMD 寄存器（否则会破坏 guest 的浮点上下文），因此这里用
-//! **纯标量**汇编覆盖这四个符号。链接时本 crate 对象中的强符号先于
-//! `compiler_builtins` 的 rlib 成员被解析，从而整体替换掉向量化版本。
+//! `compiler_builtins` implements the `mem*` family with NEON-vectorized code.
+//! The hypervisor runs at EL2 and must never touch FP/SIMD registers (doing so
+//! would corrupt the guest's floating-point context), so this module overrides
+//! the four symbols with **pure scalar** assembly. At link time the strong
+//! symbols in this crate's objects resolve before the `compiler_builtins` rlib
+//! members, replacing the vectorized versions entirely.
 //!
-//! 逐字节实现足够 Phase 0 使用：这些调用只发生在启动期（stage-2 表清零、guest
-//! 上下文清零、guest stub 复制），总量约数 KB。
+//! Byte-by-byte is sufficient for Phase 0: these calls only happen at boot
+//! (stage-2 table zeroing, guest context zeroing, guest stub copy), a few KiB in
+//! total.
 
 use core::arch::global_asm;
 
@@ -45,14 +50,14 @@ memmove:
     cbz     x2, 3f
     cmp     x0, x1
     b.hi    2f
-    // 前向拷贝（dst <= src，无重叠风险）
+    // Forward copy (dst <= src, no overlap risk).
 1:
     ldrb    w4, [x1], #1
     strb    w4, [x3], #1
     subs    x2, x2, #1
     b.ne    1b
     ret
-    // 后向拷贝（dst > src，避免重叠覆盖）
+    // Backward copy (dst > src, avoid overwriting before reading).
 2:
     add     x1, x1, x2
     add     x3, x3, x2

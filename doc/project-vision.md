@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2026 Murus contributors -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 # 项目愿景：Murus——车载 Rust Type-1 Hypervisor
 > 本文由 2026-11-18 立项讨论整理，记录项目的定位、动机、差异化与路线。技术决策详见 [ADR](./architecture-decisions.md)，领域背景详见 [生态分散分析](./hypervisor-ecosystem-fragmentation.md) 与 [认证分析](./functional-safety-certification.md)。项目名与许可证（Murus，Apache-2.0）已定稿，见 ADR-011。
 >

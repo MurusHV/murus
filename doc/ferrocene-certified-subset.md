@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2026 Murus contributors -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 # Ferrocene 认证子集接口查找指南
 > 本文档描述：在使用普通 Rust 编译器（非 Ferrocene）进行编码时，如何判断一个 Rust 接口（语言特性或标准库 API）是否属于 Ferrocene 经过认证（qualified）的子集。
 >

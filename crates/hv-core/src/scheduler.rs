@@ -1,24 +1,27 @@
-//! 轮转调度器：固定顺序 VM0 → VM1 → VM0 …，按时间片切换计数。
+// SPDX-FileCopyrightText: 2026 Murus contributors
+// SPDX-License-Identifier: Apache-2.0
+//! Round-robin scheduler: fixed order VM0 → VM1 → VM0 … with a switch counter.
 //!
-//! 调度器只维护**纯状态**（当前 VM、切换计数）与决策逻辑；真正的上下文切换、
-//! stage-2/VTTBR_EL2 切换、ERET 由 [`crate::arch`] 与 [`crate::boot`] 完成。
+//! The scheduler only holds **pure state** (current VM, switch count) and the
+//! decision logic; the actual context switch, stage-2/VTTBR_EL2 switch and ERET
+//! are done by [`crate::arch`] and [`crate::boot`].
 
 use crate::vm::VmId;
 
-/// 测试运行时的切换次数阈值（≥10）。达到后确定性退出。
+/// Switch-count threshold for test runs (≥10). Reached => deterministic exit.
 pub const TEST_SWITCHES: u64 = 12;
 
-/// 固定顺序轮转调度器状态。
+/// Fixed-order round-robin scheduler state.
 #[derive(Debug, Clone, Copy)]
 pub struct Scheduler {
-    /// 当前运行的 VM。
+    /// The currently running VM.
     current: VmId,
-    /// 已发生的切换次数。
+    /// The number of switches performed so far.
     switches: u64,
 }
 
 impl Scheduler {
-    /// 新建调度器，从 [`VmId::Vm0`] 开始。
+    /// Creates a scheduler starting at [`VmId::Vm0`].
     pub const fn new() -> Self {
         Scheduler {
             current: VmId::Vm0,
@@ -26,17 +29,18 @@ impl Scheduler {
         }
     }
 
-    /// 返回当前 VM。
+    /// Returns the current VM.
     pub const fn current(&self) -> VmId {
         self.current
     }
 
-    /// 返回已发生的切换次数。
+    /// Returns the number of switches performed so far.
     pub const fn switches(&self) -> u64 {
         self.switches
     }
 
-    /// 记录一次切换，把当前 VM 推进到下一个，返回**切换前的** VM。
+    /// Records one switch, advancing to the next VM and returning the VM that
+    /// was current **before** the switch.
     pub fn advance(&mut self) -> VmId {
         let from = self.current;
         self.current = self.current.next();
@@ -44,7 +48,7 @@ impl Scheduler {
         from
     }
 
-    /// 是否应确定性退出（切换次数达到阈值）。
+    /// Whether the deterministic exit threshold has been reached.
     pub fn should_exit(&self) -> bool {
         self.switches >= TEST_SWITCHES
     }

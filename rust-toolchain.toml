@@ -1,8 +1,12 @@
-# 编码基线：Ferrocene 26.11.0 锁定 Rust 1.99.1（见 doc/ferrocene-certified-subset.md §2.3、§6.1）。
-# 任何开发机在本仓库内执行 cargo/rustc 时，rustup 会自动安装并使用下面这个工具链，
-# 避免稳定通道漂移到 1.100+ 而偏离认证基线（CORE_CSTR_0040：rustc 与认证库版本必须匹配）。
+# SPDX-FileCopyrightText: 2026 Murus contributors
+# SPDX-License-Identifier: Apache-2.0
+# Toolchain baseline: Ferrocene 26.11.0 pins Rust 1.99.1 (see
+# doc/ferrocene-certified-subset.md §2.3, §6.1). Whenever cargo/rustc runs in this
+# repo, rustup auto-installs and uses this toolchain, preventing the stable
+# channel from drifting past the certified baseline (CORE_CSTR_0040: the rustc
+# and certified-library versions must match).
 [toolchain]
 channel = "1.99.1"
 profile = "default"
 components = ["rustfmt", "clippy", "llvm-tools-preview"]
-targets = ["aarch64-unknown-none", "aarch64-unknown-none-softfloat"]
+targets = ["aarch64-unknown-none"]

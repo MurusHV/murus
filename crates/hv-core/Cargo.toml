@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Murus contributors
+# SPDX-License-Identifier: Apache-2.0
 [package]
 name = "murus-hv-core"
 description = "Architecture-level (aarch64) hypervisor core: EL2 entry, stage-2 builder, VM/context/scheduler, platform trait."
@@ -7,5 +9,10 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
+
+[features]
+# Enables the deterministic test harness: `boot::run` terminates via semihosting
+# SYS_EXIT after TEST_SWITCHES context switches instead of running forever (B5).
+test-run = []
 
 [dependencies]

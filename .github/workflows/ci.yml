@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Murus contributors
+# SPDX-License-Identifier: Apache-2.0
 name: CI
 
 on:
@@ -26,29 +28,35 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y qemu-system-arm
 
-      # 交叉编译同时强制 missing_docs 与（Ferrocene 关闭时的）deny(warnings)
-      # 之外的常规警告：每个 crate 根都有 #![deny(missing_docs)]。
+      # Cross-compilation enforces `#![deny(missing_docs)]` on every crate (and,
+      # when Ferrocene is unavailable, the ordinary `deny(warnings)`).
       - name: Build hypervisor (cross-compile)
         run: make build
 
-      # 主机侧纯逻辑单元测试：stage-2 构建器、分区、VM、调度器、IPC。
+      # Host-side pure-logic unit tests: stage-2 builder, partition, VM,
+      # scheduler, IPC, memory layout.
       - name: Host unit tests
         run: cargo test -p murus-hv-core
 
-      # doctest 强制：文档示例与代码脱节时构建直接失败。
+      # Doctests are mandatory: a doc example that drifts from the code fails.
       - name: Doctests
         run: cargo test --doc --workspace
 
-      # FP/SIMD/SVE 反汇编硬门禁（.text 段 0 条，退出码 0 才通过）。
+      # FP/SIMD/SVE disassembly hard gate (0 instructions in executable
+      # sections; exit code 0 required).
       - name: fp-audit gate
         run: tools/fp-audit.sh
 
-      # 集成测试：make test-run 通过 semihosting SYS_EXIT 退出（QEMU 以 guest
-      # 退出码结束，0 = TEST PASS）。Linux 有 timeout 命令；加 30s 兜底防挂死。
+      # Integration test: make test-run exits via semihosting SYS_EXIT (QEMU
+      # ends with the guest exit code; 0 = TEST PASS). `pipefail` (D1) ensures a
+      # `make test-run` failure is not swallowed by the `tee` pipe.
       - name: Integration test (make test-run)
-        run: timeout 30s make test-run 2>&1 | tee /tmp/test-run.log
+        run: |
+          set -o pipefail
+          timeout 30s make test-run 2>&1 | tee /tmp/test-run.log
 
-      # 断言：EL2 banner、至少 10 次切换、双 VM 计数器均出现、TEST PASS。
+      # Assertions: EL2 banner, at least 10 switches, both VMs present, TEST
+      # PASS, and per-VM counters STRICTLY increasing (D2 — not just presence).
       - name: Assert integration output
         run: |
           set -euo pipefail
@@ -61,3 +69,56 @@ jobs:
             echo "unexpected panic/trap output" >&2
             exit 1
           fi
+          awk '
+            /^\[switch / {
+              vm = ""; counter = "";
+              if (match($0, /vm=[01]/)) {
+                vm = substr($0, RSTART + 3, 1);
+              }
+              if (match($0, /counter=[0-9]+/)) {
+                counter = substr($0, RSTART + 8) + 0;
+              }
+              if (vm == "" || counter == "") {
+                print "unparseable switch line: " $0 > "/dev/stderr";
+                exit 1;
+              }
+              if (vm in last && counter <= last[vm]) {
+                printf "counter not strictly increasing for vm=%s (last=%d, now=%d)\n",
+                       vm, last[vm], counter > "/dev/stderr";
+                exit 1;
+              }
+              last[vm] = counter;
+              seen[vm] = 1;
+            }
+            END {
+              if (!(0 in seen) || !(1 in seen)) {
+                print "one or both VMs never switched" > "/dev/stderr";
+                exit 1;
+              }
+            }
+          ' /tmp/test-run.log
+
+      # License gate (F1): cargo-deny with a deny.toml allowing only
+      # Apache-2.0 / MIT.
+      - name: cargo deny (license check)
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check
+
+      # Unsafe audit (F2): cargo-geiger MUST run against the aarch64 target and
+      # per-crate --manifest-path; a host build would cfg-gate the entire
+      # `#[cfg(target_arch = "aarch64")]` arch layer and report a false zero.
+      - name: Install cargo-geiger
+        run: cargo install cargo-geiger --locked
+      - name: Unsafe audit (geiger, aarch64 target)
+        env:
+          CARGO_BUILD_TARGET: aarch64-unknown-none
+        run: |
+          cargo geiger --manifest-path crates/hv-core/Cargo.toml
+          cargo geiger --manifest-path crates/platform-qemu-virt/Cargo.toml
+          cargo geiger --manifest-path crates/guest-stub/Cargo.toml
+
+      # SPDX/REUSE gate (F3): every file carries an SPDX header and the
+      # LICENSES/ directory holds the license texts.
+      - name: REUSE lint
+        uses: fsfe/reuse-action@v2

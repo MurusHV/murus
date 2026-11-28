@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2026 Murus contributors -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 # 需求编号规范与文档约定（requirements.md）
 
 本文档定义 Murus 的**需求管理规范**：需求如何编号、如何以 doc-comment 承载、如何随代码演进。这是认证证据链（certification evidence chain）的骨架——需求与代码同生命周期管理，靠编译器强制（`missing_docs` lint + doctest）保证不脱节。
@@ -41,7 +43,7 @@
 /// <doctest：可编译、可运行的示例，主机侧 `cargo test --doc` 会执行>
 /// ```
 ///
-/// # 安全性（unsafe 函数必填）
+/// # Safety（unsafe 函数必填）
 /// <调用方必须满足的前置条件；违反会导致什么后果>
 ///
 /// # Panic
@@ -53,7 +55,7 @@ pub fn ...
 
 * **行为描述**：写「做什么」，不写「怎么实现」（实现细节放普通注释，不进需求）；
 * **示例（doctest）**：示例既说明行为、又是回归测试——`cargo test --doc` 在 CI 强制执行；
-* **安全说明**：`unsafe fn` 必须有 `# 安全性` 段，说明调用契约（前置条件 + 违反后果）；
+* **安全说明**：`unsafe fn` 必须有 `# Safety` 段（rustdoc/clippy 只识别英文段名），说明调用契约（前置条件 + 违反后果）；
 * **panic 说明**：`# Panic` 段声明 panic 条件，或声明「不 panic」。
 
 ## 3. 需求状态机

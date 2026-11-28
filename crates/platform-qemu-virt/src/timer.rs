@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Murus contributors
+// SPDX-License-Identifier: Apache-2.0
 //! EL2 physical timer (CNTHP) driver: the 1 ms scheduling quantum source.
 //!
 //! `HCR_EL2.IMO` routes the physical timer interrupt to EL2; the GIC delivers
@@ -20,12 +22,19 @@ pub unsafe fn init() {
 
 /// Reloads the timer for the next 1 ms quantum.
 ///
+/// Uses an **absolute** expiry (`CNTHP_CVAL_EL2 = CNTPCT_EL0 + period`) rather
+/// than a relative one (`CNTHP_TVAL_EL2`), so the quantum is measured from the
+/// moment of reload and cannot be silently shortened by work performed between
+/// arming and the next ERET (C1).
+///
 /// # Safety
 /// Must be called at EL2 with the timer accessible.
 pub unsafe fn reload() {
     let ticks = cntfrq() / MS_PERIOD;
+    let now: u64;
     unsafe {
-        core::arch::asm!("msr cnthp_tval_el2, {v}", v = in(reg) ticks);
+        core::arch::asm!("mrs {v}, cntpct_el0", v = out(reg) now);
+        core::arch::asm!("msr cnthp_cval_el2, {v}", v = in(reg) now + ticks);
     }
 }
 

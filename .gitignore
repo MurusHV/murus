@@ -1,23 +1,22 @@
-# Rust 构建产物
+# SPDX-FileCopyrightText: 2026 Murus contributors
+# SPDX-License-Identifier: Apache-2.0
+# Rust build artifacts
 /target/
 **/target/
-
-# 外部 Ferrocene 源码仓（独立 git 仓库，勿纳入 murus）
-/ferrocene/
 target-guest-stub/
 guest-stub.bin
 
-# 编辑器 / OS
+# Editor / OS
 .DS_Store
 *.swp
 *~
 .idea/
 .vscode/
 
-# 链接器与工具生成物
+# Linker and tooling outputs
 *.o
 *.elf
 
-# QEMU / 调试临时文件
+# QEMU / debug scratch files
 *.log
 gdb.log

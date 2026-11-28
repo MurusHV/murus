@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Murus contributors
+// SPDX-License-Identifier: Apache-2.0
 //! QEMU `virt` (aarch64) platform crate for Murus.
 //!
 //! Owns every board-specific detail that `hv-core` is not allowed to know:
@@ -72,14 +74,30 @@ impl Platform for QemuVirt {
         }
     }
 
-    fn on_el2_timer_irq(&self) {
+    fn on_el2_timer_irq(&self) -> bool {
         #[cfg(target_arch = "aarch64")]
         // SAFETY: only reached from the EL2 IRQ handler while the timer IRQ is
         // active and pending.
         unsafe {
             let intid = gic::ack();
-            timer::reload();
-            gic::eoi(intid);
+            if intid == gic::CNTHP_INTID {
+                // The EL2 physical timer: reload for the next quantum and report
+                // that a VM switch is due.
+                timer::reload();
+                gic::eoi(intid);
+                true
+            } else {
+                // Spurious (1023) requires no EOI; any other unexpected INTID is
+                // acknowledged but does not switch VMs.
+                if intid < 1023 {
+                    gic::eoi(intid);
+                }
+                false
+            }
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            false
         }
     }
 
@@ -97,8 +115,12 @@ impl Platform for QemuVirt {
 }
 
 /// Exits QEMU via the semihosting `SYS_EXIT` (`0x18`) call.
+///
+/// Exposed (rather than only reachable through [`Platform::exit`]) so the
+/// `murus` binary's panic handler and `murus_early_abort` can terminate with a
+/// real QEMU exit code instead of a busy loop (B1).
 #[cfg(target_arch = "aarch64")]
-fn semihosting_exit(status: u64) -> ! {
+pub fn semihosting_exit(status: u64) -> ! {
     // SAFETY: the semihosting call convention is a fixed ARM idiom; the
     // parameter block lives on the stack for the duration of the `hlt`.
     unsafe {
