@@ -23,13 +23,19 @@ jobs:
           targets: aarch64-unknown-none
           components: rustfmt, clippy
 
-      - name: Install QEMU (system aarch64)
+      # QEMU runs the integration test; clang assembles the guest-stub entry
+      # point (`crates/guest-stub/src/entry.s`) since `forbid(unsafe_code)` (F4)
+      # forbids `global_asm!` in Rust.
+      - name: Install QEMU and clang (system aarch64)
         run: |
           sudo apt-get update
-          sudo apt-get install -y qemu-system-arm
+          sudo apt-get install -y qemu-system-arm clang
 
-      # Cross-compilation enforces `#![deny(missing_docs)]` on every crate (and,
-      # when Ferrocene is unavailable, the ordinary `deny(warnings)`).
+      # Cross-compilation exercises the `aarch64` code paths (the arch layer and
+      # platform MMIO) that a host build would cfg-gate. `missing_docs` is
+      # enforced on every workspace member via `[workspace.lints.rust]`;
+      # `deny(warnings)` is NOT unconditional — it only bites under Ferrocene
+      # (`cfg_attr(ferrocene, deny(warnings))` in each crate root).
       - name: Build hypervisor (cross-compile)
         run: make build
 
@@ -66,7 +72,9 @@ jobs:
           timeout 30s make test-run 2>&1 | tee /tmp/test-run.log
 
       # Assertions: EL2 banner, at least 10 switches, both VMs present, TEST
-      # PASS, and per-VM counters STRICTLY increasing (D2 — not just presence).
+      # PASS, per-VM counters STRICTLY increasing (D2), and each VM's counter
+      # advancing by at least one full quantum between consecutive switches
+      # (N-7 — a quantum eaten by the switch path yields a ~0 delta).
       - name: Assert integration output
         run: |
           set -euo pipefail
@@ -75,8 +83,8 @@ jobs:
           grep -q "vm=0 counter=" /tmp/test-run.log
           grep -q "vm=1 counter=" /tmp/test-run.log
           grep -q "TEST PASS" /tmp/test-run.log
-          if grep -qiE "panic|unexpected sync trap|abort" /tmp/test-run.log; then
-            echo "unexpected panic/trap output" >&2
+          if grep -qiE "panic|unexpected sync trap|abort|guest fault|all VMs halted" /tmp/test-run.log; then
+            echo "unexpected panic/trap/fault output" >&2
             exit 1
           fi
           awk '
@@ -94,6 +102,14 @@ jobs:
               }
               if (vm in last && counter <= last[vm]) {
                 printf "counter not strictly increasing for vm=%s (last=%d, now=%d)\n",
+                       vm, last[vm], counter > "/dev/stderr";
+                exit 1;
+              }
+              # N-7: a full 1 ms quantum yields thousands of increments; a
+              # quantum eaten by the switch path yields ~0. The floor is far
+              # below the observed minimum so slow CI runners do not false-fail.
+              if (vm in last && counter < last[vm] + 100) {
+                printf "counter delta below one quantum for vm=%s (last=%d, now=%d)\n",
                        vm, last[vm], counter > "/dev/stderr";
                 exit 1;
               }
@@ -127,6 +143,26 @@ jobs:
           cargo geiger --manifest-path crates/hv-core/Cargo.toml
           cargo geiger --manifest-path crates/platform-qemu-virt/Cargo.toml
           cargo geiger --manifest-path crates/guest-stub/Cargo.toml
+
+      # F4 hard gate 1: the guest-stub must forbid all Rust `unsafe`. The judge
+      # is geiger's JSON `forbids_unsafe` field, NOT the ASCII-table emoji
+      # (which this round showed to disagree with the facts — `0/0` does not
+      # mean "no unsafe", the `?` means "no forbid").
+      - name: Unsafe hard gate (guest-stub forbids unsafe)
+        env:
+          CARGO_BUILD_TARGET: aarch64-unknown-none
+        run: |
+          cargo geiger --manifest-path crates/guest-stub/Cargo.toml --output-format Json \
+            | grep -q '"forbids_unsafe": true'
+
+      # F4 hard gate 2: the source-scanner landing sites must equal the
+      # hand-maintained inventory exactly (both directions), and every row must
+      # carry a category and a non-empty evidence pointer. The guest-stub has
+      # zero sites, so "unsafe only in hv-core / platform" is enforced by the
+      # set equality itself (a site in any other crate would be in the code set
+      # but not the inventory set).
+      - name: Unsafe inventory set-equality (F4)
+        run: python3 tools/unsafe_check.py
 
       # SPDX/REUSE gate (F3): every file carries an SPDX header and the
       # LICENSES/ directory holds the license texts.

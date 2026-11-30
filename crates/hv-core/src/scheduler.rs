@@ -39,13 +39,31 @@ impl Scheduler {
         self.switches
     }
 
-    /// Records one switch, advancing to the next VM and returning the VM that
-    /// was current **before** the switch.
-    pub fn advance(&mut self) -> VmId {
-        let from = self.current;
-        self.current = self.current.next();
+    /// Selects the next live VM in round-robin order, skipping halted ones.
+    ///
+    /// This is a pure selection (no state mutation, no counter change): the
+    /// caller decides whether to actually switch and, if so, calls
+    /// [`record_switch`]. A halted VM is skipped without consuming a switch
+    /// count, so the counter reflects real context switches only (N-8).
+    ///
+    /// `is_halted` reports whether a VM must not be scheduled. Returns `None`
+    /// when every VM is halted.
+    pub fn pick_next_live(&self, mut is_halted: impl FnMut(VmId) -> bool) -> Option<VmId> {
+        let mut candidate = self.current;
+        for _ in 0..VmId::COUNT {
+            candidate = candidate.next();
+            if !is_halted(candidate) {
+                return Some(candidate);
+            }
+        }
+        None
+    }
+
+    /// Records an actual context switch to `to`: advances the current VM and
+    /// increments the switch counter. Called only after a real switch.
+    pub fn record_switch(&mut self, to: VmId) {
+        self.current = to;
         self.switches += 1;
-        from
     }
 
     /// Whether the deterministic exit threshold has been reached.
@@ -68,18 +86,41 @@ mod tests {
     fn alternates_vm0_vm1() {
         let mut s = Scheduler::new();
         assert_eq!(s.current(), VmId::Vm0);
-        assert_eq!(s.advance(), VmId::Vm0);
+        let to = s.pick_next_live(|_| false).unwrap();
+        assert_eq!(to, VmId::Vm1);
+        s.record_switch(to);
         assert_eq!(s.current(), VmId::Vm1);
-        assert_eq!(s.advance(), VmId::Vm1);
+        let to = s.pick_next_live(|_| false).unwrap();
+        assert_eq!(to, VmId::Vm0);
+        s.record_switch(to);
         assert_eq!(s.current(), VmId::Vm0);
         assert_eq!(s.switches(), 2);
+    }
+
+    #[test]
+    fn skips_halted_vms() {
+        let mut s = Scheduler::new();
+        // VM1 is halted: pick_next_live from VM0 must still yield VM0 (only live VM).
+        assert_eq!(s.pick_next_live(|id| id == VmId::Vm1), Some(VmId::Vm0));
+        // From VM1's perspective, the only live VM is VM0.
+        s.record_switch(VmId::Vm1);
+        assert_eq!(s.pick_next_live(|id| id == VmId::Vm1), Some(VmId::Vm0));
+        // A skip does not count as a switch.
+        assert_eq!(s.switches(), 1);
+    }
+
+    #[test]
+    fn none_when_all_halted() {
+        let s = Scheduler::new();
+        assert_eq!(s.pick_next_live(|_| true), None);
     }
 
     #[test]
     fn exits_after_threshold() {
         let mut s = Scheduler::new();
         for _ in 0..TEST_SWITCHES {
-            s.advance();
+            let to = s.pick_next_live(|_| false).unwrap();
+            s.record_switch(to);
         }
         assert!(s.should_exit());
     }

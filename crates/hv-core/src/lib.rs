@@ -24,7 +24,7 @@
 
 #![cfg_attr(not(any(test, doctest)), no_std)]
 #![deny(unsafe_op_in_unsafe_fn)]
-#![deny(missing_docs)]
+// `missing_docs` is enforced workspace-wide via `[workspace.lints.rust]`.
 #![cfg_attr(ferrocene, deny(warnings))]
 #![cfg_attr(ferrocene, deny(ferrocene::unvalidated))]
 

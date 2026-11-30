@@ -14,7 +14,7 @@
 
 #![no_std]
 #![deny(unsafe_op_in_unsafe_fn)]
-#![deny(missing_docs)]
+// `missing_docs` is enforced workspace-wide via `[workspace.lints.rust]`.
 #![cfg_attr(ferrocene, deny(warnings))]
 #![cfg_attr(ferrocene, deny(ferrocene::unvalidated))]
 
@@ -81,9 +81,10 @@ impl Platform for QemuVirt {
         unsafe {
             let intid = gic::ack();
             if intid == gic::CNTHP_INTID {
-                // The EL2 physical timer: reload for the next quantum and report
-                // that a VM switch is due.
-                timer::reload();
+                // The EL2 physical timer. Do NOT reload here: the core reloads
+                // the timer inside `switch_next` (N-7), so a timer-driven,
+                // hypercall-yield and fault-isolation switch all arm a full
+                // quantum uniformly.
                 gic::eoi(intid);
                 true
             } else {
@@ -98,6 +99,31 @@ impl Platform for QemuVirt {
         #[cfg(not(target_arch = "aarch64"))]
         {
             false
+        }
+    }
+
+    fn timer_reload(&self) -> (u64, u64) {
+        #[cfg(target_arch = "aarch64")]
+        // SAFETY: called by `hv-core` on every context switch, at EL2, with the
+        // timer accessible.
+        unsafe {
+            timer::reload()
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            (0, 0)
+        }
+    }
+
+    fn read_cntpct(&self) -> u64 {
+        #[cfg(target_arch = "aarch64")]
+        // SAFETY: reading CNTPCT_EL0 is always permitted at EL2.
+        unsafe {
+            timer::read_cntpct()
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            0
         }
     }
 

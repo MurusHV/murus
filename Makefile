@@ -27,13 +27,21 @@ QEMU_HOME     := $(HOME)/.local/qemu/bin/qemu-system-aarch64
 QEMU          := $(shell if [ -x "$(QEMU_HOME)" ]; then echo "$(QEMU_HOME)"; else command -v qemu-system-aarch64; fi)
 
 # Hypervisor ELF and QEMU arguments (per doc/prompt-phase0.md).
-# `-m 2G` must stay in sync with RAM_SIZE (2 GiB) in
-# crates/platform-qemu-virt/src/memory.rs (C2); a compile-time check there pins
-# the relationship.
+#
+# The `-m` argument is the single source of truth for guest RAM: it is derived
+# from `RAM_SIZE_MIB` in crates/platform-qemu-virt/src/memory.rs (C2), so it can
+# never drift from the hypervisor's view of RAM. If the constant is renamed or
+# removed, the `ifeq` guard below fails the build loudly.
+RAM_MIB := $(shell sed -n 's/^const RAM_SIZE_MIB: u64 = \([0-9][0-9]*\);.*/\1/p' \
+	crates/platform-qemu-virt/src/memory.rs)
+ifeq ($(strip $(RAM_MIB)),)
+$(error failed to derive RAM_MIB from crates/platform-qemu-virt/src/memory.rs)
+endif
+
 KERNEL        := target/$(TARGET)/release/murus
 QEMU_ARGS     := -M virt,virtualization=on,gic-version=3 \
                  -cpu cortex-a72 \
-                 -m 2G \
+                 -m $(RAM_MIB) \
                  -kernel $(KERNEL) \
                  -nographic
 

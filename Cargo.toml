@@ -40,6 +40,11 @@ authors = ["Murus contributors"]
 # `ferrocene` is a project-specific cfg that each crate's build.rs turns on
 # after a trial compilation detects the Ferrocene toolchain.
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(ferrocene)'] }
+# Every public item must carry a doc comment, enforced for all workspace members
+# (including `guest-stub`, which has no public items) via the workspace lint
+# (N-11). `deny(warnings)` is NOT promoted here: it stays gated behind
+# `cfg_attr(ferrocene, ...)` in each crate root, so it only bites under Ferrocene.
+missing_docs = "deny"
 
 [workspace.lints.clippy]
 # Lints fixed during the Phase 0 round-2 review; kept at `warn` so that CI's

@@ -19,6 +19,13 @@ pub enum VmId {
 }
 
 impl VmId {
+    /// The number of VMs in the Phase 0 round-robin set (single source of truth
+    /// for iterating the whole set).
+    pub const COUNT: usize = 2;
+
+    /// All VM IDs in round-robin order.
+    pub const ALL: [VmId; 2] = [VmId::Vm0, VmId::Vm1];
+
     /// Returns the VMID used in VTTBR_EL2 (0 reserved, so start at 1).
     pub const fn vmid(self) -> u16 {
         match self {

@@ -60,7 +60,7 @@
 
 **假设**：RAM 基址 `0x40000000`、大小 2GB；`0x50000000`（VM0）与 `0x60000000`（VM1）各 256MB 分区落在真实 RAM 内且无空洞；分区与 hypervisor 镜像（`0x40080000`）不重叠。
 
-**为什么成立**：QEMU `-m 2G` 的 virt 机型 RAM 从 `0x40000000` 起连续 2GB（`info mtree` 已确认）；链接脚本与内存常量据此排布。启动期由 `MemoryLayout::validate()` 断言（vm0/vm1 落在 RAM 内、互不重叠、且与 hypervisor 镜像不重叠），并有主机侧单测覆盖；若布局假设被 QEMU 参数（如 `-m`）改变，启动即失败而非静默错位。
+**为什么成立**：QEMU `-m 2G` 的 virt 机型 RAM 从 `0x40000000` 起连续 2GB（`info mtree` 已确认）；链接脚本与内存常量据此排布。启动期由 `MemoryLayout::validate()` 断言（vm0/vm1 落在 RAM 内、互不重叠、且与 hypervisor 镜像不重叠），并由 `partition.rs` 编译期常量断言（`const _: () = { assert!(…) }`）双重保证（原「主机侧单测」表述已于 2026-11-30 按事实更正）；若布局假设被 QEMU 参数（如 `-m`）改变，启动即失败而非静默错位。
 
 **证据 ID**：`EVID-MEM-LAYOUT`（Phase 1 回填）
 

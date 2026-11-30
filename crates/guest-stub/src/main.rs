@@ -15,49 +15,29 @@
 //!
 //! # Unsafe boundary
 //!
-//! This crate's real unsafety lives in [`core::arch::global_asm!`] (the `_start`
-//! entry point), which `cargo-geiger` does not instrument — so a geiger report
-//! of "0 unsafe functions" here does not mean "no unsafe code", it means "the
-//! unsafe code is in assembly". The only `unsafe` *Rust* is the `wfi` halt in
-//! the panic handler below.
+//! This crate is `#![forbid(unsafe_code)]` (F4): it contains **no Rust
+//! `unsafe` at all**. The stub's only unsafety is the `_start` entry point in
+//! [`src/entry.s`], which `build.rs` assembles with the host C compiler and
+//! links as `entry.o`. `cargo-geiger` therefore reports this crate as
+//! `forbids_unsafe = true` with zero instrumented sites — exactly the F4
+//! hard gate that the assembly is the boundary, not the Rust.
 
 #![no_std]
 #![no_main]
-#![deny(unsafe_op_in_unsafe_fn)]
+#![forbid(unsafe_code)]
 #![cfg_attr(ferrocene, deny(warnings))]
 #![cfg_attr(ferrocene, deny(ferrocene::unvalidated))]
 
 use core::panic::PanicInfo;
 
-core::arch::global_asm!(
-    r#"
-    .section .text, "ax"
-    .global _start
-    .type _start, %function
-_start:
-    // x0 = counter address (injected by the hypervisor).
-    mov     x19, x0            // stash the counter address
-    mov     x0, x19            // LOG argument = counter address
-    hvc     #1                 // LOG hypercall (prints, then returns)
-1:
-    ldr     x20, [x19]         // read the counter
-    add     x20, x20, #1       // increment it
-    str     x20, [x19]         // write it back
-    b       1b                 // loop forever; the EL2 timer preempts us
-    .size _start, . - _start
-    "#
-);
-
-/// The stub has no panic-recovery path: any panic (there is no Rust code that
-/// can panic here) halts the guest in a low-power loop (B4).
+/// The stub has no panic-recovery path: no Rust code in this crate can panic,
+/// so this handler is unreachable. Under `#![forbid(unsafe_code)]` the `wfi`
+/// halt (which requires `unsafe { asm!(...) }`) is unavailable, so the handler
+/// halts with a plain branch-to-self loop instead.
 #[panic_handler]
 fn panic(_info: &PanicInfo) -> ! {
-    loop {
-        // `wfi` halts until the next interrupt instead of busy-spinning.
-        // SAFETY: `wfi` is always safe to execute at EL1; it has no memory
-        // clobbers beyond the architectural wait state.
-        unsafe {
-            core::arch::asm!("wfi", options(nomem, nostack, preserves_flags));
-        }
-    }
+    // Intentional halt: `loop {}` compiles to a branch-to-self. `empty_loop`
+    // is allowed because there is no safe `wfi` under `forbid(unsafe_code)`.
+    #[allow(clippy::empty_loop)]
+    loop {}
 }

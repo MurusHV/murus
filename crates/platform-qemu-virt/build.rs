@@ -32,6 +32,8 @@ fn main() {
 
     println!("cargo:rerun-if-changed=linker.ld");
     println!("cargo:rerun-if-changed=../guest-stub/src/main.rs");
+    println!("cargo:rerun-if-changed=../guest-stub/src/entry.s");
+    println!("cargo:rerun-if-changed=../guest-stub/build.rs");
     println!("cargo:rerun-if-changed=../guest-stub/linker.ld");
     println!("cargo:rerun-if-changed=../guest-stub/Cargo.toml");
 

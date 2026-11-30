@@ -311,10 +311,29 @@ fn halt() -> ! {
     }
 }
 
-/// Switches to the next VM: prints the switch line, advances the scheduler,
-/// (optionally) performs the deterministic exit, switches the stage-2 table and
-/// VTTBR_EL2, updates CURRENT_CONTEXT, then restores and ERETs into the next
-/// guest.
+/// Returns a bitmask of halted VMs: bit `i` is set iff VM `i` is halted.
+///
+/// Only used in `test-run` mode to decide TEST PASS vs TEST FAIL (N-6).
+#[cfg(feature = "test-run")]
+fn halted_bitmap(hv: &Hypervisor) -> u64 {
+    let mut bitmap = 0u64;
+    for (i, vm) in hv.vms.iter().enumerate() {
+        if vm.halted {
+            bitmap |= 1u64 << i;
+        }
+    }
+    bitmap
+}
+
+/// Switches to the next VM: prints the switch line, selects the next live VM
+/// (skipping halted ones), records the switch, (optionally) performs the
+/// deterministic exit, reloads the timer for a fresh quantum, switches the
+/// stage-2 table and VTTBR_EL2, updates CURRENT_CONTEXT, then restores and ERETs
+/// into the next guest.
+///
+/// The timer is reloaded on **every** switch — timer-driven, hypercall yield, or
+/// fault isolation — as the last step before ERET (N-7), so each VM always
+/// receives a full 1 ms quantum.
 ///
 /// # Safety
 /// Must only be called from a trap handler while at EL2 with a valid, fully
@@ -323,43 +342,53 @@ unsafe fn switch_next() -> ! {
     unsafe {
         let hv = hv();
 
-        // 1. Read the current VM's counter and print the switch line.
+        // 1. Read the current VM's counter + the physical counter (observability,
+        //    N-7), and print the switch line.
         let from = hv.scheduler.current();
         let from_counter =
             core::ptr::read_volatile(hv.vms[from.index()].partition.counter_addr() as *const u64);
+        let cntpct = hv.platform.read_cntpct();
         hv.platform.puts("[switch ");
         put_dec(hv.platform, hv.scheduler.switches() + 1);
         hv.platform.puts("] vm=");
         put_dec(hv.platform, from.index() as u64);
         hv.platform.puts(" counter=");
         put_dec(hv.platform, from_counter);
+        hv.platform.puts(" cntpct=");
+        put_hex(hv.platform, cntpct);
         hv.platform.putc(b'\n');
 
-        // 2. Advance the scheduler.
-        hv.scheduler.advance();
+        // 2. Select the next live VM, skipping halted ones (N-8). A skip is a
+        //    pure selection and does not consume a switch count.
+        let to = hv.scheduler.pick_next_live(|id| hv.vms[id.index()].halted);
+        let Some(to) = to else {
+            // Every VM is halted: nothing left to schedule. Exit with a
+            // deterministic status (N-6) instead of spinning in `halt()`.
+            hv.platform.puts("[Murus] all VMs halted\n");
+            hv.platform.exit(5);
+        };
 
-        // 3. Skip halted VMs (A3): a terminated VM is never re-entered. With
-        //    exactly two VMs, at most one extra advance is needed; if both are
-        //    halted there is nothing left to schedule, so halt the machine.
-        if hv.vms[hv.scheduler.current().index()].halted {
-            hv.scheduler.advance();
-            if hv.vms[hv.scheduler.current().index()].halted {
-                hv.platform.puts("[Murus] all VMs halted\n");
-                halt();
-            }
-        }
+        // 3. Record the actual switch (N-8: only real switches count).
+        hv.scheduler.record_switch(to);
 
-        // 4. Deterministic exit after the threshold — test mode only (B5). In
-        //    `make run` the hypervisor switches forever.
+        // 4. Deterministic exit after the threshold — test mode only (B5). When
+        //    a VM has been terminated, report TEST FAIL (N-6) instead of TEST
+        //    PASS so the gate can observe fatal events.
         #[cfg(feature = "test-run")]
         if hv.scheduler.should_exit() {
+            let bitmap = halted_bitmap(hv);
+            if bitmap != 0 {
+                hv.platform.puts("[Murus] TEST FAIL (vm halted = ");
+                put_hex(hv.platform, bitmap);
+                hv.platform.puts(")\n");
+                hv.platform.exit(4);
+            }
             hv.platform.puts("[Murus] TEST PASS (switches = ");
             put_dec(hv.platform, hv.scheduler.switches());
             hv.platform.puts(")\n");
             hv.platform.exit(0);
         }
 
-        let to = hv.scheduler.current();
         let to_vmid = to.vmid();
         let to_table = match to {
             VmId::Vm0 => core::ptr::addr_of!(VM0_STAGE2.0) as u64,
@@ -367,11 +396,16 @@ unsafe fn switch_next() -> ! {
         };
         let to_ctx = core::ptr::addr_of_mut!(hv.vms[to.index()].context);
 
-        // 5. Switch stage-2 + invalidate TLB + update CURRENT_CONTEXT.
+        // 5. Reload the timer as the last step before ERET (N-7): every switch
+        //    arms a fresh 1 ms quantum measured from now, so the EL2-side switch
+        //    printing above never shortens the next guest's quantum.
+        let _ = hv.platform.timer_reload();
+
+        // 6. Switch stage-2 + invalidate TLB + update CURRENT_CONTEXT.
         arch::sysregs::set_vttbr(to_vmid, to_table);
         arch::vectors::CURRENT_CONTEXT = to_ctx;
 
-        // 6. Restore and enter the next guest.
+        // 7. Restore and enter the next guest.
         arch::context::restore_sysregs(&*to_ctx);
         arch::context::restore_and_eret(to_ctx);
     }
