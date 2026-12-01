@@ -115,3 +115,16 @@ draft ──(PR 合并)──▶ approved ──(需求变更)──▶ retired
 **AArch64 入口，永不返回**（4 项）：`boot::run`、`arch::boot::kernel_main`、`murus_early_abort`、`murus_platform_run` —— EL2 启动入口/致命路径，由 `make test-run` 覆盖。
 
 合计 18（doctest）+ 20 + 4 = 42 个 pub fn 项。类型与常量（`Access`/`Partition`/`GuestContext`/`MemoryLayout`/`VmId` 等）另有各自 doc-comment，不在此表逐项列出。
+
+### 6.3 对账口径（机器可判）
+
+`# Examples` 段有两种缩进：模块级/自由函数在列 0（`/// # Examples`），`impl` 块内的方法缩进 4 格（`    /// # Examples`）。两种 grep 的差异是缩进，不是遗漏：
+
+```console
+$ grep -rh '/// # Examples' crates --include='*.rs' | wc -l      # 全部 42
+42
+$ grep -rh '^/// # Examples' crates --include='*.rs' | wc -l     # 仅列 0 的 24
+24
+```
+
+42 = 24（列 0：20 个 asm/MMIO 降级 + 4 个入口降级） + 18（`impl` 块内方法，即 6.1 的 18 个 doctest）。复核时请用不带 `^` 的上行命令对账；`cargo test --doc --workspace` 另行验证 18 个 doctest 可运行。
