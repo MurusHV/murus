@@ -89,3 +89,29 @@ draft ──(PR 合并)──▶ approved ──(需求变更)──▶ retired
 * `#![deny(missing_docs)]`：所有公开项必须有 doc-comment，否则交叉编译失败；
 * `cargo test --doc`：所有 doc-comment 中的示例必须可运行且通过；
 * `tools/fp-audit.sh`：反汇编硬门禁（与需求 `murus_hv_core::arch` 的「hypervisor 不碰 FP/SIMD」对应）。
+
+## 6. `# 示例` 覆盖表（E1）
+
+每个 `pub` 项的二选一：**doctest**（可运行 `# Examples`）或**书面降级**（明确写不提供示例的理由）。下表是全覆盖对账，新增/删除 pub 项时必须同步更新。
+
+### 6.1 doctest 覆盖（18 项，`cargo test --doc` 强制执行）
+
+| 需求 ID（模块路径） | 状态 |
+| --- | --- |
+| `murus_hv_core::vm::VmId::vmid` / `next` / `index` | doctest |
+| `murus_hv_core::vm::GuestContext::new_entry` | doctest |
+| `murus_hv_core::partition::Access::s2ap_bits` | doctest |
+| `murus_hv_core::partition::Partition::is_2m_aligned` / `counter_addr` / `ipc_addr` / `code_addr` / `guest_stack_addr` | doctest |
+| `murus_hv_core::scheduler::Scheduler::{new, current, switches, pick_next_live, record_switch, should_exit}` | doctest |
+| `murus_hv_core::stage2::Stage2Builder::build` | doctest |
+| `murus_hv_core::platform::MemoryLayout::validate` | doctest |
+
+### 6.2 书面降级（24 项）
+
+理由分两类，均已在各函数的 doc-comment `# Examples` 段内写明：
+
+**AArch64 内联汇编 / MMIO，主机不可编译**（20 项）：`arch::sysregs::{configure_el2, set_vttbr, read_esr, read_elr_el2, read_far_el2, read_hpfar_el2}`（6）、`arch::vectors::install`（1）、`arch::context::{save_sysregs, restore_sysregs, restore_and_eret}`（3）、`gic::{init, ack, eoi}`（3）、`timer::{init, reload, read_cntpct}`（3）、`uart::{init, putc, puts}`（3）、`platform_qemu_virt::semihosting_exit`（1）—— 均含 `mrs`/`msr`/`hlt`/MMIO 访问，仅在 AArch64 EL2 有效，由 `make test-run`（QEMU）覆盖。
+
+**AArch64 入口，永不返回**（4 项）：`boot::run`、`arch::boot::kernel_main`、`murus_early_abort`、`murus_platform_run` —— EL2 启动入口/致命路径，由 `make test-run` 覆盖。
+
+合计 18（doctest）+ 20 + 4 = 42 个 pub fn 项。类型与常量（`Access`/`Partition`/`GuestContext`/`MemoryLayout`/`VmId` 等）另有各自 doc-comment，不在此表逐项列出。

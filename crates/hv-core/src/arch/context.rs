@@ -21,6 +21,11 @@ use super::sysregs::{mrs, msr};
 /// # Safety
 /// Only called from the EL2 trap path after the trap-entry assembly has saved
 /// the GPRs.
+///
+/// # Examples
+///
+/// No runnable example (AArch64 inline assembly, host-incompatible); exercised
+/// by `make test-run` under QEMU.
 pub unsafe fn save_sysregs(ctx: &mut GuestContext) {
     ctx.pc = mrs!("elr_el2");
     ctx.pstate = mrs!("spsr_el2");
@@ -57,6 +62,11 @@ pub unsafe fn save_sysregs(ctx: &mut GuestContext) {
 /// # Safety
 /// Only called when about to enter the guest; must be followed by
 /// [`restore_and_eret`].
+///
+/// # Examples
+///
+/// No runnable example (AArch64 inline assembly, host-incompatible); exercised
+/// by `make test-run` under QEMU.
 pub unsafe fn restore_sysregs(ctx: &GuestContext) {
     msr!("sp_el0", ctx.sp_el0);
     msr!("sp_el1", ctx.sp_el1);
@@ -122,5 +132,10 @@ extern "C" {
     /// Precondition: ELR_EL2/SPSR_EL2 are already set to the guest's PC/PSTATE
     /// (done by [`restore_sysregs`]). After the call, control permanently leaves
     /// EL2.
+    ///
+    /// # Examples
+    ///
+    /// No runnable example (AArch64 assembly, host-incompatible); exercised by
+    /// `make test-run` under QEMU.
     pub fn restore_and_eret(ctx: *const GuestContext) -> !;
 }

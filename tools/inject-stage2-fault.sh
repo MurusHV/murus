@@ -5,10 +5,11 @@
 # N-6 regression: inject a stage-2 fault into a live guest and assert that the
 # hypervisor reports it as a fatal event instead of silently continuing.
 #
-# Mechanism: the guest stub's LOOP (`ldr x20, [x19]` at 0x5000000c) reads its
-# counter through `x19`. This script breaks at that instruction, rewrites `x19`
-# to an unmapped IPA (0x10000000), and resumes. The next `ldr` then faults with
-# a stage-2 translation fault, which must surface as:
+# Mechanism: the guest stub's LOOP reads its counter through `x19`. This script
+# breaks at the `guest_loop` symbol (resolved from the guest-stub ELF, not a
+# hard-coded address), rewrites `x19` to an unmapped IPA (0x10000000), and
+# resumes. The next `ldr` then faults with a stage-2 translation fault, which
+# must surface as:
 #
 #   [guest fault] ...        (the fatal-event evidence line)
 #   [Murus] TEST FAIL (vm halted = 1)
@@ -23,6 +24,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
 TARGET=aarch64-unknown-none
 KERNEL="$ROOT/target/$TARGET/release/murus"
 LOG="$(mktemp -t murus-inject.XXXXXX.log)"
@@ -56,24 +58,47 @@ echo "building test-run feature ..." >&2
 CARGO="${CARGO:-$HOME/.cargo/bin/cargo}"
 "$CARGO" build --release --target "$TARGET" \
     -p murus-platform-qemu-virt --features test-run
+# Build the guest-stub ELF as a workspace member so its symbols are readable.
+"$CARGO" build --release --target "$TARGET" -p murus-guest-stub
+
+# Resolve the guest LOOP address from symbols (N-22), never a hard-coded offset.
+# The stub is linked at 0x0, so `guest_loop`'s ELF value is its offset within
+# the partition; adding VM0_BASE yields the guest IPA. Any failure here is a
+# hard error (no silent fallback to a constant).
+RAM_MIB="$(tools/ram_mib.sh)"
+VM0_BASE_HEX="$(sed -n 's/^pub const VM0_BASE: u64 = \(0x[0-9a-fA-F_]*\);.*/\1/p' \
+    crates/platform-qemu-virt/src/memory.rs | tr -d '_')"
+GUEST_STUB_ELF="$ROOT/target/$TARGET/release/guest-stub"
+GUEST_LOOP_OFF="$(nm "$GUEST_STUB_ELF" 2>/dev/null \
+    | awk '$3 == "guest_loop" { print "0x" $1; exit }')"
+if [ -z "$VM0_BASE_HEX" ]; then
+    echo "error: failed to derive VM0_BASE from memory.rs" >&2
+    exit 1
+fi
+if [ -z "$GUEST_LOOP_OFF" ]; then
+    echo "error: guest_loop symbol not found in $GUEST_STUB_ELF" >&2
+    exit 1
+fi
+GUEST_LOOP_ADDR="$(printf '0x%x' $((VM0_BASE_HEX + GUEST_LOOP_OFF)))"
+echo "injecting at guest_loop = $GUEST_LOOP_ADDR (offset $GUEST_LOOP_OFF)" >&2
 
 # GDB batch script: connect to the paused CPU, arm a hardware breakpoint at the
 # guest LOOP, ignore the first 12 hits (so the guest is genuinely running), then
 # corrupt x19 on the 13th and resume.
-cat > "$GDB_SCRIPT" <<'EOF'
+cat > "$GDB_SCRIPT" <<EOF
 set pagination off
 set confirm off
 target remote localhost:1234
-hbreak *0x5000000c
+hbreak *$GUEST_LOOP_ADDR
 ignore 1 12
 continue
-set $x19 = 0x10000000
+set \$x19 = 0x10000000
 delete breakpoints
 continue
 EOF
 
 echo "starting QEMU (paused, gdb stub on :1234) ..." >&2
-"$QEMU" -M virt,virtualization=on,gic-version=3 -cpu cortex-a72 -m 2048 \
+"$QEMU" -M virt,virtualization=on,gic-version=3 -cpu cortex-a72 -m "$RAM_MIB" \
     -kernel "$KERNEL" \
     -serial "file:$LOG" \
     -display none \
@@ -85,16 +110,26 @@ QEMU_PID=$!
 sleep 1
 "$GDB" -batch -x "$GDB_SCRIPT" >/dev/null 2>&1 || true
 
-# Wait for the hypervisor to exit via semihosting (the guest fault path exits
-# with code 4). QEMU itself always returns 0 for a semihosting exit, so the
-# assertion is on the serial log, not QEMU's exit code.
-wait "$QEMU_PID" || true
+# Wait for the hypervisor to exit via semihosting. The guest-fault path exits
+# with semihosting code 4, which QEMU (with target=native) maps onto its own
+# process exit status, so we assert on the process code as well as the log.
+set +e
+wait "$QEMU_PID"
+QEMU_RC=$?
+set -e
 
 rm -f "$GDB_SCRIPT"
 
 echo "--- serial log ($LOG) ---" >&2
 cat "$LOG" >&2
 echo "--------------------------" >&2
+
+# Assert the process exit code first (the strongest signal — it catches a
+# `TEST FAIL` verdict that still exits 0), then the log evidence.
+if [ "$QEMU_RC" -ne 4 ]; then
+    echo "FAIL: expected QEMU exit 4 (guest fault), got $QEMU_RC" >&2
+    exit 1
+fi
 
 # Assert the fatal-event evidence and the failure verdict, and that TEST PASS
 # was NOT printed.
@@ -110,6 +145,22 @@ if grep -q "TEST PASS" "$LOG"; then
     echo "FAIL: 'TEST PASS' present despite injected fault" >&2
     exit 1
 fi
+
+# N-17: with self-switches no longer counted, the faulted run must terminate on
+# the first self-switch (the `TEST FAIL` verdict above). A self-switch would
+# repeat the VM id across two consecutive `[switch]` lines, so assert that never
+# happens — it catches a regression that re-enables self-switch counting.
+prev_vm=""
+while IFS= read -r line; do
+    vm="$(printf '%s\n' "$line" \
+        | sed -n 's/.*\[switch [0-9][0-9]*\] vm=\([0-9][0-9]*\).*/\1/p')"
+    [ -n "$vm" ] || continue
+    if [ "$vm" = "$prev_vm" ]; then
+        echo "FAIL: consecutive switch lines for vm=$vm (self-switch was counted)" >&2
+        exit 1
+    fi
+    prev_vm="$vm"
+done < "$LOG"
 
 echo "PASS: injected stage-2 fault surfaced as guest fault + TEST FAIL" >&2
 rm -f "$LOG"

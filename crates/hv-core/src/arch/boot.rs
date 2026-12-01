@@ -60,7 +60,14 @@ not_el2:
 /// `murus_platform_run`.
 ///
 /// Called by the `_start` assembly and never returns.
+///
+/// # Examples
+///
+/// No runnable example (AArch64 EL2 entry, never returns); exercised by
+/// `make test-run` under QEMU.
 #[no_mangle]
 pub extern "C" fn kernel_main() -> ! {
+    // SAFETY: `murus_platform_run` is the platform entry point, reachable only
+    // after `_start` has set up the EL2 stack and verified CurrentEL == EL2.
     unsafe { murus_platform_run() }
 }

@@ -58,9 +58,11 @@
 
 ## AOU-005 物理内存布局
 
-**假设**：RAM 基址 `0x40000000`、大小 2GB；`0x50000000`（VM0）与 `0x60000000`（VM1）各 256MB 分区落在真实 RAM 内且无空洞；分区与 hypervisor 镜像（`0x40080000`）不重叠。
+**假设**：RAM 基址 `0x40000000`、大小 2GB；`0x50000000`（VM0）与 `0x60000000`（VM1）各 256MB 分区落在真实 RAM 内且无空洞。
 
-**为什么成立**：QEMU `-m 2G` 的 virt 机型 RAM 从 `0x40000000` 起连续 2GB（`info mtree` 已确认）；链接脚本与内存常量据此排布。启动期由 `MemoryLayout::validate()` 断言（vm0/vm1 落在 RAM 内、互不重叠、且与 hypervisor 镜像不重叠），并由 `partition.rs` 编译期常量断言（`const _: () = { assert!(…) }`）双重保证（原「主机侧单测」表述已于 2026-11-30 按事实更正）；若布局假设被 QEMU 参数（如 `-m`）改变，启动即失败而非静默错位。
+**为什么成立**：QEMU `-m 2G` 的 virt 机型 RAM 从 `0x40000000` 起连续 2GB（`info mtree` 已确认）；链接脚本与内存常量据此排布。启动期由 `MemoryLayout::validate()` 断言（vm0/vm1 落在 RAM 内、互不重叠），并由 `partition.rs` 编译期常量断言（`const _: () = { assert!(…) }`）双重保证；`Makefile` 的 `-m` 容量从 `memory.rs` 的 `RAM_SIZE_MIB` 单一真值派生（`tools/ram_mib.sh`），保证 QEMU 参数与常量不脱节。
+
+> 边界说明（如实声明，Phase 1 建模项）：`validate()` 目前**不**校验分区与 hypervisor 镜像（`0x40080000`）的重叠——默认常量下两者不重叠是「按构造成立」而非被断言；`validate()` 也只拿编译期常量 `RAM_SIZE` 作边界，无法感知实际 QEMU `-m`。若绕过 Makefile 直接用小于 VM1 上界的 `-m` 启动，`validate()` 仍会通过；越界访问会在 guest 首次触达该地址时以 stage-2 translation fault 出现，并被 N-6 的致命事件路径（`guest fault` → `TEST FAIL`）捕获，而非静默错位。
 
 **证据 ID**：`EVID-MEM-LAYOUT`（Phase 1 回填）
 

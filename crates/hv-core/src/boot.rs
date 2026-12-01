@@ -37,6 +37,9 @@ struct Hypervisor {
     scheduler: Scheduler,
     /// The platform (injected by the platform crate, `'static`).
     platform: &'static dyn Platform,
+    /// `(before, after)` CNTPCT_EL0 samples of the most recent timer reload,
+    /// printed on the *next* switch line (N-20).
+    last_reload: (u64, u64),
 }
 
 static mut HV: MaybeUninit<Hypervisor> = MaybeUninit::uninit();
@@ -72,6 +75,11 @@ unsafe fn hv() -> &'static mut Hypervisor {
 /// # Panics
 /// Panics (via `assert!`) if the platform memory layout fails validation or the
 /// stage-2 tables cannot be built.
+///
+/// # Examples
+///
+/// No runnable example (AArch64-only, never returns); exercised by
+/// `make test-run` under QEMU.
 pub unsafe fn run(platform: &'static dyn Platform) -> ! {
     platform.puts("[Murus] Type-1 hypervisor booting (Phase 0)\n");
     platform.puts("[Murus] running at EL2 on aarch64\n");
@@ -150,6 +158,7 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
                 vms: [vm0, vm1],
                 scheduler: Scheduler::new(),
                 platform,
+                last_reload: (0, 0),
             });
     }
 
@@ -302,6 +311,10 @@ pub unsafe extern "C" fn lower_unexpected_handler(ctx: *mut GuestContext) -> ! {
 }
 
 /// Halts the core in a low-power loop (`wfi`, not a hot spin).
+///
+/// # Safety
+/// `wfi` is architecturally safe in any privileged state; the wrapping `unsafe`
+/// block imposes no caller preconditions.
 fn halt() -> ! {
     loop {
         // SAFETY: `wfi` is always safe and puts the core in a low-power state.
@@ -343,11 +356,13 @@ unsafe fn switch_next() -> ! {
         let hv = hv();
 
         // 1. Read the current VM's counter + the physical counter (observability,
-        //    N-7), and print the switch line.
+        //    N-7), plus the previous switch's timer-reload samples (N-20), and
+        //    print the switch line.
         let from = hv.scheduler.current();
         let from_counter =
             core::ptr::read_volatile(hv.vms[from.index()].partition.counter_addr() as *const u64);
         let cntpct = hv.platform.read_cntpct();
+        let (reload_before, reload_after) = hv.last_reload;
         hv.platform.puts("[switch ");
         put_dec(hv.platform, hv.scheduler.switches() + 1);
         hv.platform.puts("] vm=");
@@ -356,6 +371,10 @@ unsafe fn switch_next() -> ! {
         put_dec(hv.platform, from_counter);
         hv.platform.puts(" cntpct=");
         put_hex(hv.platform, cntpct);
+        hv.platform.puts(" reload=");
+        put_hex(hv.platform, reload_before);
+        hv.platform.puts("..");
+        put_hex(hv.platform, reload_after);
         hv.platform.putc(b'\n');
 
         // 2. Select the next live VM, skipping halted ones (N-8). A skip is a
@@ -371,22 +390,37 @@ unsafe fn switch_next() -> ! {
         // 3. Record the actual switch (N-8: only real switches count).
         hv.scheduler.record_switch(to);
 
-        // 4. Deterministic exit after the threshold — test mode only (B5). When
-        //    a VM has been terminated, report TEST FAIL (N-6) instead of TEST
-        //    PASS so the gate can observe fatal events.
+        // 4. Deterministic exit — test mode only (B5). When a VM has been
+        //    terminated, report TEST FAIL (N-6) instead of TEST PASS so the gate
+        //    can observe fatal events. A self-switch (`to == from`) while a VM is
+        //    halted means only the current VM remains live; N-17 keeps the switch
+        //    counter from advancing on self-switches, so terminate deterministically
+        //    here instead of spinning forever (N-17 + N-6).
         #[cfg(feature = "test-run")]
-        if hv.scheduler.should_exit() {
+        {
             let bitmap = halted_bitmap(hv);
-            if bitmap != 0 {
+            if to == from && bitmap != 0 {
                 hv.platform.puts("[Murus] TEST FAIL (vm halted = ");
                 put_hex(hv.platform, bitmap);
+                hv.platform.puts(", switches = ");
+                put_dec(hv.platform, hv.scheduler.switches());
                 hv.platform.puts(")\n");
                 hv.platform.exit(4);
             }
-            hv.platform.puts("[Murus] TEST PASS (switches = ");
-            put_dec(hv.platform, hv.scheduler.switches());
-            hv.platform.puts(")\n");
-            hv.platform.exit(0);
+            if hv.scheduler.should_exit() {
+                if bitmap != 0 {
+                    hv.platform.puts("[Murus] TEST FAIL (vm halted = ");
+                    put_hex(hv.platform, bitmap);
+                    hv.platform.puts(", switches = ");
+                    put_dec(hv.platform, hv.scheduler.switches());
+                    hv.platform.puts(")\n");
+                    hv.platform.exit(4);
+                }
+                hv.platform.puts("[Murus] TEST PASS (switches = ");
+                put_dec(hv.platform, hv.scheduler.switches());
+                hv.platform.puts(")\n");
+                hv.platform.exit(0);
+            }
         }
 
         let to_vmid = to.vmid();
@@ -398,8 +432,11 @@ unsafe fn switch_next() -> ! {
 
         // 5. Reload the timer as the last step before ERET (N-7): every switch
         //    arms a fresh 1 ms quantum measured from now, so the EL2-side switch
-        //    printing above never shortens the next guest's quantum.
-        let _ = hv.platform.timer_reload();
+        //    printing above never shortens the next guest's quantum. Stash the
+        //    (before, after) CNTPCT_EL0 samples so the NEXT switch line reports
+        //    them (N-20).
+        let (before, after) = hv.platform.timer_reload();
+        hv.last_reload = (before, after);
 
         // 6. Switch stage-2 + invalidate TLB + update CURRENT_CONTEXT.
         arch::sysregs::set_vttbr(to_vmid, to_table);

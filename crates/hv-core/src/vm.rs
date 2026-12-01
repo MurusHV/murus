@@ -27,6 +27,13 @@ impl VmId {
     pub const ALL: [VmId; 2] = [VmId::Vm0, VmId::Vm1];
 
     /// Returns the VMID used in VTTBR_EL2 (0 reserved, so start at 1).
+    ///
+    /// # Examples
+    /// ```
+    /// use murus_hv_core::VmId;
+    /// assert_eq!(VmId::Vm0.vmid(), 1);
+    /// assert_eq!(VmId::Vm1.vmid(), 2);
+    /// ```
     pub const fn vmid(self) -> u16 {
         match self {
             VmId::Vm0 => 1,
@@ -35,6 +42,13 @@ impl VmId {
     }
 
     /// Returns the next VM in round-robin order.
+    ///
+    /// # Examples
+    /// ```
+    /// use murus_hv_core::VmId;
+    /// assert_eq!(VmId::Vm0.next(), VmId::Vm1);
+    /// assert_eq!(VmId::Vm1.next(), VmId::Vm0);
+    /// ```
     pub const fn next(self) -> VmId {
         match self {
             VmId::Vm0 => VmId::Vm1,
@@ -43,6 +57,13 @@ impl VmId {
     }
 
     /// Returns a debug index (0 or 1).
+    ///
+    /// # Examples
+    /// ```
+    /// use murus_hv_core::VmId;
+    /// assert_eq!(VmId::Vm0.index(), 0);
+    /// assert_eq!(VmId::Vm1.index(), 1);
+    /// ```
     pub const fn index(self) -> usize {
         match self {
             VmId::Vm0 => 0,
@@ -143,6 +164,15 @@ impl GuestContext {
     ///
     /// All other EL1 system registers are set to their reset values (MMU off,
     /// `SCTLR_EL1.M = 0`).
+    ///
+    /// # Examples
+    /// ```
+    /// use murus_hv_core::GuestContext;
+    /// let ctx = GuestContext::new_entry(0x50000000, 0x50001000, 0x50008000);
+    /// assert_eq!(ctx.pc, 0x50000000);
+    /// assert_eq!(ctx.x[0], 0x50001000);
+    /// assert_eq!(ctx.sp_el1, 0x50008000);
+    /// ```
     ///
     /// # Panics
     ///

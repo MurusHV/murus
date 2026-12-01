@@ -34,6 +34,11 @@ pub const CNTHP_INTID: u64 = 26;
 /// # Safety
 /// Must be called exactly once, at EL2, on CPU0, after `ICC_SRE_EL2.SRE` is
 /// writable (the caller runs before any guest executes).
+///
+/// # Examples
+///
+/// No runnable example (MMIO + AArch64 inline assembly, host-incompatible);
+/// exercised by `make test-run` under QEMU.
 pub unsafe fn init() {
     // 1. Use the system-register interface at EL2.
     unsafe {
@@ -83,6 +88,11 @@ pub unsafe fn init() {
 ///
 /// # Safety
 /// Must be called from the EL2 IRQ handler while a group 1 interrupt is active.
+///
+/// # Examples
+///
+/// No runnable example (AArch64 inline assembly, host-incompatible); exercised
+/// by `make test-run` under QEMU.
 pub unsafe fn ack() -> u64 {
     let iar: u64;
     unsafe {
@@ -95,6 +105,11 @@ pub unsafe fn ack() -> u64 {
 ///
 /// # Safety
 /// `intid` must be the value returned by a preceding [`ack`].
+///
+/// # Examples
+///
+/// No runnable example (AArch64 inline assembly, host-incompatible); exercised
+/// by `make test-run` under QEMU.
 pub unsafe fn eoi(intid: u64) {
     unsafe {
         core::arch::asm!("msr icc_eoir1_el1, {v}", v = in(reg) intid);
@@ -102,12 +117,18 @@ pub unsafe fn eoi(intid: u64) {
 }
 
 /// Reads a 32-bit MMIO register.
+///
+/// # Safety
+/// `addr` must be a valid, readable MMIO register address.
 fn read_mmio32(addr: usize) -> u32 {
     // SAFETY: `addr` is a GICv3 register valid on the QEMU virt machine.
     unsafe { core::ptr::read_volatile(addr as *const u32) }
 }
 
 /// Writes a 32-bit MMIO register.
+///
+/// # Safety
+/// `addr` must be a valid, writable MMIO register address.
 fn write_mmio32(addr: usize, value: u32) {
     // SAFETY: `addr` is a GICv3 register valid on the QEMU virt machine.
     unsafe { core::ptr::write_volatile(addr as *mut u32, value) }

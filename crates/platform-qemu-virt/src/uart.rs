@@ -21,6 +21,11 @@ const UARTLCR_H: usize = 0x2C;
 /// # Safety
 /// `UART_BASE` must be a valid PL011 MMIO region (true on the QEMU virt
 /// machine). Idempotent; safe to call more than once.
+///
+/// # Examples
+///
+/// No runnable example (MMIO, host-incompatible); exercised by `make test-run`
+/// under QEMU.
 pub unsafe fn init() {
     unsafe {
         // UARTCR: UARTEN (bit 0) | TXE (bit 8) | RXE (bit 9).
@@ -31,6 +36,14 @@ pub unsafe fn init() {
 }
 
 /// Blocks until the transmit FIFO has room, then writes one byte.
+///
+/// # Safety
+/// `UART_BASE` is a fixed, valid PL011 MMIO region on the QEMU virt machine.
+///
+/// # Examples
+///
+/// No runnable example (MMIO, host-incompatible); exercised by `make test-run`
+/// under QEMU.
 pub fn putc(byte: u8) {
     // SAFETY: `UART_BASE` is a fixed MMIO region valid on the QEMU virt machine;
     // the PL011 data register is a 32-bit register but writes the low byte.
@@ -44,6 +57,11 @@ pub fn putc(byte: u8) {
 }
 
 /// Writes a string, translating `\n` to `\r\n` for a raw serial console.
+///
+/// # Examples
+///
+/// No runnable example (MMIO via [`putc`], host-incompatible); exercised by
+/// `make test-run` under QEMU.
 pub fn puts(s: &str) {
     for b in s.bytes() {
         if b == b'\n' {

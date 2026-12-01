@@ -37,6 +37,11 @@ fn put_hex(v: u64) {
 /// `el` is the (right-shifted) exception level, so `2` means EL2, anything else
 /// means the image was booted at the wrong level. The machine terminates with a
 /// distinct semihosting exit code so a mis-booted image is observable (B1).
+///
+/// # Examples
+///
+/// No runnable example (AArch64 EL2 entry, never returns); exercised by
+/// `make test-run` under QEMU.
 #[no_mangle]
 pub extern "C" fn murus_early_abort(el: u64) -> ! {
     // SAFETY: the PL011 base is valid on the QEMU virt machine.
@@ -48,6 +53,11 @@ pub extern "C" fn murus_early_abort(el: u64) -> ! {
 }
 
 /// Called by `hv-core`'s `kernel_main`; hands control to the hypervisor core.
+///
+/// # Examples
+///
+/// No runnable example (AArch64 EL2 entry, never returns); exercised by
+/// `make test-run` under QEMU.
 #[no_mangle]
 pub extern "C" fn murus_platform_run() -> ! {
     // SAFETY: the PL011 base is valid on the QEMU virt machine.

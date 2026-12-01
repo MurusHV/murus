@@ -13,6 +13,11 @@ const MS_PERIOD: u64 = 1000;
 ///
 /// # Safety
 /// Must be called once, at EL2, after GIC PPI 26 is configured.
+///
+/// # Examples
+///
+/// No runnable example (AArch64 inline assembly, host-incompatible); exercised
+/// by `make test-run` under QEMU.
 pub unsafe fn init() {
     unsafe {
         let _ = reload();
@@ -33,6 +38,11 @@ pub unsafe fn init() {
 ///
 /// # Safety
 /// Must be called at EL2 with the timer accessible.
+///
+/// # Examples
+///
+/// No runnable example (AArch64 inline assembly, host-incompatible); exercised
+/// by `make test-run` under QEMU.
 pub unsafe fn reload() -> (u64, u64) {
     let ticks = cntfrq() / MS_PERIOD;
     let before = unsafe { read_cntpct() };
@@ -47,6 +57,11 @@ pub unsafe fn reload() -> (u64, u64) {
 ///
 /// # Safety
 /// Reading CNTPCT_EL0 is always permitted at EL2.
+///
+/// # Examples
+///
+/// No runnable example (AArch64 inline assembly, host-incompatible); exercised
+/// by `make test-run` under QEMU.
 pub unsafe fn read_cntpct() -> u64 {
     let v: u64;
     // SAFETY: reading CNTPCT_EL0 is always permitted at EL2.
@@ -57,6 +72,9 @@ pub unsafe fn read_cntpct() -> u64 {
 }
 
 /// Reads the system counter frequency (`CNTFRQ_EL0`).
+///
+/// # Safety
+/// Reading `CNTFRQ_EL0` is always permitted at EL2.
 fn cntfrq() -> u64 {
     let v: u64;
     // SAFETY: reading CNTFRQ_EL0 is always permitted at EL2.

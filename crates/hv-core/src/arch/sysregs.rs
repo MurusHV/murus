@@ -117,6 +117,11 @@ pub const SCTLR_EL2_INIT: u64 = 0x0;
 ///
 /// # Safety
 /// Must be called exactly once, at EL2, before entering any guest.
+///
+/// # Examples
+///
+/// No runnable example (AArch64 inline assembly, host-incompatible); exercised
+/// by `make test-run` under QEMU.
 pub unsafe fn configure_el2() {
     unsafe {
         core::arch::asm!(
@@ -144,6 +149,11 @@ pub unsafe fn configure_el2() {
 /// # Panics
 /// Panics if `table` is not 4 KiB aligned (a programming error that must be caught
 /// at boot rather than produce a misaligned stage-2 walk).
+///
+/// # Examples
+///
+/// No runnable example (AArch64 inline assembly, host-incompatible); exercised
+/// by `make test-run` under QEMU.
 pub unsafe fn set_vttbr(vmid: u16, table: u64) {
     assert!(
         table & 0xFFF == 0,
@@ -166,6 +176,11 @@ pub unsafe fn set_vttbr(vmid: u16, table: u64) {
 ///
 /// # Safety
 /// Call only from the EL2 exception-handling path.
+///
+/// # Examples
+///
+/// No runnable example (AArch64 inline assembly, host-incompatible); exercised
+/// by `make test-run` under QEMU.
 pub unsafe fn read_esr() -> u64 {
     mrs!("esr_el2")
 }
@@ -174,6 +189,11 @@ pub unsafe fn read_esr() -> u64 {
 ///
 /// # Safety
 /// Call only from the EL2 exception-handling path.
+///
+/// # Examples
+///
+/// No runnable example (AArch64 inline assembly, host-incompatible); exercised
+/// by `make test-run` under QEMU.
 pub unsafe fn read_elr_el2() -> u64 {
     mrs!("elr_el2")
 }
@@ -182,6 +202,11 @@ pub unsafe fn read_elr_el2() -> u64 {
 ///
 /// # Safety
 /// Call only from the EL2 exception-handling path.
+///
+/// # Examples
+///
+/// No runnable example (AArch64 inline assembly, host-incompatible); exercised
+/// by `make test-run` under QEMU.
 pub unsafe fn read_far_el2() -> u64 {
     mrs!("far_el2")
 }
@@ -191,6 +216,11 @@ pub unsafe fn read_far_el2() -> u64 {
 ///
 /// # Safety
 /// Call only from the EL2 exception-handling path.
+///
+/// # Examples
+///
+/// No runnable example (AArch64 inline assembly, host-incompatible); exercised
+/// by `make test-run` under QEMU.
 pub unsafe fn read_hpfar_el2() -> u64 {
     mrs!("hpfar_el2")
 }

@@ -119,6 +119,11 @@ el2_unexpected:
 ///
 /// # Safety
 /// Must be called once at EL2 before enabling interrupts.
+///
+/// # Examples
+///
+/// No runnable example (AArch64 inline assembly, host-incompatible); exercised
+/// by `make test-run` under QEMU.
 pub unsafe fn install() {
     unsafe {
         core::arch::asm!(

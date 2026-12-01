@@ -10,6 +10,8 @@
 #   make debug      suspend QEMU and start a GDB stub (localhost:1234)
 #   make test-run   deterministic run: exit via semihosting after N switches
 #                   and assert TEST PASS
+#   make test-inject build with test-run and assert an injected stage-2 fault
+#                   surfaces as TEST FAIL (requires gdb-multiarch)
 #   make clean      remove build artifacts
 #
 # Environment: `cargo`/`rustc` live in `~/.cargo/bin` (not on the default PATH).
@@ -29,11 +31,11 @@ QEMU          := $(shell if [ -x "$(QEMU_HOME)" ]; then echo "$(QEMU_HOME)"; els
 # Hypervisor ELF and QEMU arguments (per doc/prompt-phase0.md).
 #
 # The `-m` argument is the single source of truth for guest RAM: it is derived
-# from `RAM_SIZE_MIB` in crates/platform-qemu-virt/src/memory.rs (C2), so it can
-# never drift from the hypervisor's view of RAM. If the constant is renamed or
-# removed, the `ifeq` guard below fails the build loudly.
-RAM_MIB := $(shell sed -n 's/^const RAM_SIZE_MIB: u64 = \([0-9][0-9]*\);.*/\1/p' \
-	crates/platform-qemu-virt/src/memory.rs)
+# from `RAM_SIZE_MIB` in crates/platform-qemu-virt/src/memory.rs (C2) via
+# tools/ram_mib.sh, so it can never drift from the hypervisor's view of RAM. If
+# the constant is renamed or removed, the script exits 1 and the `ifeq` guard
+# below fails the build loudly.
+RAM_MIB := $(shell tools/ram_mib.sh)
 ifeq ($(strip $(RAM_MIB)),)
 $(error failed to derive RAM_MIB from crates/platform-qemu-virt/src/memory.rs)
 endif
@@ -45,7 +47,7 @@ QEMU_ARGS     := -M virt,virtualization=on,gic-version=3 \
                  -kernel $(KERNEL) \
                  -nographic
 
-.PHONY: all build run test debug test-run clean
+.PHONY: all build run test debug test-run test-inject clean
 
 all: build
 
@@ -74,6 +76,12 @@ test-run:
 		-p murus-platform-qemu-virt --features test-run
 	$(QEMU) $(QEMU_ARGS) \
 		-semihosting-config enable=on,target=native
+
+# Fault-injection regression (N-6/N-24): the script builds with test-run itself
+# and asserts that an injected stage-2 fault surfaces as `TEST FAIL` with QEMU
+# exit code 4 (and not `TEST PASS`). Requires gdb-multiarch (CI installs it).
+test-inject:
+	tools/inject-stage2-fault.sh
 
 clean:
 	$(CARGO) clean

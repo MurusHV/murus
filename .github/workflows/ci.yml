@@ -25,11 +25,12 @@ jobs:
 
       # QEMU runs the integration test; clang assembles the guest-stub entry
       # point (`crates/guest-stub/src/entry.s`) since `forbid(unsafe_code)` (F4)
-      # forbids `global_asm!` in Rust.
-      - name: Install QEMU and clang (system aarch64)
+      # forbids `global_asm!` in Rust; gdb-multiarch drives the stage-2
+      # fault-injection regression (N-6/N-23).
+      - name: Install QEMU, clang, and gdb-multiarch (system aarch64)
         run: |
           sudo apt-get update
-          sudo apt-get install -y qemu-system-arm clang
+          sudo apt-get install -y qemu-system-arm clang gdb-multiarch
 
       # Cross-compilation exercises the `aarch64` code paths (the arch layer and
       # platform MMIO) that a host build would cfg-gate. `missing_docs` is
@@ -88,6 +89,16 @@ jobs:
             exit 1
           fi
           awk '
+            function hex2dec(h,   i, c, v, d) {
+              v = 0;
+              for (i = 1; i <= length(h); i++) {
+                c = substr(h, i, 1);
+                d = index("0123456789abcdef", tolower(c)) - 1;
+                if (d < 0) { return -1; }
+                v = v * 16 + d;
+              }
+              return v;
+            }
             /^\[switch / {
               vm = ""; counter = "";
               if (match($0, /vm=[01]/)) {
@@ -95,6 +106,21 @@ jobs:
               }
               if (match($0, /counter=[0-9]+/)) {
                 counter = substr($0, RSTART + 8) + 0;
+              }
+              # N-20: every switch line reports the previous switch's timer
+              # reload as `reload=<before>..<after>` (CNTPCT_EL0, hex). The
+              # counter is monotonic, so `after` must be >= `before`.
+              if (match($0, /reload=0x[0-9a-fA-F]+\.\.0x[0-9a-fA-F]+/)) {
+                win = substr($0, RSTART, RLENGTH);
+                sub(/^reload=0x/, "", win);
+                split(win, rp, /\.\.0x/);
+                reload_b = hex2dec(rp[1]);
+                reload_a = hex2dec(rp[2]);
+                if (reload_b < 0 || reload_a < 0 || reload_a < reload_b) {
+                  printf "invalid reload window for vm=%s: reload=0x%s..0x%s\n",
+                         vm, rp[1], rp[2] > "/dev/stderr";
+                  exit 1;
+                }
               }
               if (vm == "" || counter == "") {
                 print "unparseable switch line: " $0 > "/dev/stderr";
@@ -105,10 +131,12 @@ jobs:
                        vm, last[vm], counter > "/dev/stderr";
                 exit 1;
               }
-              # N-7: a full 1 ms quantum yields thousands of increments; a
-              # quantum eaten by the switch path yields ~0. The floor is far
-              # below the observed minimum so slow CI runners do not false-fail.
-              if (vm in last && counter < last[vm] + 100) {
+              # N-7: a full 1 ms quantum yields hundreds of thousands of
+              # increments; a quantum eaten by the switch path yields ~0. The
+              # floor is far below the observed minimum (350,654 in r4_normal.out)
+              # so slow CI runners do not false-fail, yet well above a zero
+              # increment (N-19).
+              if (vm in last && counter < last[vm] + 100000) {
                 printf "counter delta below one quantum for vm=%s (last=%d, now=%d)\n",
                        vm, last[vm], counter > "/dev/stderr";
                 exit 1;
@@ -124,6 +152,14 @@ jobs:
             }
           ' /tmp/test-run.log
 
+      # Fault-injection regression (N-6/N-23/N-24): build with test-run, inject a
+      # stage-2 fault into a live guest, and assert it surfaces as `TEST FAIL`
+      # with QEMU exit 4 (the script asserts both the exit code and the log).
+      - name: Fault-injection regression (make test-inject)
+        run: |
+          set -o pipefail
+          timeout 60s make test-inject 2>&1 | tee /tmp/test-inject.log
+
       # License gate (F1): cargo-deny with a deny.toml allowing only
       # Apache-2.0 / MIT.
       - name: cargo deny (license check)
@@ -134,15 +170,15 @@ jobs:
       # Unsafe audit (F2): cargo-geiger MUST run against the aarch64 target and
       # per-crate --manifest-path; a host build would cfg-gate the entire
       # `#[cfg(target_arch = "aarch64")]` arch layer and report a false zero.
-      - name: Install cargo-geiger
-        run: cargo install cargo-geiger --locked
+      - name: Install cargo-geiger (pinned 0.14.0)
+        run: cargo install cargo-geiger --locked --version 0.14.0
       - name: Unsafe audit (geiger, aarch64 target)
         env:
           CARGO_BUILD_TARGET: aarch64-unknown-none
         run: |
-          cargo geiger --manifest-path crates/hv-core/Cargo.toml
-          cargo geiger --manifest-path crates/platform-qemu-virt/Cargo.toml
-          cargo geiger --manifest-path crates/guest-stub/Cargo.toml
+          cargo geiger --manifest-path "$PWD/crates/hv-core/Cargo.toml"
+          cargo geiger --manifest-path "$PWD/crates/platform-qemu-virt/Cargo.toml"
+          cargo geiger --manifest-path "$PWD/crates/guest-stub/Cargo.toml"
 
       # F4 hard gate 1: the guest-stub must forbid all Rust `unsafe`. The judge
       # is geiger's JSON `forbids_unsafe` field, NOT the ASCII-table emoji
@@ -152,8 +188,19 @@ jobs:
         env:
           CARGO_BUILD_TARGET: aarch64-unknown-none
         run: |
-          cargo geiger --manifest-path crates/guest-stub/Cargo.toml --output-format Json \
-            | grep -q '"forbids_unsafe": true'
+          cargo geiger --manifest-path "$PWD/crates/guest-stub/Cargo.toml" --output-format Json \
+            | python3 -c 'import json,sys
+          def walk(o):
+              if isinstance(o, dict):
+                  if "forbids_unsafe" in o:
+                      yield o["forbids_unsafe"]
+                  for v in o.values():
+                      yield from walk(v)
+              elif isinstance(o, list):
+                  for v in o:
+                      yield from walk(v)
+          vals = list(walk(json.load(sys.stdin)))
+          assert vals and all(v is True for v in vals), vals'
 
       # F4 hard gate 2: the source-scanner landing sites must equal the
       # hand-maintained inventory exactly (both directions), and every row must

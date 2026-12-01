@@ -34,6 +34,13 @@ pub enum Access {
 
 impl Access {
     /// Returns the S2AP[1:0] value for a stage-2 descriptor.
+    ///
+    /// # Examples
+    /// ```
+    /// use murus_hv_core::partition::Access;
+    /// assert_eq!(Access::ReadWrite.s2ap_bits(), 0b11);
+    /// assert_eq!(Access::ReadOnly.s2ap_bits(), 0b01);
+    /// ```
     pub const fn s2ap_bits(self) -> u64 {
         match self {
             Access::ReadWrite => 0b11,
@@ -90,26 +97,63 @@ pub struct Partition {
 impl Partition {
     /// Whether this partition satisfies the Phase 0 stage-2 2 MiB alignment
     /// constraint.
+    ///
+    /// # Examples
+    /// ```
+    /// use murus_hv_core::{Partition, partition::Access};
+    /// let p = Partition { base: 0x50000000, size: 0x200000, access: Access::ReadWrite, executable: true, memattr: 0b1111 };
+    /// assert!(p.is_2m_aligned());
+    /// let q = Partition { base: 0x50001000, ..p };
+    /// assert!(!q.is_2m_aligned());
+    /// ```
     pub const fn is_2m_aligned(&self) -> bool {
         self.base.is_multiple_of(2 * 1024 * 1024) && self.size.is_multiple_of(2 * 1024 * 1024)
     }
 
     /// Returns the counter address (`base + GUEST_COUNTER_OFFSET`).
+    ///
+    /// # Examples
+    /// ```
+    /// use murus_hv_core::{Partition, partition::Access};
+    /// let p = Partition { base: 0x50000000, size: 0x200000, access: Access::ReadWrite, executable: true, memattr: 0b1111 };
+    /// assert_eq!(p.counter_addr(), 0x50001000);
+    /// ```
     pub const fn counter_addr(&self) -> u64 {
         self.base + GUEST_COUNTER_OFFSET
     }
 
     /// Returns the shared IPC region address (`base + GUEST_IPC_OFFSET`).
+    ///
+    /// # Examples
+    /// ```
+    /// use murus_hv_core::{Partition, partition::Access};
+    /// let p = Partition { base: 0x50000000, size: 0x200000, access: Access::ReadWrite, executable: true, memattr: 0b1111 };
+    /// assert_eq!(p.ipc_addr(), 0x50002000);
+    /// ```
     pub const fn ipc_addr(&self) -> u64 {
         self.base + GUEST_IPC_OFFSET
     }
 
     /// Returns the guest code load address (`base + GUEST_CODE_OFFSET`).
+    ///
+    /// # Examples
+    /// ```
+    /// use murus_hv_core::{Partition, partition::Access};
+    /// let p = Partition { base: 0x50000000, size: 0x200000, access: Access::ReadWrite, executable: true, memattr: 0b1111 };
+    /// assert_eq!(p.code_addr(), 0x50000000);
+    /// ```
     pub const fn code_addr(&self) -> u64 {
         self.base + GUEST_CODE_OFFSET
     }
 
     /// Returns the guest EL1 stack top address (`base + GUEST_STACK_OFFSET`).
+    ///
+    /// # Examples
+    /// ```
+    /// use murus_hv_core::{Partition, partition::Access};
+    /// let p = Partition { base: 0x50000000, size: 0x200000, access: Access::ReadWrite, executable: true, memattr: 0b1111 };
+    /// assert_eq!(p.guest_stack_addr(), 0x50008000);
+    /// ```
     pub const fn guest_stack_addr(&self) -> u64 {
         self.base + GUEST_STACK_OFFSET
     }

@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Murus contributors
 # SPDX-License-Identifier: Apache-2.0
 crate	file	fn	kind	seq	category	evidence	expansion
-hv-core	arch/boot.rs	kernel_main	unsafe-block	1	extern-asm-decl	self # Safety	-
+hv-core	arch/boot.rs	kernel_main	unsafe-block	1	call	self // SAFETY	-
 hv-core	arch/context.rs	save_sysregs	unsafe-decl	1	asm	self # Safety	-
 hv-core	arch/context.rs	restore_sysregs	unsafe-decl	1	asm	self # Safety	-
 hv-core	arch/sysregs.rs	UNATTRIBUTED	unsafe-block	1	macro-template	macro template (mrs!/msr!)	mrs! 24
@@ -31,7 +31,7 @@ hv-core	boot.rs	hv_irq_handler	unsafe-block	1	raw-ptr	self # Safety	-
 hv-core	boot.rs	el2_unexpected_handler	unsafe-decl	1	asm	self # Safety	-
 hv-core	boot.rs	lower_unexpected_handler	unsafe-decl	1	asm	self # Safety	-
 hv-core	boot.rs	lower_unexpected_handler	unsafe-block	1	asm	self # Safety	-
-hv-core	boot.rs	halt	unsafe-block	1	asm	enclosing fn # Safety	-
+hv-core	boot.rs	halt	unsafe-block	1	asm	self # Safety	-
 hv-core	boot.rs	switch_next	unsafe-decl	1	raw-ptr	self # Safety	-
 hv-core	boot.rs	switch_next	unsafe-block	1	raw-ptr	self # Safety	-
 platform-qemu-virt	gic.rs	init	unsafe-decl	1	mmio	self # Safety	-
@@ -40,16 +40,16 @@ platform-qemu-virt	gic.rs	ack	unsafe-decl	1	asm	self # Safety	-
 platform-qemu-virt	gic.rs	ack	unsafe-block	1	asm	self # Safety	-
 platform-qemu-virt	gic.rs	eoi	unsafe-decl	1	asm	self # Safety	-
 platform-qemu-virt	gic.rs	eoi	unsafe-block	1	asm	self # Safety	-
-platform-qemu-virt	gic.rs	read_mmio32	unsafe-block	1	mmio	enclosing fn # Safety	-
-platform-qemu-virt	gic.rs	write_mmio32	unsafe-block	1	mmio	enclosing fn # Safety	-
-platform-qemu-virt	lib.rs	init_interrupts	unsafe-block	1	mmio	enclosing impl # Safety	-
-platform-qemu-virt	lib.rs	on_el2_timer_irq	unsafe-block	1	mmio	enclosing impl # Safety	-
-platform-qemu-virt	lib.rs	timer_reload	unsafe-block	1	asm	enclosing impl # Safety	-
-platform-qemu-virt	lib.rs	read_cntpct	unsafe-block	1	asm	enclosing impl # Safety	-
-platform-qemu-virt	lib.rs	semihosting_exit	unsafe-block	1	asm	enclosing fn # Safety	-
-platform-qemu-virt	main.rs	murus_early_abort	unsafe-block	1	mmio	self # Safety	-
-platform-qemu-virt	main.rs	murus_platform_run	unsafe-block	1	extern-asm-decl	self # Safety	-
-platform-qemu-virt	main.rs	murus_platform_run	unsafe-block	2	extern-asm-decl	self # Safety	-
+platform-qemu-virt	gic.rs	read_mmio32	unsafe-block	1	mmio	self # Safety	-
+platform-qemu-virt	gic.rs	write_mmio32	unsafe-block	1	mmio	self # Safety	-
+platform-qemu-virt	lib.rs	init_interrupts	unsafe-block	1	mmio	self # Safety	-
+platform-qemu-virt	lib.rs	on_el2_timer_irq	unsafe-block	1	mmio	self # Safety	-
+platform-qemu-virt	lib.rs	timer_reload	unsafe-block	1	asm	self # Safety	-
+platform-qemu-virt	lib.rs	read_cntpct	unsafe-block	1	asm	self # Safety	-
+platform-qemu-virt	lib.rs	semihosting_exit	unsafe-block	1	asm	self # Safety	-
+platform-qemu-virt	main.rs	murus_early_abort	unsafe-block	1	mmio	self // SAFETY	-
+platform-qemu-virt	main.rs	murus_platform_run	unsafe-block	1	call	self // SAFETY	-
+platform-qemu-virt	main.rs	murus_platform_run	unsafe-block	2	call	self // SAFETY	-
 platform-qemu-virt	timer.rs	init	unsafe-decl	1	asm	self # Safety	-
 platform-qemu-virt	timer.rs	init	unsafe-block	1	asm	self # Safety	-
 platform-qemu-virt	timer.rs	reload	unsafe-decl	1	asm	self # Safety	-
@@ -58,7 +58,7 @@ platform-qemu-virt	timer.rs	reload	unsafe-block	2	asm	self # Safety	-
 platform-qemu-virt	timer.rs	reload	unsafe-block	3	asm	self # Safety	-
 platform-qemu-virt	timer.rs	read_cntpct	unsafe-decl	1	asm	self # Safety	-
 platform-qemu-virt	timer.rs	read_cntpct	unsafe-block	1	asm	self # Safety	-
-platform-qemu-virt	timer.rs	cntfrq	unsafe-block	1	asm	enclosing fn # Safety	-
+platform-qemu-virt	timer.rs	cntfrq	unsafe-block	1	asm	self # Safety	-
 platform-qemu-virt	uart.rs	init	unsafe-decl	1	mmio	self # Safety	-
 platform-qemu-virt	uart.rs	init	unsafe-block	1	mmio	self # Safety	-
-platform-qemu-virt	uart.rs	putc	unsafe-block	1	mmio	enclosing fn # Safety	-
+platform-qemu-virt	uart.rs	putc	unsafe-block	1	mmio	self # Safety	-

@@ -31,6 +31,20 @@ pub struct MemoryLayout {
 impl MemoryLayout {
     /// Whether the layout is internally consistent: both VM partitions fit
     /// entirely within RAM and do not overlap each other (AOU-005).
+    ///
+    /// # Examples
+    /// ```
+    /// use murus_hv_core::MemoryLayout;
+    /// let layout = MemoryLayout {
+    ///     ram_base: 0x40000000,
+    ///     ram_size: 0x80000000,
+    ///     vm0_base: 0x50000000,
+    ///     vm0_size: 0x10000000,
+    ///     vm1_base: 0x60000000,
+    ///     vm1_size: 0x10000000,
+    /// };
+    /// assert!(layout.validate());
+    /// ```
     pub fn validate(&self) -> bool {
         let ram_end = self.ram_base.checked_add(self.ram_size);
         let vm0_end = self.vm0_base.checked_add(self.vm0_size);
