@@ -176,9 +176,17 @@ jobs:
         env:
           CARGO_BUILD_TARGET: aarch64-unknown-none
         run: |
-          cargo geiger --manifest-path "$PWD/crates/hv-core/Cargo.toml"
-          cargo geiger --manifest-path "$PWD/crates/platform-qemu-virt/Cargo.toml"
-          cargo geiger --manifest-path "$PWD/crates/guest-stub/Cargo.toml"
+          # cargo-geiger exits 1 on benign "Dependency file was never scanned"
+          # warnings (the virtual workspace manifest and the generated
+          # guest-stub.bin) even when every crate scans cleanly, so this ASCII
+          # audit is informational: it prints the table to the log and records
+          # the exit code. The enforced judge is the JSON hard gate below
+          # (which fails on malformed output). Verified locally: ASCII rc=1,
+          # JSON rc=0 for the same crate.
+          for c in hv-core platform-qemu-virt guest-stub; do
+            cargo geiger --manifest-path "$PWD/crates/$c/Cargo.toml" \
+              || echo "note: geiger exited $? for $c (benign 'never scanned' warnings)"
+          done
 
       # F4 hard gate 1: the guest-stub must forbid all Rust `unsafe`. The judge
       # is geiger's JSON `forbids_unsafe` field, NOT the ASCII-table emoji
