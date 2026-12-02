@@ -207,7 +207,9 @@ jobs:
       # carry a category and a non-empty evidence pointer. The guest-stub has
       # zero sites, so "unsafe only in hv-core / platform" is enforced by the
       # set equality itself (a site in any other crate would be in the code set
-      # but not the inventory set).
+      # but not the inventory set). Also enforced row-by-row by ALLOWED_CRATES in
+      # tools/unsafe_check.py, which rejects any inventory row whose crate is not
+      # in the allow-list even when the code and inventory were changed together.
       - name: Unsafe inventory set-equality (F4)
         run: python3 tools/unsafe_check.py
 

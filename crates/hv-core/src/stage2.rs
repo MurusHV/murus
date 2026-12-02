@@ -108,7 +108,7 @@ impl Stage2Builder {
     ///
     /// Does not panic; all invalid inputs are reported through `Err`.
     ///
-    /// # Example
+    /// # Examples
     ///
     /// ```
     /// use murus_hv_core::{Partition, partition::Access};

@@ -35,10 +35,10 @@
 ```rust
 /// <一句话行为描述>。
 ///
-/// # 行为
+/// # Behavior
 /// <输入 → 输出的可观察行为；边界条件；对系统状态的影响>
 ///
-/// # 示例
+/// # Examples
 /// ```
 /// <doctest：可编译、可运行的示例，主机侧 `cargo test --doc` 会执行>
 /// ```
@@ -46,10 +46,12 @@
 /// # Safety（unsafe 函数必填）
 /// <调用方必须满足的前置条件；违反会导致什么后果>
 ///
-/// # Panic
+/// # Panics
 /// <何种输入会 panic；或明确写「不 panic」>
 pub fn ...
 ```
+
+> 段名一律英文（rustdoc 只识别英文节名：`# Examples`／`# Safety`／`# Panics` 等），正文可用中文。中文节名与单数形式均不合规（§6.3 的 grep 只认英文复数）。
 
 要点：
 
@@ -90,14 +92,15 @@ draft ──(PR 合并)──▶ approved ──(需求变更)──▶ retired
 * `cargo test --doc`：所有 doc-comment 中的示例必须可运行且通过；
 * `tools/fp-audit.sh`：反汇编硬门禁（与需求 `murus_hv_core::arch` 的「hypervisor 不碰 FP/SIMD」对应）。
 
-## 6. `# 示例` 覆盖表（E1）
+## 6. `# Examples` 覆盖表（E1）
 
-每个 `pub` 项的二选一：**doctest**（可运行 `# Examples`）或**书面降级**（明确写不提供示例的理由）。下表是全覆盖对账，新增/删除 pub 项时必须同步更新。
+每个 `pub` 项的二选一：**doctest**（可运行 `# Examples`）或**书面降级**（明确写不提供示例的理由）。下表是全覆盖对账，新增/删除 pub 项时必须同步更新。段名一律英文（rustdoc 只识别英文节名），正文可用中文。
 
-### 6.1 doctest 覆盖（18 项，`cargo test --doc` 强制执行）
+### 6.1 doctest 覆盖（19 项，`cargo test --doc` 强制执行）
 
 | 需求 ID（模块路径） | 状态 |
 | --- | --- |
+| `murus_hv_core::partition::Partition`（struct） | doctest |
 | `murus_hv_core::vm::VmId::vmid` / `next` / `index` | doctest |
 | `murus_hv_core::vm::GuestContext::new_entry` | doctest |
 | `murus_hv_core::partition::Access::s2ap_bits` | doctest |
@@ -106,25 +109,40 @@ draft ──(PR 合并)──▶ approved ──(需求变更)──▶ retired
 | `murus_hv_core::stage2::Stage2Builder::build` | doctest |
 | `murus_hv_core::platform::MemoryLayout::validate` | doctest |
 
-### 6.2 书面降级（24 项）
+### 6.2 书面降级（28 项）
 
-理由分两类，均已在各函数的 doc-comment `# Examples` 段内写明：
+理由分三类，均已在各函数的 doc-comment `# Examples` 段内写明：
 
 **AArch64 内联汇编 / MMIO，主机不可编译**（20 项）：`arch::sysregs::{configure_el2, set_vttbr, read_esr, read_elr_el2, read_far_el2, read_hpfar_el2}`（6）、`arch::vectors::install`（1）、`arch::context::{save_sysregs, restore_sysregs, restore_and_eret}`（3）、`gic::{init, ack, eoi}`（3）、`timer::{init, reload, read_cntpct}`（3）、`uart::{init, putc, puts}`（3）、`platform_qemu_virt::semihosting_exit`（1）—— 均含 `mrs`/`msr`/`hlt`/MMIO 访问，仅在 AArch64 EL2 有效，由 `make test-run`（QEMU）覆盖。
 
 **AArch64 入口，永不返回**（4 项）：`boot::run`、`arch::boot::kernel_main`、`murus_early_abort`、`murus_platform_run` —— EL2 启动入口/致命路径，由 `make test-run` 覆盖。
 
-合计 18（doctest）+ 20 + 4 = 42 个 pub fn 项。类型与常量（`Access`/`Partition`/`GuestContext`/`MemoryLayout`/`VmId` 等）另有各自 doc-comment，不在此表逐项列出。
+**trap / 异常入口，永不返回**（4 项）：`boot::{hv_sync_handler, hv_irq_handler, el2_unexpected_handler, lower_unexpected_handler}` —— `#[no_mangle] pub unsafe extern "C"` 的向量表入口，host 侧无法构造合法 `GuestContext`，由 `make test-run`（QEMU）与 `make test-inject`（故障注入）覆盖。
+
+合计 18（fn doctest）＋28（降级）＝46 个 pub fn 项（另 1 个 pub struct doctest，见 6.1），即 19 个 doctest ＋ 28 个降级 ＝ 47 个 `# Examples` 段。类型与常量不在此表逐项列出（其中 `Partition` struct 的 doctest 见 6.1）。
 
 ### 6.3 对账口径（机器可判）
 
-`# Examples` 段有两种缩进：模块级/自由函数在列 0（`/// # Examples`），`impl` 块内的方法缩进 4 格（`    /// # Examples`）。两种 grep 的差异是缩进，不是遗漏：
+`# Examples` 段分两种缩进：模块级/自由函数与 `extern "C"` 声明在列 0（`/// # Examples`），`impl` 块内的方法缩进 4 格（`    /// # Examples`）。三条命令的输出必须与下面的构成逐项相等：
 
 ```console
-$ grep -rh '/// # Examples' crates --include='*.rs' | wc -l      # 全部 42
-42
-$ grep -rh '^/// # Examples' crates --include='*.rs' | wc -l     # 仅列 0 的 24
-24
+$ grep -rh '/// # Examples' crates --include='*.rs' | wc -l       # 47
+47
+$ grep -rh '^/// # Examples' crates --include='*.rs' | wc -l      # 28（列 0）
+28
+$ grep -rh '^    /// # Examples' crates --include='*.rs' | wc -l  # 19（缩进 4）
+19
+$ cargo test --doc -- --list | grep -c ': test'                   # 19
+19
 ```
 
-42 = 24（列 0：20 个 asm/MMIO 降级 + 4 个入口降级） + 18（`impl` 块内方法，即 6.1 的 18 个 doctest）。复核时请用不带 `^` 的上行命令对账；`cargo test --doc --workspace` 另行验证 18 个 doctest 可运行。
+构成（注意两处「混装」：列 0 含 1 个 doctest，缩进 4 含 1 个降级）：
+
+```text
+47 = 28（列 0：19 个 asm/MMIO 降级 + 4 个入口降级 + 4 个 trap/异常入口降级
+        + 1 个 Partition struct 的 doctest）
+   + 19（缩进 4：18 个 fn doctest + 1 个 restore_and_eret 降级）
+   = 19 个 doctest + 28 个降级
+```
+
+`cargo test --doc --workspace` 另行验证 19 个 doctest 可运行（18 个 fn + 1 个 struct）。

@@ -191,6 +191,11 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
 /// abort) records evidence, terminates the faulting VM, and continues scheduling
 /// the remaining VM(s) — it never halts the whole machine (A3).
 ///
+/// # Examples
+/// Trap entry: entered from the synchronous exception vector with a live guest
+/// context and never returns. Exercised end-to-end by `make test-run` and
+/// `make test-inject`; no host-side doctest is possible.
+///
 /// # Safety
 /// Called by the vector-table assembly with `x0 = GuestContext pointer` and the
 /// GPRs already saved into `ctx.x`.
@@ -262,6 +267,11 @@ pub unsafe extern "C" fn hv_sync_handler(ctx: *mut GuestContext) -> ! {
 /// Acknowledges the interrupt and, if it is the CNTHP timer, switches to the
 /// next VM; a spurious or unexpected INTID resumes the same guest.
 ///
+/// # Examples
+/// Trap entry: entered from the IRQ exception vector with a live guest context
+/// and never returns. Exercised end-to-end by `make test-run`; no host-side
+/// doctest is possible.
+///
 /// # Safety
 /// Called by the vector-table assembly with `x0 = GuestContext pointer` and the
 /// GPRs already saved into `ctx.x`.
@@ -284,6 +294,11 @@ pub unsafe extern "C" fn hv_irq_handler(ctx: *mut GuestContext) -> ! {
 /// cannot safely print (the `HV` global may not be initialized yet), so it halts
 /// the core in a low-power state.
 ///
+/// # Examples
+/// Trap entry: an unexpected exception taken from the EL2 vector table, never
+/// returning. Exercised by the EL2 vector-table wiring in `make test-run`; no
+/// host-side doctest is possible.
+///
 /// # Safety
 /// Called from the EL2 vector table (no guest GPRs to save; the GPRs belong to
 /// the hypervisor).
@@ -293,6 +308,11 @@ pub unsafe extern "C" fn el2_unexpected_handler() -> ! {
 }
 
 /// Handler for unexpected lower-EL exceptions (FIQ / SError from the guest).
+///
+/// # Examples
+/// Trap entry: entered from the lower-EL FIQ/SError vector with a live guest
+/// context and never returns (it reports and exits). Exercised by
+/// `make test-run`; no host-side doctest is possible.
 ///
 /// # Safety
 /// Called by the vector-table assembly with `x0 = GuestContext pointer` and the
