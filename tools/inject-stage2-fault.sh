@@ -40,19 +40,27 @@ else
     exit 1
 fi
 
-# Locate an aarch64-capable gdb (CI installs gdb-multiarch; some systems ship
-# `gdb` with the aarch64 target built in).
-GDB=""
-for cand in gdb-multiarch gdb; do
-    if command -v "$cand" >/dev/null 2>&1; then
-        GDB="$cand"
-        break
-    fi
-done
+# Locate an aarch64-capable gdb. CI installs gdb-multiarch; some systems ship a
+# plain `gdb` with the target built in, or a cross build such as aarch64-elf-gdb.
+# Override explicitly with GDB=/path/to/gdb (e.g. when it is not on PATH).
+GDB="${GDB:-}"
 if [ -z "$GDB" ]; then
-    echo "error: no gdb-multiarch/gdb found; install gdb-multiarch to run this" >&2
+    for cand in gdb-multiarch aarch64-elf-gdb aarch64-none-elf-gdb aarch64-linux-gnu-gdb gdb; do
+        if command -v "$cand" >/dev/null 2>&1; then
+            GDB="$(command -v "$cand")"
+            break
+        fi
+    done
+fi
+if [ -z "$GDB" ]; then
+    echo "error: no aarch64-capable gdb found; set GDB=/path/to/gdb or install one" >&2
     exit 1
 fi
+if [ ! -x "$GDB" ]; then
+    echo "error: GDB=$GDB is not executable" >&2
+    exit 1
+fi
+echo "using gdb: $GDB" >&2
 
 echo "building test-run feature ..." >&2
 CARGO="${CARGO:-$HOME/.cargo/bin/cargo}"
