@@ -96,6 +96,7 @@ tools/fp-audit.sh -v path/to/kernel.elf
 ```
 Cargo.toml             # Cargo workspace（resolver = "2"，版本与 lints 单源）
 Cargo.lock             # 仅含本 workspace 的 3 个 crate（零第三方依赖）
+CHANGELOG.md           # 按版本归档的变更记录
 Makefile               # build/run/test/debug/test-run/test-inject/clean
 rust-toolchain.toml    # 锁定 rustc 1.99.1（对齐 Ferrocene 26.11）
 .cargo/config.toml     # 交叉目标 rustflags（static relocation）
@@ -142,6 +143,7 @@ virtio 设备与后端、SMMU/IOMMU、多核 SMP、真板移植、动态分配�
 
 ## 文档
 
+* 变更记录（按版本归档） → [`CHANGELOG.md`](./CHANGELOG.md)
 * 需求编号规范、doc-comment 模板、需求状态机与变更管理约定、E1 覆盖表 → [`doc/requirements.md`](./doc/requirements.md)
 * AoU（环境/硬件假设）清单 → [`doc/aou-assumptions.md`](./doc/aou-assumptions.md)
 * 架构决策记录（ADR） → [`doc/architecture-decisions.md`](./doc/architecture-decisions.md)

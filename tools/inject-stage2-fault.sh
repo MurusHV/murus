@@ -8,7 +8,13 @@
 # Mechanism: the guest stub's LOOP reads its counter through `x19`. This script
 # breaks at the `guest_loop` symbol (resolved from the guest-stub ELF, not a
 # hard-coded address), rewrites `x19` to an unmapped IPA (0x10000000), and
-# resumes. The next `ldr` then faults with a stage-2 translation fault, which
+# resumes.
+#
+# The breakpoint is ignored for the first 2 hits, not more: every gdb stop is a
+# round trip that costs roughly one 1 ms quantum, and `test-run` has a fixed
+# 12-switch budget. Ignoring 12 hits made the injection race the deterministic
+# exit (observed once: the run printed TEST PASS and exited 0 before the 13th
+# hit). 2 hits still prove the guest loop is genuinely executing. The next `ldr` then faults with a stage-2 translation fault, which
 # must surface as:
 #
 #   [guest fault] ...        (the fatal-event evidence line)
@@ -91,14 +97,14 @@ GUEST_LOOP_ADDR="$(printf '0x%x' $((VM0_BASE_HEX + GUEST_LOOP_OFF)))"
 echo "injecting at guest_loop = $GUEST_LOOP_ADDR (offset $GUEST_LOOP_OFF)" >&2
 
 # GDB batch script: connect to the paused CPU, arm a hardware breakpoint at the
-# guest LOOP, ignore the first 12 hits (so the guest is genuinely running), then
-# corrupt x19 on the 13th and resume.
+# guest LOOP, ignore the first 2 hits (so the guest is genuinely running), then
+# corrupt x19 on the 3rd and resume.
 cat > "$GDB_SCRIPT" <<EOF
 set pagination off
 set confirm off
 target remote localhost:1234
 hbreak *$GUEST_LOOP_ADDR
-ignore 1 12
+ignore 1 2
 continue
 set \$x19 = 0x10000000
 delete breakpoints
