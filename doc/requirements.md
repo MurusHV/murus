@@ -117,13 +117,13 @@ draft ──(PR 合并)──▶ approved ──(需求变更)──▶ retired
 
 **AArch64 入口，永不返回**（4 项）：`boot::run`、`arch::boot::kernel_main`、`murus_early_abort`、`murus_platform_run` —— EL2 启动入口/致命路径，由 `make test-run` 覆盖。
 
-**trap / 异常入口，永不返回**（4 项）：`boot::{hv_sync_handler, hv_irq_handler, el2_unexpected_handler, lower_unexpected_handler}` —— `#[no_mangle] pub unsafe extern "C"` 的向量表入口，host 侧无法构造合法 `GuestContext`，由 `make test-run`（QEMU）与 `make test-inject`（故障注入）覆盖。
+**trap / 异常入口，永不返回**（4 项）：`boot::{hv_sync_handler, hv_irq_handler, el2_unexpected_handler, lower_unexpected_handler}` —— `#[no_mangle] pub unsafe extern "C"` 的向量表入口，host 侧无法构造合法 `GuestContext`：向量表接线由 `make test-run` 覆盖；`hv_sync_handler` 的 stage-2 fault 路径另由 `make test-inject` 覆盖；`el2`／`lower` unexpected 为防御路径，两条用例均不触发。
 
 合计 18（fn doctest）＋28（降级）＝46 个 pub fn 项（另 1 个 pub struct doctest，见 6.1），即 19 个 doctest ＋ 28 个降级 ＝ 47 个 `# Examples` 段。类型与常量不在此表逐项列出（其中 `Partition` struct 的 doctest 见 6.1）。
 
 ### 6.3 对账口径（机器可判）
 
-`# Examples` 段分两种缩进：模块级/自由函数与 `extern "C"` 声明在列 0（`/// # Examples`），`impl` 块内的方法缩进 4 格（`    /// # Examples`）。三条命令的输出必须与下面的构成逐项相等：
+`# Examples` 段分两种缩进：模块级/自由函数与 `extern "C"` 声明在列 0（`/// # Examples`），`impl` 块内的方法缩进 4 格（`    /// # Examples`）。三条 grep 命令的输出必须与下面的构成逐项相等（`cargo test --doc -- --list` 另行验证 doctest 数为 19）：
 
 ```console
 $ grep -rh '/// # Examples' crates --include='*.rs' | wc -l       # 47

@@ -296,8 +296,8 @@ pub unsafe extern "C" fn hv_irq_handler(ctx: *mut GuestContext) -> ! {
 ///
 /// # Examples
 /// Trap entry: an unexpected exception taken from the EL2 vector table, never
-/// returning. Exercised by the EL2 vector-table wiring in `make test-run`; no
-/// host-side doctest is possible.
+/// returning. Defensive path: no test triggers it; the vector-table wiring
+/// itself is covered by `make test-run`; no host-side doctest is possible.
 ///
 /// # Safety
 /// Called from the EL2 vector table (no guest GPRs to save; the GPRs belong to
@@ -310,9 +310,9 @@ pub unsafe extern "C" fn el2_unexpected_handler() -> ! {
 /// Handler for unexpected lower-EL exceptions (FIQ / SError from the guest).
 ///
 /// # Examples
-/// Trap entry: entered from the lower-EL FIQ/SError vector with a live guest
-/// context and never returns (it reports and exits). Exercised by
-/// `make test-run`; no host-side doctest is possible.
+/// Trap entry: wired into the lower-EL FIQ/SError vector. This is a defensive
+/// path: no test triggers it, so it has never run end-to-end; exercised only on
+/// hardware; no host-side doctest is possible.
 ///
 /// # Safety
 /// Called by the vector-table assembly with `x0 = GuestContext pointer` and the
