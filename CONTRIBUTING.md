@@ -78,8 +78,8 @@ python3 -m reuse lint         # SPDX / 版权合规
 
 ```sh
 git checkout -b release/0.2.0 develop
-# 修改 Cargo.toml 的 [workspace.package] version（Cargo.lock 随构建更新），
-# 同步 README「当前发布版本」与 docs 中与版本相关的表述
+# 修改 Cargo.toml 的 [workspace.package] version（Cargo.lock 随构建更新）
+# 在 CHANGELOG.md 中把 [Unreleased] 的内容归档为本次版本（含日期）
 git commit -am "chore(release): bump version to 0.2.0"
 
 git checkout main
