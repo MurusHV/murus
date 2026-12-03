@@ -1,0 +1,10 @@
+version = 1
+SPDX-PackageName = "murus"
+SPDX-PackageSupplier = "Murus contributors <https://github.com/murus-hv/murus>"
+SPDX-PackageDownloadLocation = "https://github.com/murus-hv/murus"
+
+[[annotations]]
+path = "Cargo.lock"
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 Murus contributors"
+SPDX-License-Identifier = "Apache-2.0"

@@ -1,86 +1,114 @@
-//! Stage-2 页表构建器（纯函数，主机侧可测）。
+// SPDX-FileCopyrightText: 2026 Murus contributors
+// SPDX-License-Identifier: Apache-2.0
+//! Stage-2 page-table builder (pure function, host-testable).
 //!
-//! # 翻译方案（Phase 0）
+//! # Translation scheme (Phase 0)
 //!
-//! * 翻译颗粒：4KB（VTCR_EL2.TG0 = 0b00）。
-//! * 输入地址（IPA）大小：32 位（VTCR_EL2.T0SZ = 32，覆盖 4GB）。
-//! * 起始级别：Level 1（VTCR_EL2.SL0 = 0b01），即 2 级 walk（Level 1 表 → Level 2 块）。
-//! * 页尺寸：使用 **2MB block** 映射（Level-2 block）。256MB 分区只需 128 个 block
-//!   描述符，占用一张 4KB Level-2 表；Level-1 表仅用 1 项指向它。4KB 页（Level-3）
-//!   留待 Phase 1 对 MMIO/细粒度映射的需求再实现。
+//! * Translation granule: 4 KB (`VTCR_EL2.TG0 = 0b00`).
+//! * Input (IPA) size: 32 bits (`VTCR_EL2.T0SZ = 32`, covering 4 GB).
+//! * Start level: Level 1 (`VTCR_EL2.SL0 = 0b01`), i.e. a 2-level walk
+//!   (Level-1 table -> Level-2 block).
+//! * Page size: **2 MB block** mappings (Level-2 block). A 256 MB partition needs
+//!   128 block descriptors, occupying a single 4 KB Level-2 table; the Level-1
+//!   table uses only one entry to point at it. 4 KB pages (Level-3) are deferred
+//!   to Phase 1 when MMIO / fine-grained mappings are needed.
 //!
-//! 为什么不能只从 Level 2 开始：32 位 IPA 下 Level-2 索引是 `IPA[29:21]`，只覆盖低
-//! 1GB（`IPA[31:30]` 必须为 0）。而分区位于 `0x50000000`/`0x60000000`（`IPA[30]=1`），
-//! 因此必须用 Level-1 表（索引 `IPA[31:30]`）先定位到对应的 1GB 区域。
+//! Why we cannot start at Level 2: with a 32-bit IPA the Level-2 index is
+//! `IPA[29:21]`, which only covers the low 1 GB (`IPA[31:30]` must be 0). The
+//! partitions live at `0x50000000` / `0x60000000` (`IPA[30] = 1`), so a Level-1
+//! table (index `IPA[31:30]`) is required to first locate the 1 GB region.
 //!
-//! 输出为**恒等映射**：IPA == PA。分区基址必须 2MB 对齐、大小为 2MB 整数倍。
+//! The output is an **identity mapping**: IPA == PA. The partition base must be
+//! 2 MB aligned and the size an integer multiple of 2 MB.
 //!
-//! # Stage-2 描述符位定义（4KB 颗粒）
+//! # Stage-2 descriptor bit definitions (4 KB granule)
 //!
-//! * `[1:0]`   描述符类型：`0b11` = 表（Level-1 → Level-2）、`0b01` = block（Level-2）
-//! * `[5:2]`   MemAttr：4-bit 索引，指向 MAIR_EL2（0 = Normal WB，1 = Device-nGnRnE）
-//! * `[6]`     S2AP[0]（stage-2 访问权限低位；0b11 = 可读可写，0b01 = 只读）
-//! * `[7]`     S2AP[1]（stage-2 访问权限高位）
-//! * `[9:8]`   SH（0b11 = Inner Shareable）
-//! * `[10]`    AF（访问标志，软件固定置 1；VTCR_EL2.HA = 0）
-//! * `[47:21]` 输出物理地址（block 的 PA 基址，恒等映射）
-//! * `[47:12]` 下一级表地址（Level-1 表描述符）
-//! * `[53]`    XN（执行禁止）
+//! * `[1:0]`   Descriptor type: `0b11` = table (Level-1 -> Level-2), `0b01` = block (Level-2)
+//! * `[5:2]`   MemAttr: 4-bit Table D8-96 **direct encoding** (`0b1111` = Normal
+//!   Outer/Inner Write-Back Cacheable, `0b0000` = Device-nGnRnE).
+//!   It is **not** a `MAIR_EL2` index — `MAIR_EL2` only supplies
+//!   attributes for EL2 stage-1 translations, and EL2 has no stage-1
+//!   (`HCR_EL2.E2H = 0`, `SCTLR_EL2.M = 0`).
+//! * `[6]`     S2AP[0] (stage-2 access permission, read; `0b11` = read-write, `0b01` = read-only)
+//! * `[7]`     S2AP[1] (stage-2 access permission, write)
+//! * `[9:8]`   SH (`0b11` = Inner Shareable)
+//! * `[10]`    AF (access flag, software sets it to 1; `VTCR_EL2.HA = 0`)
+//! * `[47:21]` Output physical address (block PA base, identity mapping)
+//! * `[47:12]` Next-level table address (Level-1 table descriptor)
+//! * `[53]`    RES0 (must be 0; FEAT_XNX is not implemented on Cortex-A72)
+//! * `[54]`    XN (execute-never)
 
 use crate::partition::Partition;
 
-/// 单个 2MB block 映射的覆盖字节数。
+/// Number of bytes covered by a single 2 MB block mapping.
 const BLOCK_SIZE: u64 = 2 * 1024 * 1024;
-/// 单张翻译表项数量（512 项 × 8 字节 = 4096 字节）。
+/// Number of entries in a single translation table (512 entries x 8 bytes = 4096 bytes).
 const TABLE_ENTRIES: usize = 512;
-/// 单张翻译表大小（字节）。
+/// Size of a single translation table in bytes.
 const TABLE_SIZE: usize = TABLE_ENTRIES * 8;
-/// Level-1 表在输出缓冲区内的偏移（字节）。
+/// Offset of the Level-1 table within the output buffer (bytes).
 const LEVEL1_OFFSET: usize = 0;
-/// Level-2 表在输出缓冲区内的偏移（字节）。
+/// Offset of the Level-2 table within the output buffer (bytes).
 const LEVEL2_OFFSET: usize = TABLE_SIZE;
-/// Stage-2 完整结构大小（Level-1 表 + Level-2 表）。
+/// Total size of the stage-2 structure (Level-1 table + Level-2 table).
 pub const STAGE2_SIZE: usize = TABLE_SIZE * 2;
 
-/// Stage-2 构建错误。
+/// Stage-2 build error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage2Error {
-    /// 输出缓冲区过小（不足两张表）。
+    /// Output buffer is too small (fewer than two tables).
     BufferTooSmall,
-    /// 分区基址未 2MB 对齐。
+    /// Partition base is not 2 MB aligned.
     UnalignedBase,
-    /// 分区大小非 2MB 整数倍或为零。
+    /// Partition size is zero or not an integer multiple of 2 MB.
     UnalignedSize,
-    /// 分区超出 32 位 IPA 空间（4GB）。
+    /// Partition exceeds the 32-bit IPA space (4 GB).
     IpaOverflow,
+    /// Partition crosses a 1 GiB boundary (the Level-1 index of its first and
+    /// last byte differ), which this single-entry builder does not support.
+    CrossesOneGiB,
 }
 
-/// Stage-2 页表构建器。
+/// Stage-2 page-table builder.
 ///
-/// 纯函数：输入 [`Partition`] 与根表物理地址，把生成的两张表（Level-1 + Level-2）
-/// 写入 `out`，返回实际写入的字节数。无任何副作用，可在主机上直接单元测试。
+/// Pure function: given a [`Partition`] and the root-table physical address, it
+/// writes the two generated tables (Level-1 + Level-2) into `out` and returns the
+/// number of bytes written. It has no side effects and can be unit-tested on the
+/// host directly.
 pub struct Stage2Builder;
 
 impl Stage2Builder {
-    /// 构建 Stage-2 页表，把 `partition` 恒等映射到自身（IPA == PA）。
+    /// Builds a stage-2 page table that identity-maps `partition` onto itself
+    /// (IPA == PA).
     ///
-    /// 产出两级的连续结构（共 [`STAGE2_SIZE`] 字节）：
+    /// Produces a two-level contiguous structure (a total of [`STAGE2_SIZE`] bytes):
     ///
-    /// * `out[LEVEL1_OFFSET..LEVEL2_OFFSET]` — Level-1 表（根表，VTTBR_EL2 指向它）。
-    /// * `out[LEVEL2_OFFSET..STAGE2_SIZE]` — Level-2 表（2MB block 描述符）。
+    /// * `out[LEVEL1_OFFSET..LEVEL2_OFFSET]` — Level-1 table (the root table that
+    ///   `VTTBR_EL2` points at).
+    /// * `out[LEVEL2_OFFSET..STAGE2_SIZE]` — Level-2 table (2 MB block descriptors).
     ///
-    /// # 参数
+    /// # Arguments
     ///
-    /// * `partition` — 分区描述（必须 2MB 对齐、大小为 2MB 整数倍）。
-    /// * `out` — 输出缓冲区，至少需要 [`STAGE2_SIZE`] 字节。
-    /// * `root_pa` — `out` 被放置的物理地址（即 Level-1 表根地址）；用于在 Level-1
-    ///   表描述符里写入 Level-2 表的物理地址。
+    /// * `partition` — partition descriptor (must be 2 MB aligned and a 2 MB
+    ///   multiple in size).
+    /// * `out` — output buffer, at least [`STAGE2_SIZE`] bytes.
+    /// * `root_pa` — the physical address at which `out` is placed (i.e. the
+    ///   Level-1 root-table address); used to write the Level-2 table's physical
+    ///   address into the Level-1 table descriptor.
     ///
-    /// # 返回
+    /// # Returns
     ///
-    /// 成功时返回写入的字节数（恒为 [`STAGE2_SIZE`]）。
+    /// On success the number of bytes written (always [`STAGE2_SIZE`]).
     ///
-    /// # 示例
+    /// # Errors
+    ///
+    /// Returns a [`Stage2Error`] variant describing the first invalid argument.
+    ///
+    /// # Panics
+    ///
+    /// Does not panic; all invalid inputs are reported through `Err`.
+    ///
+    /// # Examples
     ///
     /// ```
     /// use murus_hv_core::{Partition, partition::Access};
@@ -91,7 +119,7 @@ impl Stage2Builder {
     ///     size: 0x10000000, // 256 MiB
     ///     access: Access::ReadWrite,
     ///     executable: true,
-    ///     memattr: 0,
+    ///     memattr: 0b1111, // Normal Outer/Inner Write-Back Cacheable
     /// };
     ///
     /// let mut table = [0u8; STAGE2_SIZE];
@@ -106,10 +134,10 @@ impl Stage2Builder {
         if out.len() < STAGE2_SIZE {
             return Err(Stage2Error::BufferTooSmall);
         }
-        if partition.base % BLOCK_SIZE != 0 {
+        if !partition.base.is_multiple_of(BLOCK_SIZE) {
             return Err(Stage2Error::UnalignedBase);
         }
-        if partition.size == 0 || partition.size % BLOCK_SIZE != 0 {
+        if partition.size == 0 || !partition.size.is_multiple_of(BLOCK_SIZE) {
             return Err(Stage2Error::UnalignedSize);
         }
         let end = partition
@@ -119,25 +147,34 @@ impl Stage2Builder {
         if end > (1u64 << 32) {
             return Err(Stage2Error::IpaOverflow);
         }
+        // This builder emits a single Level-1 entry and a single Level-2 table. A
+        // partition that crosses a 1 GiB boundary would need a second Level-1 entry
+        // and table; reject it instead of silently aliasing the second region onto
+        // the first (the Level-2 index would wrap via `& 0x1FF`).
+        if (end - 1) >> 30 != partition.base >> 30 {
+            return Err(Stage2Error::CrossesOneGiB);
+        }
 
-        // 未映射区域 = fault（全 0）。先把两张表清零。
+        // Unmapped regions fault (all-zero entries). Zero both tables first.
         out[..STAGE2_SIZE].fill(0);
 
-        // Level-1 表：32 位 IPA 下索引为 IPA[31:30]（即 1GB 区域号）。
+        // Level-1 table: with a 32-bit IPA the index is IPA[31:30] (the 1 GiB region
+        // number).
         let l1_idx = (partition.base >> 30) as usize;
         let level2_pa = root_pa + LEVEL2_OFFSET as u64;
-        // 表描述符：指向 Level-2 表。
+        // Table descriptor: points at the Level-2 table.
         let l1_desc = (level2_pa & 0x0000_FFFF_FFFF_F000) | 0b11;
         out[LEVEL1_OFFSET + l1_idx * 8..LEVEL1_OFFSET + l1_idx * 8 + 8]
             .copy_from_slice(&l1_desc.to_le_bytes());
 
-        // Level-2 表：2MB block 描述符（恒等映射）。
+        // Level-2 table: 2 MB block descriptors (identity mapping).
         let blocks = partition.size / BLOCK_SIZE;
         for i in 0..blocks {
             let ipa = partition.base + i * BLOCK_SIZE;
             let idx = ((ipa >> 21) & (TABLE_ENTRIES as u64 - 1)) as usize;
             let desc = Self::block_descriptor(ipa, partition);
-            // 小端写入，避免对输出缓冲区的对齐假设（aarch64 为小端）。
+            // Little-endian write, avoiding any alignment assumption on the output
+            // buffer (aarch64 is little-endian).
             out[LEVEL2_OFFSET + idx * 8..LEVEL2_OFFSET + idx * 8 + 8]
                 .copy_from_slice(&desc.to_le_bytes());
         }
@@ -145,7 +182,7 @@ impl Stage2Builder {
         Ok(STAGE2_SIZE)
     }
 
-    /// 从表字节中读取第 `idx` 个描述符（小端）。
+    /// Reads the `idx`-th descriptor (little-endian) from the table bytes.
     #[cfg(test)]
     pub(crate) fn read_entry(out: &[u8], table_offset: usize, idx: usize) -> u64 {
         u64::from_le_bytes(
@@ -155,25 +192,25 @@ impl Stage2Builder {
         )
     }
 
-    /// 构造单个 2MB block 描述符（恒等映射）。
+    /// Constructs a single 2 MB block descriptor (identity mapping).
     fn block_descriptor(ipa: u64, partition: &Partition) -> u64 {
         let mut desc = 0u64;
         // [1:0] = block
         desc |= 0b01;
-        // [5:2] = MemAttr（4-bit MAIR 索引）
+        // [5:2] = MemAttr (4-bit Table D8-96 direct encoding; not a MAIR index)
         desc |= ((partition.memattr & 0xF) as u64) << 2;
-        // [6] = S2AP[0]，[7] = S2AP[1]
+        // [6] = S2AP[0], [7] = S2AP[1]
         desc |= (partition.access.s2ap_bits() & 0b01) << 6;
         desc |= (partition.access.s2ap_bits() & 0b10) << 6;
         // [9:8] = SH = Inner Shareable
         desc |= 0b11 << 8;
         // [10] = AF = 1
         desc |= 1 << 10;
-        // [47:21] = 输出 PA（恒等映射）
+        // [47:21] = output PA (identity mapping)
         desc |= ipa & 0x0000_FFFF_FFE0_0000;
-        // [53] = XN
+        // [54] = XN (execute-never); [53] is RES0 without FEAT_XNX.
         if !partition.executable {
-            desc |= 1 << 53;
+            desc |= 1 << 54;
         }
         desc
     }
@@ -184,16 +221,17 @@ mod tests {
     use super::*;
     use crate::partition::Access;
 
-    /// 测试用的根表物理地址（任意、仅用于计算 Level-2 表指针）。
+    /// Arbitrary root-table physical address (used only to compute the Level-2
+    /// table pointer).
     const ROOT_PA: u64 = 0x4008_0000;
 
     fn ram_partition() -> Partition {
         Partition {
             base: 0x50000000,
-            size: 0x10000000, // 256MB
+            size: 0x10000000, // 256 MiB
             access: Access::ReadWrite,
             executable: true,
-            memattr: 0,
+            memattr: 0b1111, // Normal Outer/Inner Write-Back Cacheable
         }
     }
 
@@ -203,40 +241,41 @@ mod tests {
         let n = Stage2Builder::build(&ram_partition(), &mut buf, ROOT_PA).unwrap();
         assert_eq!(n, STAGE2_SIZE);
 
-        // Level-1 表：0x50000000 >> 30 = 1，应是指向 Level-2 表的表描述符。
+        // Level-1 table: 0x50000000 >> 30 = 1, so entry 1 is a table descriptor
+        // pointing at the Level-2 table.
         let l1 = Stage2Builder::read_entry(&buf, LEVEL1_OFFSET, 1);
-        assert_eq!(l1 & 0b11, 0b11); // 表描述符
+        assert_eq!(l1 & 0b11, 0b11); // table descriptor
         assert_eq!(l1 & 0x0000_FFFF_FFFF_F000, ROOT_PA + LEVEL2_OFFSET as u64);
-        // 其余 Level-1 项必须为 fault（0）。
+        // All other Level-1 entries must fault (0).
         for i in 0..TABLE_ENTRIES {
             if i != 1 {
                 assert_eq!(Stage2Builder::read_entry(&buf, LEVEL1_OFFSET, i), 0);
             }
         }
 
-        // Level-2 表：256MB = 128 个 2MB block，首项索引 = (0x50000000 >> 21) & 0x1FF。
+        // Level-2 table: 256 MiB = 128 2 MB blocks, first index = (0x50000000 >> 21) & 0x1FF.
         let first_idx = ((0x50000000u64 >> 21) & 0x1FF) as usize;
         assert_eq!(first_idx, 0x80);
 
         for i in 0..128usize {
             let desc = Stage2Builder::read_entry(&buf, LEVEL2_OFFSET, first_idx + i);
-            // block 类型
+            // block type
             assert_eq!(desc & 0b11, 0b01);
-            // 恒等映射：输出 PA == 输入 IPA
+            // identity mapping: output PA == input IPA
             let out_pa = desc & 0x0000_FFFF_FFE0_0000;
             let ipa = 0x50000000u64 + (i as u64) * BLOCK_SIZE;
             assert_eq!(out_pa, ipa);
-            // RW：S2AP = 11
+            // RW: S2AP = 11
             assert_eq!((desc >> 6) & 0b11, 0b11);
-            // 可执行：XN = 0
-            assert_eq!((desc >> 53) & 1, 0);
+            // executable: XN = 0
+            assert_eq!((desc >> 54) & 1, 0);
             // AF = 1
             assert_eq!((desc >> 10) & 1, 1);
-            // MemAttr = 0
-            assert_eq!((desc >> 2) & 0xF, 0);
+            // MemAttr = 0b1111 (Normal Outer/Inner Write-Back Cacheable)
+            assert_eq!((desc >> 2) & 0xF, 0b1111);
         }
 
-        // Level-2 表其余部分（未映射）必须为 fault（0）。
+        // The rest of the Level-2 table (unmapped) must fault (0).
         for i in 0..first_idx {
             assert_eq!(Stage2Builder::read_entry(&buf, LEVEL2_OFFSET, i), 0);
         }
@@ -254,7 +293,8 @@ mod tests {
         let mut buf = [0u8; STAGE2_SIZE];
         Stage2Builder::build(&p, &mut buf, ROOT_PA).unwrap();
 
-        // 0x60000000 仍在 1GB 区域 [0x40000000, 0x7FFFFFFF)，Level-1 索引 = 1。
+        // 0x60000000 is still within the 1 GiB region [0x40000000, 0x80000000),
+        // so its Level-1 index is 1.
         let l1 = Stage2Builder::read_entry(&buf, LEVEL1_OFFSET, 1);
         assert_eq!(l1 & 0b11, 0b11);
 
@@ -285,7 +325,7 @@ mod tests {
         let mut buf = [0u8; STAGE2_SIZE];
         Stage2Builder::build(&p, &mut buf, ROOT_PA).unwrap();
         let desc = Stage2Builder::read_entry(&buf, LEVEL2_OFFSET, 0x80);
-        assert_eq!((desc >> 53) & 1, 1);
+        assert_eq!((desc >> 54) & 1, 1); // XN = 1 at bit[54]
     }
 
     #[test]
@@ -321,6 +361,22 @@ mod tests {
         assert_eq!(
             Stage2Builder::build(&p, &mut buf, ROOT_PA),
             Err(Stage2Error::IpaOverflow)
+        );
+    }
+
+    #[test]
+    fn rejects_crosses_1gib_boundary() {
+        // Base sits in the 1 GiB region [0x40000000, 0x80000000), but the tail
+        // extends past 0x80000000 into the next region.
+        let p = Partition {
+            base: 0x70000000,
+            size: 0x20000000, // 512 MiB -> crosses 0x80000000
+            ..ram_partition()
+        };
+        let mut buf = [0u8; STAGE2_SIZE];
+        assert_eq!(
+            Stage2Builder::build(&p, &mut buf, ROOT_PA),
+            Err(Stage2Error::CrossesOneGiB)
         );
     }
 }

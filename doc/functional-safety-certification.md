@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2026 Murus contributors -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 # 车载功能安全认证：本质、成本与商业现实
 > 本文整理"认证"相关的核心认知，与 [车载 Hypervisor 生态为何如此分散](./hypervisor-ecosystem-fragmentation.md) 互为补充：该文回答"生态为何分散"，本文回答"认证是什么、由哪些环节构成、为什么贵、如何降本、商业上如何运转"。
 >

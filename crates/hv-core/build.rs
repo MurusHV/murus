@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Murus contributors
+// SPDX-License-Identifier: Apache-2.0
 //! Build script for `murus-hv-core`.
 //!
 //! This script performs the Ferrocene probe (see doc/ferrocene-certified-subset.md
@@ -17,6 +19,7 @@ use std::process::Command;
 fn main() {
     // Declare the `ferrocene` cfg so rustc's `unexpected_cfgs` lint stays quiet.
     println!("cargo:rustc-check-cfg=cfg(ferrocene)");
+    println!("cargo:rerun-if-env-changed=FERROCENE_REQUIRED");
 
     let ferrocene = probe_ferrocene();
     if ferrocene {

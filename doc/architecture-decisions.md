@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2026 Murus contributors -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 # 架构决策记录（ADR）—— Murus 车载 Rust Type-1 Hypervisor
 > 说明：本文件由 2026-11-18 项目立项讨论起草，2026-11-25 依据《核查报告-2026-11-24》完成首轮裁决修订（ADR-003/004/005/009/010 的二选一已裁决并写入对应条目），2026-11-26 状态复核：ADR-001/002/006/007/008 已被愿景与 Phase 0 文档作为既定决策引用，状态由提议改为已裁决并补入摘要行。每条记录采用“背景 / 决策 / 后果 / 备选”格式，已定案条目（已裁决/已采纳）另含“摘要”行；ADR-008 含故障恢复与更新边界。项目名称与许可证见 ADR-011。
 >
@@ -59,7 +61,7 @@
     1. 核心全部 no_std，**禁用 std 与 alloc（动态分配）**——所有内存静态分配/池化。这是项目决策（简化 TCB、避免 alloc 子集等级与认证 allocator 的额外证据义务），不是 Ferrocene 限制。服务 VM 与 Linux guest 不受此限（它们不在认证核心内）；
     2. 从第一天遵守 Ferrocene 语言子集（以子集允许的特性为准，不为便利引入受限特性）；
     3. panic 策略：无 unwind；panic handler = 记录状态 + 进入安全态（wfi/复位），该策略本身写入安全手册；
-    4. unsafe 圈禁于 arch/platform crate，开启 `deny(unsafe_op_in_unsafe_fn)`，用 cargo-geiger 监控 unsafe 密度；**Miri + Kani 只覆盖可执行的纯逻辑（页表构建器、布局校验、状态机）**——Miri 不能执行 MMIO/inline asm/平台寄存器访问，Kani 对 inline asm 与平台代码同样受限；MMIO/汇编路径用代码审计、单元测试、故障注入 poka-yoke 覆盖，不承诺 Miri/Kani 全覆盖。
+    4. unsafe 圈禁于 hv-core 与 platform-qemu-virt crate（guest-stub 为 `#![forbid(unsafe_code)]`，无任何 Rust unsafe），开启 `deny(unsafe_op_in_unsafe_fn)`；**unsafe 约束以落点清单为准**——`tools/unsafe-inventory.tsv` 逐处登记分类与论证指针（# Safety / 需求 ID / 注入用例号），CI 用 `tools/unsafe_check.py` 断言源码扫描落点集合（`tools/unsafe_sites.py --sites`）与清单**集合相等**（新增/删除未登记即失败），并断言落点只出现在白名单 `ALLOWED_CRATES = {hv-core, platform-qemu-virt}` 内；cargo-geiger 仅作交叉核对、不作阈值判据（其 README 声明「not meant to advise directly whether code is truly insecure」，且对无 Rust unsafe 的 guest-stub 报 `0/0` 是正确值，不配当红线）。**Miri + Kani 只覆盖可执行的纯逻辑（页表构建器、布局校验、状态机）**——Miri 不能执行 MMIO/inline asm/平台寄存器访问，Kani 对 inline asm 与平台代码同样受限；MMIO/汇编路径用代码审计、单元测试、故障注入 poka-yoke 覆盖，不承诺 Miri/Kani 全覆盖。
 + **后果**：认证工具链路径可行、内存安全证据构造性生成；代价是语言特性受限、unsafe 论证义务集中在少数模块。
 + **备选**：C（生态成熟但证据成本高、维护性差）；Rust 全特性（日后无法认证）——均放弃。
 

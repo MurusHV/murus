@@ -1,20 +1,31 @@
-//! Guest 上下文的保存/恢复（unsafe 圈禁区）。
+// SPDX-FileCopyrightText: 2026 Murus contributors
+// SPDX-License-Identifier: Apache-2.0
+//! Guest context save/restore (the `unsafe` core).
 //!
-//! GPR（x0..x30）由 trap 入口汇编（[`crate::arch::vectors`]）直接以 `stp`/`ldp`
-//! 读写 [`GuestContext::x`]（连续前 31 个 u64，offset 0）。其余系统寄存器在此处
-//! 按名以 `mrs`/`msr` 读写。最后用 [`restore_and_eret`] 恢复 GPR 并 `eret`。
+//! The GPRs (x0..x30) are read/written directly by the trap-entry assembly
+//! ([`crate::arch::vectors`]) with `stp`/`ldp` into/from [`GuestContext::x`]
+//! (the first 31 contiguous `u64`s at offset 0). The remaining system registers
+//! are read/written by name here with `mrs`/`msr`. Finally [`restore_and_eret`]
+//! restores the GPRs and `eret`s.
 
 use crate::vm::GuestContext;
 use super::sysregs::{mrs, msr};
 
-/// 保存当前 guest 的非 GPR 系统寄存器状态到 `ctx`。
+/// Saves the current guest's non-GPR system-register state into `ctx`.
 ///
-/// 前置条件：`ctx.x` 已由 trap 入口汇编填充（x0..x30）。此处保存 `pc`（ELR_EL2）、
-/// `pstate`（SPSR_EL2）与其余 EL1 系统寄存器。ELR_EL2/SPSR_EL2 不会被任何 Rust
-/// 代码改写，因此可在进入 Rust 后再读。
+/// Precondition: `ctx.x` is already filled by the trap-entry assembly
+/// (x0..x30). This saves `pc` (ELR_EL2), `pstate` (SPSR_EL2) and the remaining
+/// EL1 system registers. ELR_EL2/SPSR_EL2 are not modified by any Rust code, so
+/// they can be read after entering Rust.
 ///
 /// # Safety
-/// 仅在 EL2 trap 处理路径中、trap 入口汇编保存完 GPR 之后调用。
+/// Only called from the EL2 trap path after the trap-entry assembly has saved
+/// the GPRs.
+///
+/// # Examples
+///
+/// No runnable example (AArch64 inline assembly, host-incompatible); exercised
+/// by `make test-run` under QEMU.
 pub unsafe fn save_sysregs(ctx: &mut GuestContext) {
     ctx.pc = mrs!("elr_el2");
     ctx.pstate = mrs!("spsr_el2");
@@ -35,16 +46,27 @@ pub unsafe fn save_sysregs(ctx: &mut GuestContext) {
     ctx.tpidrro_el0 = mrs!("tpidrro_el0");
     ctx.cntv_ctl_el0 = mrs!("cntv_ctl_el0");
     ctx.cntv_cval_el0 = mrs!("cntv_cval_el0");
-    ctx.cntv_tval_el0 = mrs!("cntv_tval_el0");
+    // CNTV_TVAL_EL0 is deliberately **not** saved: reading it with
+    // CNTV_CTL_EL0.ENABLE = 0 returns an UNKNOWN value, and it is not restored
+    // either (A4) — the virtual timer is Phase 1 scope. The field stays in
+    // `GuestContext` for Phase 1 but is unused here.
     ctx.cntkctl_el1 = mrs!("cntkctl_el1");
 }
 
-/// 恢复一个 guest 的非 GPR 系统寄存器状态（不含 GPR 与 `eret`）。
+/// Restores a guest's non-GPR system-register state (without the GPRs or
+/// `eret`).
 ///
-/// 写完 ELR_EL2/SPSR_EL2 后调用 [`restore_and_eret`] 完成 GPR 恢复与 `eret`。
+/// Call [`restore_and_eret`] after writing ELR_EL2/SPSR_EL2 to complete the GPR
+/// restore and `eret`.
 ///
 /// # Safety
-/// 仅在准备进入 guest 时调用，随后必须调用 [`restore_and_eret`]。
+/// Only called when about to enter the guest; must be followed by
+/// [`restore_and_eret`].
+///
+/// # Examples
+///
+/// No runnable example (AArch64 inline assembly, host-incompatible); exercised
+/// by `make test-run` under QEMU.
 pub unsafe fn restore_sysregs(ctx: &GuestContext) {
     msr!("sp_el0", ctx.sp_el0);
     msr!("sp_el1", ctx.sp_el1);
@@ -61,19 +83,22 @@ pub unsafe fn restore_sysregs(ctx: &GuestContext) {
     msr!("tpidr_el0", ctx.tpidr_el0);
     msr!("tpidr_el1", ctx.tpidr_el1);
     msr!("tpidrro_el0", ctx.tpidrro_el0);
-    msr!("cntv_ctl_el0", ctx.cntv_ctl_el0);
+    // CNTV: write CVAL first, then CTL. Never write TVAL on restore: writing
+    // TVAL recomputes CVAL (= CNTVCT + TVAL), overwriting the CVAL just set,
+    // and reading TVAL with ENABLE = 0 is UNKNOWN (A4).
     msr!("cntv_cval_el0", ctx.cntv_cval_el0);
-    msr!("cntv_tval_el0", ctx.cntv_tval_el0);
+    msr!("cntv_ctl_el0", ctx.cntv_ctl_el0);
     msr!("cntkctl_el1", ctx.cntkctl_el1);
-    // guest PC / PSTATE 经 EL2 的 ELR_EL2 / SPSR_EL2 恢复
+    // Guest PC / PSTATE are restored through EL2's ELR_EL2 / SPSR_EL2.
     msr!("elr_el2", ctx.pc);
     msr!("spsr_el2", ctx.pstate);
 }
 
 core::arch::global_asm!(
     r#"
-    // 恢复 GPR（x0..x30）后 eret。入口 x0 = GuestContext 指针。
-    // 用 x30 作为 ctx 基址（x0 即将被覆盖），x30 最后才恢复。
+    // Restores the GPRs (x0..x30) then `eret`s. Entry x0 = GuestContext pointer.
+    // x30 is used as the ctx base (x0 is about to be overwritten); x30 is
+    // restored last.
     .section .text, "ax"
     .global restore_and_eret
     .type restore_and_eret, %function
@@ -101,10 +126,16 @@ restore_and_eret:
 );
 
 extern "C" {
-    /// 恢复 GPR 后 `eret` 进入 guest（不返回）。
+    /// Restores the GPRs then `eret`s into the guest (does not return).
     ///
     /// # Safety
-    /// 前置：ELR_EL2/SPSR_EL2 已设为 guest 的 PC/PSTATE（由
-    /// [`restore_sysregs`] 完成）。调用后控制流永久离开 EL2。
+    /// Precondition: ELR_EL2/SPSR_EL2 are already set to the guest's PC/PSTATE
+    /// (done by [`restore_sysregs`]). After the call, control permanently leaves
+    /// EL2.
+    ///
+    /// # Examples
+    ///
+    /// No runnable example (AArch64 assembly, host-incompatible); exercised by
+    /// `make test-run` under QEMU.
     pub fn restore_and_eret(ctx: *const GuestContext) -> !;
 }

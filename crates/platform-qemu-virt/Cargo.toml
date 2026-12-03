@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Murus contributors
+# SPDX-License-Identifier: Apache-2.0
 [package]
 name = "murus-platform-qemu-virt"
 version.workspace = true
@@ -8,6 +10,9 @@ repository.workspace = true
 authors.workspace = true
 description = "QEMU virt (aarch64) platform for Murus: pl011, GICv3, EL2 physical timer."
 
+[lints]
+workspace = true
+
 [lib]
 name = "platform_qemu_virt"
 path = "src/lib.rs"
@@ -15,6 +20,10 @@ path = "src/lib.rs"
 [[bin]]
 name = "murus"
 path = "src/main.rs"
+
+[features]
+# Mirrors hv-core's test harness feature (B5).
+test-run = ["murus-hv-core/test-run"]
 
 [dependencies]
 murus-hv-core = { path = "../hv-core" }

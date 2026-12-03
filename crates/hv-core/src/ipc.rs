@@ -1,17 +1,24 @@
-//! 共享内存 IPC 桩的常量布局（ADR-001 路径落地的内存布局）。
+// SPDX-FileCopyrightText: 2026 Murus contributors
+// SPDX-License-Identifier: Apache-2.0
+//! Shared-memory IPC stub layout (the memory layout from the ADR-001 path).
 //!
-//! Phase 0 只为每个 VM 在分区内预留一块共享内存区域并定义其布局，不实现协议：
-//! 环形缓冲 + 读写索引。协议与跨 VM 共享在 Phase 1 落地。
+//! Phase 0 only reserves a shared-memory region inside each VM partition and
+//! defines its layout — a ring buffer plus read/write indices — without
+//! implementing a protocol. The protocol and cross-VM sharing land in Phase 1.
 
-/// 环形缓冲字节容量（数据区，不含读写索引头）。
+/// Ring-buffer byte capacity (data area, excluding the index header).
+///
+/// # Panics
+/// Never — this module only declares constants and runs `const`-friendly layout
+/// assertions in its tests.
 pub const IPC_RING_BYTES: usize = 4096;
-/// 读索引（u32）在 IPC 区内的偏移（字节）。
+/// Byte offset of the read index (u32) within the IPC region.
 pub const IPC_READ_INDEX_OFFSET: usize = 0x0;
-/// 写索引（u32）在 IPC 区内的偏移（字节）。
+/// Byte offset of the write index (u32) within the IPC region.
 pub const IPC_WRITE_INDEX_OFFSET: usize = 0x4;
-/// 数据区在 IPC 区内的偏移（字节）。
+/// Byte offset of the data area within the IPC region.
 pub const IPC_DATA_OFFSET: usize = 0x8;
-/// IPC 区总大小（读写索引头 + 数据区）。
+/// Total IPC region size (read/write index header + data area).
 pub const IPC_TOTAL_BYTES: usize = IPC_DATA_OFFSET + IPC_RING_BYTES;
 
 #[cfg(test)]
@@ -29,7 +36,8 @@ mod tests {
 
     #[test]
     fn ipc_region_fits_in_partition() {
-        // IPC 区 + 其前的 code/counter 偏移必须落在一个 2MB block 内（Phase 0 无 Level-3 映射）。
+        // The IPC region + the code/counter offsets before it must fit in one
+        // 2 MiB block (Phase 0 has no Level-3 mapping).
         assert!(crate::partition::GUEST_IPC_OFFSET as usize + IPC_TOTAL_BYTES < 2 * 1024 * 1024);
     }
 }

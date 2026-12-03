@@ -1,21 +1,18 @@
-# Cargo 全局（workspace 级）配置。
+# SPDX-FileCopyrightText: 2026 Murus contributors
+# SPDX-License-Identifier: Apache-2.0
+# Workspace-wide Cargo configuration.
 #
-# 目标三元组不在此处全局固定：`cargo test` 必须在主机（x86_64）上运行 host 单元测试，
-# 而 `cargo build` 需要 aarch64-unknown-none。因此目标由 Makefile 显式传入
-# （--target aarch64-unknown-none），这里只放与目标绑定的 rustflags。
+# The target triple is NOT pinned globally: `cargo test` must run host unit
+# tests on x86_64, while `cargo build` targets aarch64-unknown-none. The target
+# is therefore passed explicitly by the Makefile (--target aarch64-unknown-none);
+# only target-bound rustflags live here.
 #
-# 链接脚本不在本文件传 -Tlinker.ld：workspace 内有两个二进制（platform-qemu-virt 与
-# guest-stub）使用不同的链接脚本，且 -T 路径会相对 CWD 解析。改为由各二进制 crate 的
-# build.rs 用 cargo:rustc-link-arg=-T<绝对路径> 传入（见各 build.rs）。
+# The linker script is not passed here via -T either: the workspace has two
+# binaries (platform-qemu-virt and guest-stub) using different linker scripts,
+# and a -T path would resolve relative to the CWD. Each binary crate's build.rs
+# passes cargo:rustc-link-arg=-T<absolute path> instead (see each build.rs).
 
 [target.aarch64-unknown-none]
-rustflags = [
-  "-C", "relocation-model=static",
-]
-
-# 与上面保持一致；Hypervisor 基线用 aarch64-unknown-none（hard-float），softfloat 变体
-# 不在 Ferrocene 认证目标清单内，此处保留仅为对齐 lab/hello-aarch64 的模板。
-[target.aarch64-unknown-none-softfloat]
 rustflags = [
   "-C", "relocation-model=static",
 ]

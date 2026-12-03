@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 Murus contributors */
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * Linker script for the `murus` hypervisor image (QEMU virt, aarch64).
  *
@@ -43,4 +45,9 @@ SECTIONS
     }
 
     __stack_top = 0x40180000;
+
+    /* The boot code clears BSS with 8-byte stores, so both ends must be
+     * 8-byte aligned; the image must also stay below the stack region. */
+    ASSERT(ALIGN(__bss_end, 8) == __bss_end, "BSS end must be 8-byte aligned")
+    ASSERT(. < __stack_top, "image overlaps the stack region")
 }

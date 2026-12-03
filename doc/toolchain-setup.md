@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2026 Murus contributors -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 # toolchain-setup.md
 > 本文记录本机为 **Ferrocene 26.11.0 认证基线（Rust 1.99.1）** 所做的工具链安装、版本锁定与交叉编译验证，便于在其他开发机复现，也作为环境侧的审计记录。
 >
@@ -128,3 +130,12 @@ Phase 0 的 Makefile 建议把 `TOOL_BIN` 做成变量，避免硬编码路径�
    指令）；2 = 用法错误 / 找不到产物 / 不是 ARM64 ELF。为什么需要它、三条判定规则与"`u8` 循环被
    自动向量化成 NEON"的实测，见 subset 文档 §3.5。
 8. **QEMU 不在 PATH**：用 `~/.local/qemu/bin/qemu-system-aarch64`，lab 的脚本已内置该回退路径。
+
+## 更新记录（仓库发布前核对，2026-12-03）
+
+本文是**当时的安装与验证记录**，保留原文以保证审计可追溯。以下几处与当前仓库状态不同，以本节为准：
+
+1. **softfloat 目标已移除**：根 `rust-toolchain.toml` 的 `targets` 现已只有 `aarch64-unknown-none`，`.cargo/config.toml` 也已删除 `[target.aarch64-unknown-none-softfloat]` 段。理由见 §2 与 `ferrocene-certified-subset.md` §3.4：该变体不在 Ferrocene 认证列表内，且 Phase 0 基线明确用 hard-float；`tools/ferrocene-check.sh` 对 softfloat 产物仍以退出码 4 拒绝。§2 的 `rustup target add` 命令与 §4 的 softfloat 实测因此仅作历史记录。
+2. **`ferrocene/` 已移出本仓库**：编译器源码现位于工作区顶层（与 `murus/` 并列），不再随代码仓库分发；§3 关于「在其中直接跑 `cargo` 会被解析到 1.99.1」的提示仍适用于该目录本身。
+3. **`lab/hello-aarch64` 已移出本仓库**：探索性原型现位于工作区顶层 `lab/`，属非交付素材；文中的「模板 `lab/hello-aarch64/build.rs`」指该原型的 build.rs，其 Ferrocene 探测逻辑已复制进 `crates/*/build.rs`。
+4. **QEMU 路径探测**：Makefile 与 `tools/inject-stage2-fault.sh` 已内置 `~/.local/qemu/bin/qemu-system-aarch64` 的优先探测与 PATH 回退，不再依赖 lab 脚本。

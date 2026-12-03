@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2026 Murus contributors -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 # 车机 Hypervisor 调研：必要性、Rust 的边界与设计取舍
 
 > **定位**：为"用 Rust 从零构建车机（智能座舱 / 舱驾一体）Type-1 Hypervisor"提供一份启发式调研，重点不是罗列项目，而是把几个容易含混的判断拆开、给出反例与条件。

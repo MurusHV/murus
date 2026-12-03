@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Murus contributors
+// SPDX-License-Identifier: Apache-2.0
 //! Board-level memory-map constants for the QEMU `virt` machine (aarch64).
 //!
 //! These addresses are the platform's private detail; `hv-core` never sees them
@@ -8,11 +10,16 @@ use murus_hv_core::MemoryLayout;
 
 /// Physical RAM base (QEMU `virt`).
 pub const RAM_BASE: u64 = 0x4000_0000;
-/// Physical RAM size: 2 GiB.
-pub const RAM_SIZE: u64 = 0x8000_0000;
 
-/// Link address of the hypervisor image (`.text` load address).
-pub const HYPERVISOR_BASE: u64 = 0x4008_0000;
+/// Physical RAM size in MiB (2048 MiB = 2 GiB).
+///
+/// This is the single source of truth for guest RAM. The top-level Makefile
+/// derives its `-m` QEMU argument from this value (C2), so the two can never
+/// drift apart.
+const RAM_SIZE_MIB: u64 = 2048;
+
+/// Physical RAM size in bytes (derived from `RAM_SIZE_MIB`).
+pub const RAM_SIZE: u64 = RAM_SIZE_MIB * 1024 * 1024;
 
 /// VM0 partition base (256 MiB).
 pub const VM0_BASE: u64 = 0x5000_0000;

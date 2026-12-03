@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Murus contributors
+# SPDX-License-Identifier: Apache-2.0
 name: CI
 
 on:
@@ -21,34 +23,59 @@ jobs:
           targets: aarch64-unknown-none
           components: rustfmt, clippy
 
-      - name: Install QEMU (system aarch64)
+      # QEMU runs the integration test; clang assembles the guest-stub entry
+      # point (`crates/guest-stub/src/entry.s`) since `forbid(unsafe_code)` (F4)
+      # forbids `global_asm!` in Rust; gdb-multiarch drives the stage-2
+      # fault-injection regression (N-6/N-23).
+      - name: Install QEMU, clang, and gdb-multiarch (system aarch64)
         run: |
           sudo apt-get update
-          sudo apt-get install -y qemu-system-arm
+          sudo apt-get install -y qemu-system-arm clang gdb-multiarch
 
-      # 交叉编译同时强制 missing_docs 与（Ferrocene 关闭时的）deny(warnings)
-      # 之外的常规警告：每个 crate 根都有 #![deny(missing_docs)]。
+      # Cross-compilation exercises the `aarch64` code paths (the arch layer and
+      # platform MMIO) that a host build would cfg-gate. `missing_docs` is
+      # enforced on every workspace member via `[workspace.lints.rust]`;
+      # `deny(warnings)` is NOT unconditional — it only bites under Ferrocene
+      # (`cfg_attr(ferrocene, deny(warnings))` in each crate root).
       - name: Build hypervisor (cross-compile)
         run: make build
 
-      # 主机侧纯逻辑单元测试：stage-2 构建器、分区、VM、调度器、IPC。
+      # Clippy gate (N-3/N-5): lint the aarch64 code paths (cross) and the
+      # host-testable pure logic. The cross target deliberately omits
+      # `--all-targets` (tests/benches have no host to run against
+      # aarch64-unknown-none). `-D warnings` makes every lint a hard failure.
+      - name: Clippy (cross, aarch64)
+        run: cargo clippy --target aarch64-unknown-none --workspace --lib --bins -- -D warnings
+
+      - name: Clippy (host, hv-core all-targets)
+        run: cargo clippy -p murus-hv-core --all-targets -- -D warnings
+
+      # Host-side pure-logic unit tests: stage-2 builder, partition, VM,
+      # scheduler, IPC, memory layout.
       - name: Host unit tests
         run: cargo test -p murus-hv-core
 
-      # doctest 强制：文档示例与代码脱节时构建直接失败。
+      # Doctests are mandatory: a doc example that drifts from the code fails.
       - name: Doctests
         run: cargo test --doc --workspace
 
-      # FP/SIMD/SVE 反汇编硬门禁（.text 段 0 条，退出码 0 才通过）。
+      # FP/SIMD/SVE disassembly hard gate (0 instructions in executable
+      # sections; exit code 0 required).
       - name: fp-audit gate
         run: tools/fp-audit.sh
 
-      # 集成测试：make test-run 通过 semihosting SYS_EXIT 退出（QEMU 以 guest
-      # 退出码结束，0 = TEST PASS）。Linux 有 timeout 命令；加 30s 兜底防挂死。
+      # Integration test: make test-run exits via semihosting SYS_EXIT (QEMU
+      # ends with the guest exit code; 0 = TEST PASS). `pipefail` (D1) ensures a
+      # `make test-run` failure is not swallowed by the `tee` pipe.
       - name: Integration test (make test-run)
-        run: timeout 30s make test-run 2>&1 | tee /tmp/test-run.log
+        run: |
+          set -o pipefail
+          timeout 30s make test-run 2>&1 | tee /tmp/test-run.log
 
-      # 断言：EL2 banner、至少 10 次切换、双 VM 计数器均出现、TEST PASS。
+      # Assertions: EL2 banner, at least 10 switches, both VMs present, TEST
+      # PASS, per-VM counters STRICTLY increasing (D2), and each VM's counter
+      # advancing by at least one full quantum between consecutive switches
+      # (N-7 — a quantum eaten by the switch path yields a ~0 delta).
       - name: Assert integration output
         run: |
           set -euo pipefail
@@ -57,7 +84,144 @@ jobs:
           grep -q "vm=0 counter=" /tmp/test-run.log
           grep -q "vm=1 counter=" /tmp/test-run.log
           grep -q "TEST PASS" /tmp/test-run.log
-          if grep -qiE "panic|unexpected sync trap|abort" /tmp/test-run.log; then
-            echo "unexpected panic/trap output" >&2
+          if grep -qiE "panic|unexpected sync trap|abort|guest fault|all VMs halted" /tmp/test-run.log; then
+            echo "unexpected panic/trap/fault output" >&2
             exit 1
           fi
+          awk '
+            function hex2dec(h,   i, c, v, d) {
+              v = 0;
+              for (i = 1; i <= length(h); i++) {
+                c = substr(h, i, 1);
+                d = index("0123456789abcdef", tolower(c)) - 1;
+                if (d < 0) { return -1; }
+                v = v * 16 + d;
+              }
+              return v;
+            }
+            /^\[switch / {
+              vm = ""; counter = "";
+              if (match($0, /vm=[01]/)) {
+                vm = substr($0, RSTART + 3, 1);
+              }
+              if (match($0, /counter=[0-9]+/)) {
+                counter = substr($0, RSTART + 8) + 0;
+              }
+              # N-20: every switch line reports the previous switch's timer
+              # reload as `reload=<before>..<after>` (CNTPCT_EL0, hex). The
+              # counter is monotonic, so `after` must be >= `before`.
+              if (match($0, /reload=0x[0-9a-fA-F]+\.\.0x[0-9a-fA-F]+/)) {
+                win = substr($0, RSTART, RLENGTH);
+                sub(/^reload=0x/, "", win);
+                split(win, rp, /\.\.0x/);
+                reload_b = hex2dec(rp[1]);
+                reload_a = hex2dec(rp[2]);
+                if (reload_b < 0 || reload_a < 0 || reload_a < reload_b) {
+                  printf "invalid reload window for vm=%s: reload=0x%s..0x%s\n",
+                         vm, rp[1], rp[2] > "/dev/stderr";
+                  exit 1;
+                }
+              }
+              if (vm == "" || counter == "") {
+                print "unparseable switch line: " $0 > "/dev/stderr";
+                exit 1;
+              }
+              if (vm in last && counter <= last[vm]) {
+                printf "counter not strictly increasing for vm=%s (last=%d, now=%d)\n",
+                       vm, last[vm], counter > "/dev/stderr";
+                exit 1;
+              }
+              # N-7: a full 1 ms quantum yields hundreds of thousands of
+              # increments; a quantum eaten by the switch path yields ~0. The
+              # floor is far below the observed minimum (350,654 in r4_normal.out)
+              # so slow CI runners do not false-fail, yet well above a zero
+              # increment (N-19).
+              if (vm in last && counter < last[vm] + 100000) {
+                printf "counter delta below one quantum for vm=%s (last=%d, now=%d)\n",
+                       vm, last[vm], counter > "/dev/stderr";
+                exit 1;
+              }
+              last[vm] = counter;
+              seen[vm] = 1;
+            }
+            END {
+              if (!(0 in seen) || !(1 in seen)) {
+                print "one or both VMs never switched" > "/dev/stderr";
+                exit 1;
+              }
+            }
+          ' /tmp/test-run.log
+
+      # Fault-injection regression (N-6/N-23/N-24): build with test-run, inject a
+      # stage-2 fault into a live guest, and assert it surfaces as `TEST FAIL`
+      # with QEMU exit 4 (the script asserts both the exit code and the log).
+      - name: Fault-injection regression (make test-inject)
+        run: |
+          set -o pipefail
+          timeout 60s make test-inject 2>&1 | tee /tmp/test-inject.log
+
+      # License gate (F1): cargo-deny with a deny.toml allowing only
+      # Apache-2.0 / MIT.
+      - name: cargo deny (license check)
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check
+
+      # Unsafe audit (F2): cargo-geiger MUST run against the aarch64 target and
+      # per-crate --manifest-path; a host build would cfg-gate the entire
+      # `#[cfg(target_arch = "aarch64")]` arch layer and report a false zero.
+      - name: Install cargo-geiger (pinned 0.14.0)
+        run: cargo install cargo-geiger --locked --version 0.14.0
+      - name: Unsafe audit (geiger, aarch64 target)
+        env:
+          CARGO_BUILD_TARGET: aarch64-unknown-none
+        run: |
+          # cargo-geiger exits 1 on benign "Dependency file was never scanned"
+          # warnings (the virtual workspace manifest and the generated
+          # guest-stub.bin) even when every crate scans cleanly, so this ASCII
+          # audit is informational: it prints the table to the log and records
+          # the exit code. The enforced judge is the JSON hard gate below
+          # (which fails on malformed output). Verified locally: ASCII rc=1,
+          # JSON rc=0 for the same crate.
+          for c in hv-core platform-qemu-virt guest-stub; do
+            cargo geiger --manifest-path "$PWD/crates/$c/Cargo.toml" \
+              || echo "note: geiger exited $? for $c (benign 'never scanned' warnings)"
+          done
+
+      # F4 hard gate 1: the guest-stub must forbid all Rust `unsafe`. The judge
+      # is geiger's JSON `forbids_unsafe` field, NOT the ASCII-table emoji
+      # (which this round showed to disagree with the facts — `0/0` does not
+      # mean "no unsafe", the `?` means "no forbid").
+      - name: Unsafe hard gate (guest-stub forbids unsafe)
+        env:
+          CARGO_BUILD_TARGET: aarch64-unknown-none
+        run: |
+          cargo geiger --manifest-path "$PWD/crates/guest-stub/Cargo.toml" --output-format Json \
+            | python3 -c 'import json,sys
+          def walk(o):
+              if isinstance(o, dict):
+                  if "forbids_unsafe" in o:
+                      yield o["forbids_unsafe"]
+                  for v in o.values():
+                      yield from walk(v)
+              elif isinstance(o, list):
+                  for v in o:
+                      yield from walk(v)
+          vals = list(walk(json.load(sys.stdin)))
+          assert vals and all(v is True for v in vals), vals'
+
+      # F4 hard gate 2: the source-scanner landing sites must equal the
+      # hand-maintained inventory exactly (both directions), and every row must
+      # carry a category and a non-empty evidence pointer. The guest-stub has
+      # zero sites, so "unsafe only in hv-core / platform" is enforced by the
+      # set equality itself (a site in any other crate would be in the code set
+      # but not the inventory set). Also enforced row-by-row by ALLOWED_CRATES in
+      # tools/unsafe_check.py, which rejects any inventory row whose crate is not
+      # in the allow-list even when the code and inventory were changed together.
+      - name: Unsafe inventory set-equality (F4)
+        run: python3 tools/unsafe_check.py
+
+      # SPDX/REUSE gate (F3): every file carries an SPDX header and the
+      # LICENSES/ directory holds the license texts.
+      - name: REUSE lint
+        uses: fsfe/reuse-action@v2

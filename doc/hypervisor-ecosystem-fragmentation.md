@@ -1,3 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2026 Murus contributors -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 # 车载 Hypervisor 生态为何如此分散
 > 研究对象限定：车载系统、ARM 架构、Type-1 Hypervisor。本文整理该生态分散的结构性原因。
 >

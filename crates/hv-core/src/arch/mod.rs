@@ -1,8 +1,11 @@
-//! 架构专用（aarch64）核心代码。
+// SPDX-FileCopyrightText: 2026 Murus contributors
+// SPDX-License-Identifier: Apache-2.0
+//! Architecture-specific (aarch64) core code.
 //!
-//! 本模块整体由 `lib.rs` 中的 `#[cfg(target_arch = "aarch64")]` 门控，仅在目标
-//! aarch64 上编译（global_asm / 系统寄存器访问无法在 x86 主机上编译）。所有
-//! `unsafe` 圈禁于此（ADR-005）。
+//! This whole module is gated by `#[cfg(target_arch = "aarch64")]` in `lib.rs`
+//! and only compiles on the aarch64 target (`global_asm!` / system-register
+//! access cannot compile on an x86 host). All `unsafe` is confined here
+//! (ADR-005).
 
 pub mod boot;
 pub mod context;

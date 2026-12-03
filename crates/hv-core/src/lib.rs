@@ -1,28 +1,32 @@
-//! `murus-hv-core` —— Murus Type-1 Hypervisor 的架构层核心。
+// SPDX-FileCopyrightText: 2026 Murus contributors
+// SPDX-License-Identifier: Apache-2.0
+//! `murus-hv-core` — the architecture-level core of the Murus Type-1 hypervisor.
 //!
-//! 本 crate 负责 **aarch64 架构层面**但 **板级无关** 的逻辑：EL2 启动入口、stage-2
-//! 页表构建、VM 抽象、EL1 guest 上下文、时间片调度、共享内存 IPC 布局，以及供平台
-//! 实现的 [`Platform`] trait。
+//! This crate owns the **aarch64 architecture-level** but **board-agnostic**
+//! logic: EL2 boot entry, stage-2 page-table building, VM abstraction, EL1 guest
+//! context, time-slice scheduling, shared-memory IPC layout, and the
+//! [`Platform`] trait for platform implementations.
 //!
-//! # crate 边界（ADR-002）
+//! # Crate boundary (ADR-002)
 //!
-//! 本 crate **不包含任何 MMIO 地址与平台寄存器细节**：串口、GIC、定时器、RAM 布局
-//! 等板级信息都由 `murus-platform-qemu-virt` 通过 [`Platform`] trait 注入。
+//! This crate contains **no MMIO addresses or platform register details**: the
+//! UART, GIC, timer and RAM layout are injected by `murus-platform-qemu-virt`
+//! through the [`Platform`] trait.
 //!
-//! # 目标与测试
+//! # Targets and tests
 //!
-//! * 交叉编译目标为 `aarch64-unknown-none`（`no_std`、无 alloc）。
-//! * 在主机（x86_64）上 `cargo test` 时，本 crate 使用 `std`，以便对 stage-2 构建器
-//!   等纯函数做单元测试（见 [`stage2`]）。
-//! * 架构相关模块（[`arch`]）与启动编排（[`boot`]）仅在 `target_arch = "aarch64"`
-//!   时编译，因为它们包含 `global_asm!` 与 EL2 系统寄存器访问。
+//! * The cross-compilation target is `aarch64-unknown-none` (`no_std`, no alloc).
+//! * On the host (x86_64), `cargo test` builds this crate with `std` so pure
+//!   functions like the stage-2 builder can be unit-tested (see [`stage2`]).
+//! * The architecture module ([`arch`]) and boot orchestration ([`boot`]) are
+//!   compiled only on `target_arch = "aarch64"` because they contain
+//!   `global_asm!` and EL2 system-register access.
 
 #![cfg_attr(not(any(test, doctest)), no_std)]
 #![deny(unsafe_op_in_unsafe_fn)]
-#![deny(missing_docs)]
+// `missing_docs` is enforced workspace-wide via `[workspace.lints.rust]`.
 #![cfg_attr(ferrocene, deny(warnings))]
 #![cfg_attr(ferrocene, deny(ferrocene::unvalidated))]
-#![allow(clippy::missing_safety_doc)] // unsafe 职责见各模块文档；deny(missing_docs) 已覆盖公开项
 
 pub mod ipc;
 pub mod partition;

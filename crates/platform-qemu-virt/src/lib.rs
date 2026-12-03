@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Murus contributors
+// SPDX-License-Identifier: Apache-2.0
 //! QEMU `virt` (aarch64) platform crate for Murus.
 //!
 //! Owns every board-specific detail that `hv-core` is not allowed to know:
@@ -12,7 +14,7 @@
 
 #![no_std]
 #![deny(unsafe_op_in_unsafe_fn)]
-#![deny(missing_docs)]
+// `missing_docs` is enforced workspace-wide via `[workspace.lints.rust]`.
 #![cfg_attr(ferrocene, deny(warnings))]
 #![cfg_attr(ferrocene, deny(ferrocene::unvalidated))]
 
@@ -62,6 +64,10 @@ impl Platform for QemuVirt {
         }
     }
 
+    /// Initializes the GICv3 and the EL2 physical timer.
+    ///
+    /// # Safety
+    /// Must be called exactly once, at EL2, before any guest executes.
     fn init_interrupts(&self) {
         #[cfg(target_arch = "aarch64")]
         // SAFETY: `hv-core::boot::run` calls this exactly once, at EL2, before
@@ -72,14 +78,69 @@ impl Platform for QemuVirt {
         }
     }
 
-    fn on_el2_timer_irq(&self) {
+    /// Handles the pending EL2 interrupt; returns `true` iff it was the CNTHP.
+    ///
+    /// # Safety
+    /// Only reachable from the EL2 IRQ handler while a group 1 interrupt is
+    /// active and pending.
+    fn on_el2_timer_irq(&self) -> bool {
         #[cfg(target_arch = "aarch64")]
         // SAFETY: only reached from the EL2 IRQ handler while the timer IRQ is
         // active and pending.
         unsafe {
             let intid = gic::ack();
-            timer::reload();
-            gic::eoi(intid);
+            if intid == gic::CNTHP_INTID {
+                // The EL2 physical timer. Do NOT reload here: the core reloads
+                // the timer inside `switch_next` (N-7), so a timer-driven,
+                // hypercall-yield and fault-isolation switch all arm a full
+                // quantum uniformly.
+                gic::eoi(intid);
+                true
+            } else {
+                // Spurious (1023) requires no EOI; any other unexpected INTID is
+                // acknowledged but does not switch VMs.
+                if intid < 1023 {
+                    gic::eoi(intid);
+                }
+                false
+            }
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            false
+        }
+    }
+
+    /// Reloads the EL2 physical timer for the next scheduling quantum.
+    ///
+    /// # Safety
+    /// Called at EL2 with the timer accessible.
+    fn timer_reload(&self) -> (u64, u64) {
+        #[cfg(target_arch = "aarch64")]
+        // SAFETY: called by `hv-core` on every context switch, at EL2, with the
+        // timer accessible.
+        unsafe {
+            timer::reload()
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            (0, 0)
+        }
+    }
+
+    /// Reads the physical counter (`CNTPCT_EL0`).
+    ///
+    /// # Safety
+    /// Reading `CNTPCT_EL0` is always permitted at EL2.
+    fn read_cntpct(&self) -> u64 {
+        #[cfg(target_arch = "aarch64")]
+        // SAFETY: reading CNTPCT_EL0 is always permitted at EL2.
+        unsafe {
+            timer::read_cntpct()
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            0
         }
     }
 
@@ -97,8 +158,21 @@ impl Platform for QemuVirt {
 }
 
 /// Exits QEMU via the semihosting `SYS_EXIT` (`0x18`) call.
+///
+/// Exposed (rather than only reachable through [`Platform::exit`]) so the
+/// `murus` binary's panic handler and `murus_early_abort` can terminate with a
+/// real QEMU exit code instead of a busy loop (B1).
+///
+/// # Safety
+/// The semihosting call convention is a fixed ARM idiom with no caller
+/// preconditions beyond EL2 execution.
+///
+/// # Examples
+///
+/// No runnable example (AArch64 inline assembly, host-incompatible); exercised
+/// by `make test-run` under QEMU.
 #[cfg(target_arch = "aarch64")]
-fn semihosting_exit(status: u64) -> ! {
+pub fn semihosting_exit(status: u64) -> ! {
     // SAFETY: the semihosting call convention is a fixed ARM idiom; the
     // parameter block lives on the stack for the duration of the `hlt`.
     unsafe {

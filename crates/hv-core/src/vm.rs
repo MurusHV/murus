@@ -1,22 +1,39 @@
-//! VM 抽象：guest 上下文（[`GuestContext`]）、VM 标识（[`VmId`]）与 [`Vm`] 结构。
+// SPDX-FileCopyrightText: 2026 Murus contributors
+// SPDX-License-Identifier: Apache-2.0
+//! VM abstraction: the guest context ([`GuestContext`]), VM identity ([`VmId`])
+//! and the [`Vm`] struct.
 
 use crate::partition::Partition;
 
-/// VM 标识。
+/// VM identity.
 ///
-/// Phase 0 支持两个 VM。`VmId` 同时用于：
-/// * 调度器轮转顺序；
-/// * VMID（VTTBR_EL2 中的 16-bit VMID）：VM0 → 1，VM1 → 2（VMID 0 保留）。
+/// Phase 0 supports two VMs. `VmId` is used for both:
+/// * the scheduler round-robin order;
+/// * the 16-bit VMID in VTTBR_EL2: VM0 → 1, VM1 → 2 (VMID 0 is reserved).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum VmId {
-    /// 第一个 VM（VMID = 1）。
+    /// The first VM (VMID = 1).
     Vm0,
-    /// 第二个 VM（VMID = 2）。
+    /// The second VM (VMID = 2).
     Vm1,
 }
 
 impl VmId {
-    /// 返回该 VM 在 VTTBR_EL2 中使用的 VMID（0 保留，故从 1 开始）。
+    /// The number of VMs in the Phase 0 round-robin set (single source of truth
+    /// for iterating the whole set).
+    pub const COUNT: usize = 2;
+
+    /// All VM IDs in round-robin order.
+    pub const ALL: [VmId; 2] = [VmId::Vm0, VmId::Vm1];
+
+    /// Returns the VMID used in VTTBR_EL2 (0 reserved, so start at 1).
+    ///
+    /// # Examples
+    /// ```
+    /// use murus_hv_core::VmId;
+    /// assert_eq!(VmId::Vm0.vmid(), 1);
+    /// assert_eq!(VmId::Vm1.vmid(), 2);
+    /// ```
     pub const fn vmid(self) -> u16 {
         match self {
             VmId::Vm0 => 1,
@@ -24,7 +41,14 @@ impl VmId {
         }
     }
 
-    /// 返回轮转调度中的下一个 VM。
+    /// Returns the next VM in round-robin order.
+    ///
+    /// # Examples
+    /// ```
+    /// use murus_hv_core::VmId;
+    /// assert_eq!(VmId::Vm0.next(), VmId::Vm1);
+    /// assert_eq!(VmId::Vm1.next(), VmId::Vm0);
+    /// ```
     pub const fn next(self) -> VmId {
         match self {
             VmId::Vm0 => VmId::Vm1,
@@ -32,7 +56,14 @@ impl VmId {
         }
     }
 
-    /// 调试用编号（0 或 1）。
+    /// Returns a debug index (0 or 1).
+    ///
+    /// # Examples
+    /// ```
+    /// use murus_hv_core::VmId;
+    /// assert_eq!(VmId::Vm0.index(), 0);
+    /// assert_eq!(VmId::Vm1.index(), 1);
+    /// ```
     pub const fn index(self) -> usize {
         match self {
             VmId::Vm0 => 0,
@@ -41,81 +72,111 @@ impl VmId {
     }
 }
 
-/// EL1 guest 的完整架构上下文。
+/// The complete architectural context of an EL1 guest.
 ///
-/// 保存/恢复的寄存器清单见 `doc/prompt-phase0.md` §"上下文切换"。字段顺序与
-/// [`crate::arch`] 中的 `save`/`restore` 汇编严格对应：`x`（x0..x30）为连续的前
-/// 31 个 u64，其余字段按名读写。
+/// # Register ownership (RC-19)
 ///
-/// 说明：
-/// * `pc` / `pstate` 对应「guest 被 trap 时的 PC/PSTATE」，即 EL2 的 ELR_EL2/SPSR_EL2
-///   （在 ERET 进入 guest 时写入 ELR_EL2/SPSR_EL2）。
-/// * `elr_el1` / `spsr_el1` 是 guest 自身的 EL1 异常返回状态，与上面的 `pc`/`pstate`
-///   不可混用（ADR-005 特别提醒不要把 Hypervisor 与 guest 的 EL1 状态混淆）。
-/// * OSLAR_EL1（写专用调试寄存器）与 ICC_*/ICH_*（vGIC，Phase 1）不在此上下文内。
+/// This struct holds only **per-VM** state — every field is saved on a trap into
+/// EL2 and restored before ERET back into the guest. **Hypervisor-global** EL2
+/// registers (HCR_EL2, VTCR_EL2, MAIR_EL2, SCTLR_EL2, VBAR_EL2) are deliberately
+/// absent: they are configured once in `arch::sysregs::configure_el2` and are
+/// not per-VM; only VTTBR_EL2 (VMID + stage-2 root) is switched per VM.
+///
+/// Within the per-VM set, a few fields are **hardware-banked**: `pc`/`pstate`
+/// are the guest's EL2-visible state (ELR_EL2/SPSR_EL2), and `elr_el1`/`spsr_el1`
+/// are the guest's own EL1 exception-return state (ELR_EL1/SPSR_EL1); the
+/// hardware banks both on the exception that brought us to EL2, and we capture
+/// them here so the switch is faithful.
+///
+/// The field order strictly matches the `save`/`restore` assembly in
+/// [`crate::arch`]: `x` (x0..x30) is the first 31 contiguous `u64`s (offset 0),
+/// written by `stp`/`ldp`; the remaining fields are read/written by name.
+///
+/// Notes:
+/// * `pc` / `pstate` are the guest's "PC/PSTATE at trap" (ELR_EL2/SPSR_EL2),
+///   written to ELR_EL2/SPSR_EL2 on ERET into the guest.
+/// * `elr_el1` / `spsr_el1` are the guest's own EL1 exception-return state and
+///   must not be confused with the above (ADR-005).
+/// * OSLAR_EL1 (write-only debug) and the ICC_*/ICH_* vGIC registers are out of
+///   scope for this context (vGIC is Phase 1).
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct GuestContext {
-    /// 通用寄存器 x0..x30（共 31 个）。
+    /// General-purpose registers x0..x30 (31 registers). Per-VM.
     pub x: [u64; 31],
-    /// guest PC（trap 时的 ELR_EL2，进入 guest 时写回 ELR_EL2）。
+    /// Guest PC (ELR_EL2 at trap time). Per-VM, hardware-banked.
     pub pc: u64,
-    /// guest PSTATE（trap 时的 SPSR_EL2）。
+    /// Guest PSTATE (SPSR_EL2 at trap time). Per-VM, hardware-banked.
     pub pstate: u64,
-    /// 栈指针 SP_EL0。
+    /// Stack pointer SP_EL0. Per-VM.
     pub sp_el0: u64,
-    /// 栈指针 SP_EL1。
+    /// Stack pointer SP_EL1. Per-VM.
     pub sp_el1: u64,
-    /// guest 异常返回地址 ELR_EL1。
+    /// Guest exception-return address ELR_EL1. Per-VM, hardware-banked.
     pub elr_el1: u64,
-    /// guest 保存的 PSTATE（SPSR_EL1）。
+    /// Guest saved PSTATE (SPSR_EL1). Per-VM, hardware-banked.
     pub spsr_el1: u64,
-    /// 系统控制寄存器 SCTLR_EL1。
+    /// System control register SCTLR_EL1. Per-VM.
     pub sctlr_el1: u64,
-    /// 翻译控制寄存器 TCR_EL1。
+    /// Translation control register TCR_EL1. Per-VM.
     pub tcr_el1: u64,
-    /// 翻译表基址 TTBR0_EL1。
+    /// Translation table base TTBR0_EL1. Per-VM.
     pub ttbr0_el1: u64,
-    /// 翻译表基址 TTBR1_EL1。
+    /// Translation table base TTBR1_EL1. Per-VM.
     pub ttbr1_el1: u64,
-    /// 内存属性 MAIR_EL1。
+    /// Memory attributes MAIR_EL1. Per-VM.
     pub mair_el1: u64,
-    /// 向量表基址 VBAR_EL1。
+    /// Vector table base VBAR_EL1. Per-VM.
     pub vbar_el1: u64,
-    /// 架构特性访问 CPACR_EL1。
+    /// Architectural feature access CPACR_EL1. Per-VM.
     pub cpacr_el1: u64,
-    /// 调试监视 MDSCR_EL1。
+    /// Debug monitor MDSCR_EL1. Per-VM.
     pub mdscr_el1: u64,
-    /// 软件线程 ID TPIDR_EL0。
+    /// Software thread ID TPIDR_EL0. Per-VM.
     pub tpidr_el0: u64,
-    /// 软件线程 ID TPIDR_EL1。
+    /// Software thread ID TPIDR_EL1. Per-VM.
     pub tpidr_el1: u64,
-    /// 只读软件线程 ID TPIDRRO_EL0。
+    /// Read-only software thread ID TPIDRRO_EL0. Per-VM.
     pub tpidrro_el0: u64,
-    /// 虚拟定时器控制 CNTV_CTL_EL0。
+    /// Virtual timer control CNTV_CTL_EL0. Per-VM (vTimer in Phase 1).
     pub cntv_ctl_el0: u64,
-    /// 虚拟定时器比较值 CNTV_CVAL_EL0。
+    /// Virtual timer compare value CNTV_CVAL_EL0. Per-VM (vTimer in Phase 1).
     pub cntv_cval_el0: u64,
-    /// 虚拟定时器计数值 CNTV_TVAL_EL0。
+    /// Virtual timer count value CNTV_TVAL_EL0. Per-VM (vTimer in Phase 1).
     pub cntv_tval_el0: u64,
-    /// 计数器访问控制 CNTKCTL_EL1。
+    /// Counter access control CNTKCTL_EL1. Per-VM.
     pub cntkctl_el1: u64,
 }
 
-/// guest 首次进入 EL1 时的 PSTATE 初值。
+/// The initial PSTATE for a guest's first entry into EL1.
 ///
-/// 位域：M[3:0] = 0b0101（EL1h，AArch64），F/A/D 屏蔽（bit6/8/9 = 1），
-/// I（IRQ）= 0 未屏蔽 —— 让 CNTHP 物理 IRQ 能在 guest 运行期间 trap 到 EL2 做时间片抢占。
+/// Bit fields: M[3:0] = 0b0101 (EL1h, AArch64), F/A/D masked (bits 6/8/9 = 1),
+/// I (IRQ) = 0 unmasked — so the CNTHP physical IRQ can trap to EL2 during guest
+/// execution for time-slice preemption.
 pub const GUEST_ENTRY_PSTATE: u64 = 0x345;
 
 impl GuestContext {
-    /// 构造一个 guest 的「首次进入」上下文。
+    /// Builds a guest's "first entry" context.
     ///
-    /// * `entry_pc` — guest 代码入口地址（分区基址 + 代码偏移）。
-    /// * `counter_addr` — 计数器地址，作为 guest 的 x0 传入。
-    /// * `sp_el1` — guest 的 EL1 栈指针。
+    /// * `entry_pc` — guest code entry address (partition base + code offset).
+    /// * `counter_addr` — counter address, passed to the guest as `x0`.
+    /// * `sp_el1` — the guest's EL1 stack pointer.
     ///
-    /// 除上述值外，其余 EL1 系统寄存器按复位值（MMU 关闭，SCTLR_EL1.M = 0）置零。
+    /// All other EL1 system registers are set to their reset values (MMU off,
+    /// `SCTLR_EL1.M = 0`).
+    ///
+    /// # Examples
+    /// ```
+    /// use murus_hv_core::GuestContext;
+    /// let ctx = GuestContext::new_entry(0x50000000, 0x50001000, 0x50008000);
+    /// assert_eq!(ctx.pc, 0x50000000);
+    /// assert_eq!(ctx.x[0], 0x50001000);
+    /// assert_eq!(ctx.sp_el1, 0x50008000);
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// This function does not panic.
     pub fn new_entry(entry_pc: u64, counter_addr: u64, sp_el1: u64) -> Self {
         let mut ctx = GuestContext {
             x: [0; 31],
@@ -125,7 +186,7 @@ impl GuestContext {
             sp_el1,
             elr_el1: 0,
             spsr_el1: 0,
-            sctlr_el1: 0, // MMU 关闭
+            sctlr_el1: 0, // MMU off
             tcr_el1: 0,
             ttbr0_el1: 0,
             ttbr1_el1: 0,
@@ -146,14 +207,19 @@ impl GuestContext {
     }
 }
 
-/// 一个 VM 的运行时状态。
+/// A VM's runtime state.
 pub struct Vm {
-    /// VM 标识。
+    /// VM identity.
     pub id: VmId,
-    /// 内存分区描述（guest 代码 + 计数器 + IPC 区都落在其中）。
+    /// Memory partition description (guest code + counter + IPC region).
     pub partition: Partition,
-    /// guest 上下文。
+    /// Guest context.
     pub context: GuestContext,
+    /// Whether this VM has been terminated (e.g. after an unexpected synchronous
+    /// trap) and must no longer be scheduled. When a guest faults, the
+    /// hypervisor records evidence, marks it halted, and continues scheduling
+    /// the remaining VM(s) instead of halting the whole machine (A3).
+    pub halted: bool,
 }
 
 #[cfg(test)]
@@ -178,7 +244,7 @@ mod tests {
         assert_eq!(ctx.x[0], 0x50001000);
         assert_eq!(ctx.pc, 0x50000000);
         assert_eq!(ctx.sp_el1, 0x50008000);
-        // EL1h (M=0b0101)、IRQ 未屏蔽（bit7=0）
+        // EL1h (M=0b0101), IRQ unmasked (bit 7 = 0).
         assert_eq!(ctx.pstate & 0xF, 0b0101);
         assert_eq!((ctx.pstate >> 7) & 1, 0);
     }

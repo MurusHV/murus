@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Murus contributors
+// SPDX-License-Identifier: Apache-2.0
 //! The `murus` hypervisor image: the final aarch64 ELF linked at `0x40080000`.
 //!
 //! This binary supplies the two extern symbols referenced by `hv-core`'s
@@ -8,7 +10,7 @@
 #![no_std]
 #![no_main]
 #![deny(unsafe_op_in_unsafe_fn)]
-#![deny(missing_docs)]
+// `missing_docs` is enforced workspace-wide via `[workspace.lints.rust]`.
 #![cfg_attr(ferrocene, deny(warnings))]
 #![cfg_attr(ferrocene, deny(ferrocene::unvalidated))]
 
@@ -33,26 +35,39 @@ fn put_hex(v: u64) {
 /// Called by `hv-core`'s `_start` when `CurrentEL` is not EL2: report and halt.
 ///
 /// `el` is the (right-shifted) exception level, so `2` means EL2, anything else
-/// means the image was booted at the wrong level.
+/// means the image was booted at the wrong level. The machine terminates with a
+/// distinct semihosting exit code so a mis-booted image is observable (B1).
+///
+/// # Examples
+///
+/// No runnable example (AArch64 EL2 entry, never returns); exercised by
+/// `make test-run` under QEMU.
 #[no_mangle]
 pub extern "C" fn murus_early_abort(el: u64) -> ! {
+    // SAFETY: the PL011 base is valid on the QEMU virt machine.
+    unsafe { platform_qemu_virt::uart::init() };
     QEMU_VIRT.puts("Murus: fatal: not running at EL2 (CurrentEL=0x");
     put_hex(el);
-    QEMU_VIRT.puts(")\r\n");
-    loop {
-        core::hint::spin_loop();
-    }
+    QEMU_VIRT.puts(")\n");
+    platform_qemu_virt::semihosting_exit(2);
 }
 
 /// Called by `hv-core`'s `kernel_main`; hands control to the hypervisor core.
+///
+/// # Examples
+///
+/// No runnable example (AArch64 EL2 entry, never returns); exercised by
+/// `make test-run` under QEMU.
 #[no_mangle]
 pub extern "C" fn murus_platform_run() -> ! {
+    // SAFETY: the PL011 base is valid on the QEMU virt machine.
+    unsafe { platform_qemu_virt::uart::init() };
     // SAFETY: `boot::run` is the one-shot hypervisor entry, called from the
     // image's `kernel_main` at EL2.
     unsafe { murus_hv_core::boot::run(&QEMU_VIRT) }
 }
 
-/// Panic handler: report the location and halt the machine.
+/// Panic handler: report the location, then terminate with a real exit code.
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
     QEMU_VIRT.puts("Murus: PANIC");
@@ -63,10 +78,8 @@ fn panic(info: &PanicInfo) -> ! {
         // The line number is rendered via a small decimal printer below.
         put_dec(loc.line() as u64);
     }
-    QEMU_VIRT.puts("\r\n");
-    loop {
-        core::hint::spin_loop();
-    }
+    QEMU_VIRT.puts("\n");
+    platform_qemu_virt::semihosting_exit(1);
 }
 
 /// Prints an unsigned value as decimal using the platform UART.
