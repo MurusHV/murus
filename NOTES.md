@@ -10,7 +10,7 @@
 | --- | --- |
 | 机型 | `-M virt,virtualization=on,gic-version=3`（`virtualization=on` 使 CPU 复位于 EL2；`gic-version=3` 显式指定 GICv3） |
 | CPU | `-cpu cortex-a72`（generic ARMv8-A 基线，不设 `-C target-cpu`） |
-| 内存 | `-m 2G`，RAM 从 `0x40000000` 起连续 2GB（`info mtree` 确认） |
+| 内存 | `-m $(RAM_MIB)`（=`2048`，即 2 GiB；`RAM_MIB` 由 `tools/ram_mib.sh` 从 `RAM_SIZE_MIB` 单一真值派生，不再硬编码），RAM 从 `0x40000000` 起连续 2GB（`info mtree` 确认） |
 | 镜像 | `-kernel <elf>`：QEMU 按 **ELF 入口**跳转（`0x40080000`），无需 Linux Image 头部约定 |
 | 串口 | `-nographic`；监控另用 `-monitor stdio`（`-nographic` 与 `-monitor stdio` 冲突，不能同时用） |
 | 确定性退出 | 必须加 `-semihosting-config enable=on,target=native`（等价 `-semihosting`）：`SYS_EXIT` 的 `hlt #0xf000` 才能让 QEMU 以 guest 退出码结束进程；否则只 halt 不退出 |

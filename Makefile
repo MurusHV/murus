@@ -11,7 +11,8 @@
 #   make test-run   deterministic run: exit via semihosting after N switches
 #                   and assert TEST PASS
 #   make test-inject build with test-run and assert an injected stage-2 fault
-#                   surfaces as TEST FAIL (requires gdb-multiarch)
+#                   surfaces as TEST FAIL (needs an aarch64-capable gdb;
+#                   auto-detected, or pass GDB=/path/to/gdb)
 #   make clean      remove build artifacts
 #
 # Environment: `cargo`/`rustc` live in `~/.cargo/bin` (not on the default PATH).
