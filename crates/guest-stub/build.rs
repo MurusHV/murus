@@ -73,11 +73,7 @@ fn assemble_entry(manifest_dir: &Path, out_dir: &Path) -> PathBuf {
         .status()
         .expect("failed to run the assembler");
 
-    assert!(
-        status.success(),
-        "assembling {} failed",
-        asm_path.display()
-    );
+    assert!(status.success(), "assembling {} failed", asm_path.display());
     obj_path
 }
 

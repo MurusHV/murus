@@ -91,7 +91,10 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
     }
 
     let layout = platform.memory_layout();
-    assert!(layout.validate(), "invalid platform memory layout (AOU-005)");
+    assert!(
+        layout.validate(),
+        "invalid platform memory layout (AOU-005)"
+    );
 
     let vm0_part = Partition {
         base: layout.vm0_base,
@@ -114,10 +117,18 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
     unsafe {
         let vm0_root_pa = core::ptr::addr_of!(VM0_STAGE2.0) as u64;
         let vm1_root_pa = core::ptr::addr_of!(VM1_STAGE2.0) as u64;
-        Stage2Builder::build(&vm0_part, &mut *core::ptr::addr_of_mut!(VM0_STAGE2.0), vm0_root_pa)
-            .expect("vm0 stage2 build failed");
-        Stage2Builder::build(&vm1_part, &mut *core::ptr::addr_of_mut!(VM1_STAGE2.0), vm1_root_pa)
-            .expect("vm1 stage2 build failed");
+        Stage2Builder::build(
+            &vm0_part,
+            &mut *core::ptr::addr_of_mut!(VM0_STAGE2.0),
+            vm0_root_pa,
+        )
+        .expect("vm0 stage2 build failed");
+        Stage2Builder::build(
+            &vm1_part,
+            &mut *core::ptr::addr_of_mut!(VM1_STAGE2.0),
+            vm1_root_pa,
+        )
+        .expect("vm1 stage2 build failed");
     }
 
     // 3. Copy the guest stub into both partitions (guest code at offset 0).
@@ -172,10 +183,7 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
 
     // 6. Switch to VM0: VTTBR_EL2 + CURRENT_CONTEXT + ERET.
     unsafe {
-        arch::sysregs::set_vttbr(
-            VmId::Vm0.vmid(),
-            core::ptr::addr_of!(VM0_STAGE2.0) as u64,
-        );
+        arch::sysregs::set_vttbr(VmId::Vm0.vmid(), core::ptr::addr_of!(VM0_STAGE2.0) as u64);
         let ctx = core::ptr::addr_of_mut!(hv().vms[0].context);
         arch::vectors::CURRENT_CONTEXT = ctx;
         arch::context::restore_sysregs(&*ctx);
@@ -323,7 +331,8 @@ pub unsafe extern "C" fn lower_unexpected_handler(ctx: *mut GuestContext) -> ! {
         arch::context::save_sysregs(&mut *ctx);
         let esr = arch::sysregs::read_esr();
         let hv = hv();
-        hv.platform.puts("[Murus] unexpected lower-EL exception esr=");
+        hv.platform
+            .puts("[Murus] unexpected lower-EL exception esr=");
         put_hex(hv.platform, esr);
         hv.platform.putc(b'\n');
         hv.platform.exit(3);

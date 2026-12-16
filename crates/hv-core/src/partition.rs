@@ -166,9 +166,7 @@ impl Partition {
 const _: () = {
     assert!(GUEST_CODE_OFFSET < GUEST_COUNTER_OFFSET);
     assert!(GUEST_COUNTER_OFFSET < GUEST_IPC_OFFSET);
-    assert!(
-        GUEST_IPC_OFFSET as usize + crate::ipc::IPC_TOTAL_BYTES <= GUEST_STACK_OFFSET as usize
-    );
+    assert!(GUEST_IPC_OFFSET as usize + crate::ipc::IPC_TOTAL_BYTES <= GUEST_STACK_OFFSET as usize);
     assert!(GUEST_STACK_OFFSET < 2 * 1024 * 1024);
     assert!(GUEST_CODE_OFFSET < 2 * 1024 * 1024);
 };

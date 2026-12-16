@@ -45,7 +45,10 @@ fn main() {
     }
 
     let manifest_dir = env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is not set");
-    println!("cargo:rustc-link-arg-bin=murus=-T{}/linker.ld", manifest_dir);
+    println!(
+        "cargo:rustc-link-arg-bin=murus=-T{}/linker.ld",
+        manifest_dir
+    );
 
     build_guest_stub(&manifest_dir);
 }
@@ -73,10 +76,7 @@ fn build_guest_stub(manifest_dir: &str) {
         .env("CARGO_TARGET_DIR", &stub_target_dir)
         .status()
         .expect("failed to spawn cargo for guest-stub");
-    assert!(
-        status.success(),
-        "cargo build of murus-guest-stub failed"
-    );
+    assert!(status.success(), "cargo build of murus-guest-stub failed");
 
     // 2. Flatten the ELF to a raw binary.
     let elf = stub_target_dir.join("aarch64-unknown-none/release/guest-stub");

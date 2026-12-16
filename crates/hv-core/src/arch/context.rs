@@ -8,8 +8,8 @@
 //! are read/written by name here with `mrs`/`msr`. Finally [`restore_and_eret`]
 //! restores the GPRs and `eret`s.
 
-use crate::vm::GuestContext;
 use super::sysregs::{mrs, msr};
+use crate::vm::GuestContext;
 
 /// Saves the current guest's non-GPR system-register state into `ctx`.
 ///
