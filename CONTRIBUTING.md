@@ -37,7 +37,7 @@ feature/*         ●──────●
 
 ### 当前状态
 
-* 已发布：`v0.1.0`（Phase 0 初始骨架）。
+* 已发布：`v0.1.0`（Phase 0 初始骨架）、`v0.2.0`（Phase 0 收口）、`v0.2.1`（CI 修复）。
 * 版本号记录在 `Cargo.toml` 的 `[workspace.package] version`；发布时在 `release/<semver>` 上递增，并在 `main` 的发布合并提交上打 `v<semver>` tag。
 * 日常开发在 `develop`；`main` 只承载 release/hotfix 合并提交并打 tag。
 
