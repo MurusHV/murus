@@ -4,15 +4,15 @@ version = 4
 
 [[package]]
 name = "murus-guest-stub"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "murus-hv-core"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "murus-platform-qemu-virt"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "murus-hv-core",
 ]
