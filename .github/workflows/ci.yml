@@ -221,7 +221,13 @@ jobs:
       - name: Unsafe inventory set-equality (F4)
         run: python3 tools/unsafe_check.py
 
-      # SPDX/REUSE gate (F3): every file carries an SPDX header and the
-      # LICENSES/ directory holds the license texts.
+      # SPDX/REUSE gate (F3): first-party files carry SPDX headers, the
+      # LICENSES/ directory holds the license texts, and generated Cargo.lock is
+      # covered by the annotation in REUSE.toml.
+      # Build/test steps run before this gate and may leave untracked files in
+      # the workspace; REUSE scans the whole tree, so discard them first. The
+      # gate is last, so no build output is needed after this point.
+      - name: Clean untracked files before REUSE
+        run: git clean -fdx
       - name: REUSE lint
-        uses: fsfe/reuse-action@v2
+        uses: fsfe/reuse-action@v6
