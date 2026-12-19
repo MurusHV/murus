@@ -18,16 +18,27 @@
 - hypervisor 级真实退出路径（PSCI `SYSTEM_OFF`/`SYSTEM_RESET`），semihosting 仅用于 `test-run` 确定性退出。
 - FP/SIMD deny-and-hide（`CPTR_EL2.TFP/TZ` + guest `ID_AA64PFR0_EL1` 屏蔽，AOU-013；AOU-007 retired），保持 fp-audit 0 命中。
 
+### Added (Phase 1 M2)
+
+- SMP：`-smp 4` 下逐核 GICR/定时器/vGIC 初始化与每核调度器；默认三 VM 绑定 pCPU 0/1/2，主核经 PSCI `CPU_ON`（SMC64）启动次核。
+- guest PSCI 子集（HVC + TSC 捕获 SMC）：VERSION/FEATURES/CPU_ON/AFFINITY_INFO/CPU_OFF/SYSTEM_OFF/SYSTEM_RESET；vCPU0 之外的 CPU_ON 返回明确错误码。
+- vTimer：每 VM `CNTVOFF_EL2` 偏移 + `CNTV_CTL/CVAL` 保存/恢复，到期注入虚拟定时器 INTID 27。
+- vGICv3：`ICH_HCR_EL2`/`ICH_VMCR_EL2` 初始化、LR 注入（含 EOI 位）、维护 PPI 25 处理与已完成 LR 清理、每 VM 8 项软件溢出队列（`vgic.rs`）。
+- guest stub 探测 PSCI（HVC/SMC）、自测 vTimer 并打印 `vtimer`；EL1 向量表与 IRQ 处理；`stub_print` 屏蔽 IRQ 保证按 VM 行原子输出。
+- CI 增加 M2 断言：`[vgic maint]`、`core=0/1/2`、每 VM `psci/smc/guest/vtimer`。
+
 ### Changed
 
 - 移除 Phase 0 的固定 `VM0/VM1` 分区常量与 `MemoryLayout` 校验；QEMU `make build` 仅交叉编译运行时 crates（host 配置工具不参与裸机构建）。
 - `test-inject` 脚本从默认配置解析首个 VM 的 `ram_base`，并使用软件断点以兼容本机 QEMU gdbstub。
-- 文档：README、NOTES、requirements E1 表、AoU（AOU-004/005/007/011 更新 + AOU-013）同步 M1 状态。
+- 文档：README、NOTES、requirements E1 表、AoU（AOU-004/005/007/011 更新 + AOU-013）同步 M1 状态；M2 更新 README/NOTES、requirements E1 计数（21 doctest/57 降级/78 段）、AoU（AOU-004 retired；新增 AOU-014..018）。
 
 ### Fixed
 
 - 主机 clippy：`stage2.rs` 使用 `is_multiple_of`。
-- unsafe 清单补齐 M1 新增落点（83 处，与源码集合相等）。
+- unsafe 清单补齐 M1/M2 新增落点（157 处，与源码集合相等）。
+- 修复 vGIC 维护中断：LR 必须带 EOI 位（bit 41），维护处理需清除已完成 LR，避免 level 中断风暴。
+- 修复 PSCI/guest 启动：SMC 捕获时推进 ELR 4 字节；guest stub 镜像保持在 `0x1000` 以下，避免覆盖计数器页。
 
 ## [0.2.1] - 2026-12-16
 

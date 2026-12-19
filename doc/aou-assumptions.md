@@ -46,9 +46,11 @@
 
 ---
 
-## AOU-004 单核执行（无 SMP）+ VM↔物理核静态绑定（M1 仍成立）
+## AOU-004 单核执行（无 SMP）+ VM↔物理核静态绑定（已 retired，2026-12 M2）
 
-**假设**：截至 Phase 1 M1 只有一个 CPU（CPU0）参与执行；GIC 只初始化 CPU0 的 redistributor；不存在跨核同步问题。配置声明的所有 VM 都只在 CPU0 上分时运行，不存在 VM 迁移到其它物理核的语义，故上下文切换无需处理跨核的 TLB/缓存一致性协调。
+**状态**：**retired**（Phase 1 M2）。被 AOU-014（SMP 与每核执行）取代；历史内容保留如下。
+
+**历史假设**：截至 Phase 1 M1 只有一个 CPU（CPU0）参与执行；GIC 只初始化 CPU0 的 redistributor；不存在跨核同步问题。配置声明的所有 VM 都只在 CPU0 上分时运行，不存在 VM 迁移到其它物理核的语义，故上下文切换无需处理跨核的 TLB/缓存一致性协调。
 
 **为什么成立**：QEMU `-machine virt` 默认单核（未加 `-smp`），M1 明确不做 SMP；M1 的 VM 数已配置化（默认 3 个 stub VM），但每核调度状态仍单实例。SMP、每核调度器与 PSCI `CPU_ON` 是 M2 范围。静态绑定使 `CURRENT_CONTEXT` / `VTTBR_EL2` 切换可以不做核间同步。
 
@@ -147,6 +149,56 @@
 **为什么成立**：DDI 0487 的 `MAIR_EL2` Purpose 明文限定为「stage 1 translations at EL2」；`VTCR_EL2.DS` 属 FEAT_LPA2、只影响输出地址/shareability 编码。首轮曾错误地把 `MemAttr[3:0]` 当作 MAIR 索引并置 `DS=1`（导致 RAM 分区被映射为 Device-nGnRnE），第二轮 review 已纠正为直接编码。
 
 **证据 ID**：`EVID-MEMATTR-DIRECT`（Phase 1 回填）
+
+---
+
+## AOU-014 SMP 与每核执行（M2）
+
+**假设**：QEMU 用 `-smp 4` 启动（`Makefile`/CI 保持一致），hypervisor 最多管理 `MAX_PCPUS = 4` 个物理核。默认配置 `smp = true`，三个 stub VM 分别绑定 pCPU 0/1/2；主核（CPU0）在完成全局初始化后，用 PSCI `CPU_ON`（SMC64，`0xC4000003`，target MPIDR 为 `core` 索引，context_id=`core`）启动 CPU1–CPU3。每个次核在进入首个绑定 VM 前独立初始化 VBAR、EL2 系统寄存器、自身 GIC redistributor（GICR 帧基址 `0x080A0000 + core * 0x20000`）、定时器与 vGIC；每核有独立的调度器状态/时间片状态，无跨核 VM 迁移。没有绑定 VM 的核保持 idle。
+
+**为什么成立**：QEMU `virt` 的 `cortex-a72` 核 QOM `mp-affinity` 为 1/2/3（CPU1–CPU3），不是 `0x80000000 | (core << 8)`；用 `-smp 1` 时 CPU_ON 返回 -2（有效核不存在），仅单核可运行。因此 CI 与 `make test-run` 必须给 `-smp 4`。静态绑定保持每 VM 每核状态单所有者，仍不需要 VM 迁移/核间 TLB shootdown。
+
+**证据 ID**：`EVID-SMP-PER-CORE`（M2：`make test-run` 中 `core=0/1/2` 三核均有 [switch] 行，且三个 VM 标签日志各自出现）
+
+---
+
+## AOU-015 vTimer：CNTVOFF 偏移模型与虚拟定时器绑定（M2）
+
+**假设**：每个 VM 在首次装载时把 `vm.cntvoff` 设为当时的 `CNTPCT`，每次切入该 VM 时写 `CNTVOFF_EL2`；guest 看到的虚拟计数器为 `CNTPCT - CNTVOFF`。`CNTV_CTL_EL0/CNTV_CVAL_EL0` 按 VM 保存/恢复，不对 guest 陷入；EL2 在每次从 guest 返回/调度时检查 `CNTV_CTL`（使能且不屏蔽）与绝对到期值，到期后向该 VM 注入虚拟定时器 INTID 27，并重新装载。guest 以 CVAL 绝对到期或 TVAL 相对到期编程均可用（TVAL 写由硬件转换为 CVAL）。
+
+**为什么成立**：guest stub 在 M2 用约 2ms 的 `CNTV_TVAL` 自测；QEMU 62.5MHz 计数器下 `CNTPCT` 单调递增，`CNTVOFF` 使 guest 虚拟计数器从 0 附近开始，避免 guest 看到宿主绝对计数。采用每 VM `CNTVOFF` 而不用固定 offset，不需要在 guest 切换时重写 `CNTV_CVAL`。
+
+**证据 ID**：`EVID-VTIMER-OFFSET`（M2：每个 VM 的 VM UART 日志出现 `vtimer`；`make test-run` 通过）
+
+---
+
+## AOU-016 vGICv3 LR 注入、维护中断与溢出队列（M2）
+
+**假设**：QEMU `cortex-a72` 的 `ICH_VTR_EL2.Num_LRs = 4`；EL2 用 `ICH_HCR_EL2.En` 使能 vGIC，`ICH_VMCR_EL2` 使能 Group 1；注入的 Group 1 LR 同时置 EOI 位（bit 41），以便 guest EOI 时产生维护中断（PPI 25）。vGIC 维护中断是 level 语义：只要已完成 LR 的 EOI 位未清，中断保持；EL2 在维护中断处理中读 `ICH_MISR_EL2/ICH_EISR_EL2` 并把 State=Invalid 且 EOI=1 的 LR 清零。LR 满时每个 VM 有 8 项软件待注入队列（FIFO、去重、满时丢弃），在下次注入机会排空。
+
+**为什么成立**：QEMU vGIC 实现中，不设 LR EOI 位则 guest EOI 不会触发维护中断（M2 调试实测，缺 EOI 位导致维护风暴/无维护交付）；异步清理已完成 LR 是避免 level 维护中断风暴的必要步骤。当前只注入虚拟定时器 INTID 27；SPI/SGI 注入、优先级/抢占与 vCPU 多 vCPU 调度尚未接入。
+
+**证据 ID**：`EVID-VGIC-MAINT`（M2：`make test-run` 日志出现 `[vgic maint]`，三个 VM 均收到 vtimer，无维护风暴）
+
+---
+
+## AOU-017 EL2 非重入与嵌套 trap 策略（M2，已知缺口）
+
+**假设**：EL2 入口（同步/IRQ trap）每次都把 SP 重置到当前核的 EL2 栈顶；EL2 处理路径不主动开中断，guest 不能触发 EL2 内部的 stage-1 trap（EL2 自身使用恒等映射且不访问 guest 映射），因此**嵌套 trap 被视为编程错误/致命路径**，不实现重入保护。若 EL2 处理中再次发生同步异常，当前会重置栈并破坏外层帧；没有专门的 fault-injection 用例覆盖此场景。
+
+**为什么选择**：M2 的维护中断/定时器路径在 EL2 保持 IRQ mask，正常不会嵌套；为真正的嵌套 trap 设计保存/恢复栈与状态需要额外栈空间与契约，超出 M2 最小验收。该缺口在 NOTES §6 与 TODO 中明确记录，后续里程碑（或评审要求）再补重入保护与故障注入。
+
+**证据 ID**：`EVID-NO-NESTED-EL2`（M2：策略记录；**无**故障注入证据，属于未闭环项）
+
+---
+
+## AOU-018 guest PSCI 子集（M2）
+
+**假设**：guest 可用 PSCI v1.0 的 VERSION/FEATURES/CPU_ON/AFFINITY_INFO/CPU_OFF/SYSTEM_OFF/SYSTEM_RESET；每个 VM 只调度 vCPU0。CPU_ON target affinity=0 返回 `ALREADY_ON(-4)`，其他 affinity 返回 `INVALID_PARAMS(-2)`；AFFINITY_INFO 对 0 返回 ON，其他 affinity 返回 `INVALID_PARAMS(-2)`；CPU_SUSPEND 返回 `NOT_SUPPORTED(-1)`。CPU_OFF/SYSTEM_OFF 只 halt 当前 VM，SYSTEM_OFF 不关机其他 VM；SYSTEM_RESET 重建当前 VM 分区并重置 vCPU。HVC 与 `HCR_EL2.TSC` 捕获的 SMC 都进入该模拟；SMC 被捕获时 ELR_EL2 指向 SMC 指令本身，由 EL2 手动推进 4 字节，HVC 的 ELR 已指向下一条指令。
+
+**为什么成立**：M2 stub 用 HVC 与 SMC 各探测 PSCI VERSION；QEMU `cortex-a72` 在 EL2 下 HVC/SMC 的 ELR 语义不同（实测缺 SMC PC 推进时 guest 卡死）。多 vCPU/CPU_ON 次级 vCPU 目前不调度，故返回明确的 PSCI 错误码而不是假装成功。
+
+**证据 ID**：`EVID-GUEST-PSCI-SUBSET`（M2：每个 VM 日志出现 `psci` 与 `smc`，`make test-run` 通过）
 
 ---
 

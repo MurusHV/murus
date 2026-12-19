@@ -4,7 +4,7 @@
 
 Murus 是一个面向车载 ARM 平台的 **Type-1（裸机、EL2 常驻）Hypervisor**，采用**静态分区分离内核**路线，以 Rust `no_std` 实现，许可证 [Apache-2.0](./LICENSE)。
 
-本仓库当前处于 **Phase 1（M1 已落地，M2–M5 进行中）**：在 QEMU（aarch64 `virt` 机型）上验证配置驱动的多 VM（默认 3 个 stub VM）分区隔离、构建期配置验证器、定稿 guest 镜像格式、每 VM 虚拟 PL011 与 VM 标签汇聚日志、真实关机/复位路径，以及 QEMU 上的确定性验收测试；设备虚拟化（vGIC）、SMP、Linux/Android guest 与 virtio 转发链属于后续里程碑。长期目标是 certification-ready 的开源项目（对齐 [Ferrocene](https://ferrocene.dev/) 认证子集，见 [`doc/ferrocene-certified-subset.md`](./doc/ferrocene-certified-subset.md)）。
+本仓库当前处于 **Phase 1（M1、M2 已落地，M3–M5 进行中）**：在 QEMU（aarch64 `virt` 机型，`-smp 4`）上验证配置驱动的多 VM（默认 3 个 stub VM）分区隔离、构建期配置验证器、定稿 guest 镜像格式、每 VM 虚拟 PL011 与 VM 标签汇聚日志、真实关机/复位路径、每核调度与 PSCI、vGICv3/vTimer 虚拟中断，以及 QEMU 上的确定性验收测试；Linux/Android guest、virtio 转发链与 SMMU 属于后续里程碑。长期目标是 certification-ready 的开源项目（对齐 [Ferrocene](https://ferrocene.dev/) 认证子集，见 [`doc/ferrocene-certified-subset.md`](./doc/ferrocene-certified-subset.md)）。
 
 版本号以 `Cargo.toml` 的 `[workspace.package] version` 与 git tag 为准；`main` 只接收 `release/*` 与 `hotfix/*` 的合并，日常开发在 `develop`（流程见 [`CONTRIBUTING.md`](./CONTRIBUTING.md)）。
 
@@ -41,7 +41,7 @@ crate 边界原则：`murus-hv-core` **不包含任何 MMIO 地址与平台寄�
 | `make run` | QEMU 交互运行：打印 EL2 banner、配置哈希、3 个 VM 的 UART 标签行与调度行，Ctrl-A 后按 `x` 退出 |
 | `make test` | 主机侧单元测试（`murus-hv-core` + `murus-config` 负向配置夹具） |
 | `make debug` | QEMU 挂起并启动 GDB stub（`localhost:1234`） |
-| `make test-run` | 确定性运行：切换 12 次后 semihosting 退出并输出 `TEST PASS`，VM UART 输出写入 `target/murus-vm-uart.log`（CI 用） |
+| `make test-run` | 确定性运行：每个活跃核完成 12 轮切换后 semihosting 退出并输出 `TEST PASS`，VM UART 输出写入 `target/murus-vm-uart.log`，启动日志含 `[vgic maint]`、三核 `[switch]` 与 VM 标签的 `psci`/`smc`/`guest`/`vtimer`（CI 用） |
 | `make test-inject` | 故障注入回归：用 gdb 破坏 VM0 的计数器基址，断言 stage-2 fault 被隔离并输出 `TEST FAIL (vm halted = 0x1, …)`、QEMU 以 guest 退出码 4 结束（需 aarch64 版 gdb，自动探测或 `GDB=/path/to/gdb` 指定） |
 | `make clean` | 清理构建产物 |
 
@@ -50,10 +50,10 @@ crate 边界原则：`murus-hv-core` **不包含任何 MMIO 地址与平台寄�
 ```
 [Murus] Type-1 hypervisor booting
 [Murus] running at EL2 on aarch64
-[Murus] config name="default" hash=0x… vms=3
-[Murus] vm0 name="instrument" entry=0x50000000 uart=0xa000000
-[Murus] vm1 name="adas" entry=0x51000000 uart=0xa001000
-[Murus] vm2 name="service" entry=0x52000000 uart=0xa002000
+[Murus] config name="default" hash=0x… vms=3 smp=1
+[Murus] vm0 name="instrument" entry=0x50000000 uart=0xa000000 pcpu=0
+[Murus] vm1 name="adas" entry=0x51000000 uart=0xa001000 pcpu=1
+[Murus] vm2 name="service" entry=0x52000000 uart=0xa002000 pcpu=2
 [Murus] entering VM0 (timer-driven preemption every 1ms)
 [switch 1] vm=0 counter=… cntpct=0x… reload=0x0..0x0
 [switch 2] vm=1 counter=… cntpct=0x… reload=0x…..

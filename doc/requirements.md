@@ -96,53 +96,48 @@ draft ──(PR 合并)──▶ approved ──(需求变更)──▶ retired
 
 每个 `pub` 项的二选一：**doctest**（可运行 `# Examples`）或**书面降级**（明确写不提供示例的理由）。下表是全覆盖对账，新增/删除 pub 项时必须同步更新。段名一律英文（rustdoc 只识别英文节名），正文可用中文。
 
-### 6.1 doctest 覆盖（18 项，`cargo test --doc` 强制执行）
+### 6.1 doctest 覆盖（21 项，`cargo test --doc` 强制执行）
 
 | 需求 ID（模块路径） | 状态 |
 | --- | --- |
-| `murus_hv_core::partition::Partition`（struct） | doctest |
-| `murus_hv_core::vm::VmId::vmid` / `next` / `index` | doctest |
+| `murus_hv_core::vm::VmId::{vmid, next, index, from_index}` | doctest |
 | `murus_hv_core::vm::GuestContext::new_entry` | doctest |
+| `murus_hv_core::partition::Partition`（struct） | doctest |
 | `murus_hv_core::partition::Access::s2ap_bits` | doctest |
-| `murus_hv_core::partition::Partition::is_2m_aligned` / `counter_addr` / `ipc_addr` / `code_addr` / `guest_stack_addr` | doctest |
-| `murus_hv_core::scheduler::Scheduler::{new, current, switches, pick_next_live, record_switch, should_exit}` | doctest |
-| `murus_hv_core::stage2::Stage2Builder::build` | doctest |
+| `murus_hv_core::partition::Partition::{is_2m_aligned, counter_addr, ipc_addr, code_addr, guest_stack_addr}` | doctest |
+| `murus_hv_core::scheduler::Scheduler::{new, new_bound, current, has_vms, switches, rounds, pick_next_live, record_switch, should_exit}` | doctest |
 
-### 6.2 书面降级（48 项）
+### 6.2 书面降级（57 项）
 
-理由分三类，均已在各函数的 doc-comment `# Examples` 段内写明：
+理由分两类，均已在各函数的 doc-comment `# Examples` 段内写明：
 
-**AArch64 内联汇编 / MMIO，主机不可编译**（20 项）：`arch::sysregs::{configure_el2, set_vttbr, read_esr, read_elr_el2, read_far_el2, read_hpfar_el2}`（6）、`arch::vectors::install`（1）、`arch::context::{save_sysregs, restore_sysregs, restore_and_eret}`（3）、`gic::{init, ack, eoi}`（3）、`timer::{init, reload, read_cntpct}`（3）、`uart::{init, putc, puts}`（3）、`platform_qemu_virt::semihosting_exit`（1）—— 均含 `mrs`/`msr`/`hlt`/MMIO 访问，仅在 AArch64 EL2 有效，由 `make test-run`（QEMU）覆盖。
+**AArch64 内联汇编 / MMIO / EL2 入口与永不返回路径**（38 项）：`arch::sysregs`（13）、`arch::vectors::install`（1）、`arch::context::{save_sysregs, restore_sysregs, restore_and_eret}`（3）、`arch::boot`（2）、`boot::run`（1）、`gic::{init, init_core, ack, eoi}`（4）、`timer`（3）、`uart`（8）、`platform_qemu_virt` 的 `semihosting_exit`（1）与平台入口/辅助（2）—— 均含 `mrs`/`msr`/`hlt`/MMIO 访问或为 EL2 入口，仅在 AArch64 EL2 有效，由 `make test-run`（QEMU）覆盖。
 
-**AArch64 入口，永不返回**（4 项）：`boot::run`、`arch::boot::kernel_main`、`murus_early_abort`、`murus_platform_run` —— EL2 启动入口/致命路径，由 `make test-run` 覆盖。
+**配置 / 镜像 / stage-2 / 工具与平台新增项**（19 项）：`hv-core::config`（7）、`image`（5）、`stage2`（2）、`murus-config` 的加载/生成函数（5）—— 以 `# Examples` 内的书面降级说明覆盖（配置/镜像由 host 单测与 CI 负向夹具覆盖，平台生成由 QEMU 集成测试覆盖）。
 
-**配置/镜像/工具与平台新增项（20 项）**：`hv-core::config` 的 `VmConfig::{partition, entry, counter_addr, ipc_addr, guest_stack_addr}`、`ErrorCode::as_u16`、`validate`，`image` 的 `ImageError::as_u16`、`crc32`、`validate`、`offsets`、`write_header`，`stage2::Stage2Region`，`murus-config` 的生成/加载函数，以及 M1 新增的平台辅助函数——均以 `# Examples` 内的书面降级说明覆盖（配置/镜像由 host 单测与 CI 负向夹具覆盖，平台 MMIO/生成由 QEMU 集成测试覆盖）。
-
-**trap / 异常入口，永不返回**（4 项）：`boot::{hv_sync_handler, hv_irq_handler, el2_unexpected_handler, lower_unexpected_handler}` —— `#[no_mangle] pub unsafe extern "C"` 的向量表入口，host 侧无法构造合法 `GuestContext`：向量表接线由 `make test-run` 覆盖；`hv_sync_handler` 的 stage-2 fault 路径另由 `make test-inject` 覆盖；`el2`／`lower` unexpected 为防御路径，两条用例均不触发。
-
-合计 18（fn doctest）＋48（降级）＝66 个 `# Examples` 段（含 1 个 pub struct doctest，见 6.1）。类型与常量不在此表逐项列出（其中 `Partition` struct 的 doctest 见 6.1）。
+合计 21（fn doctest）＋57（降级）＝78 个 `# Examples` 段；其中缩进 4 的有 21 个 doctest + 10 个降级，列 0 的有 47 个降级。
 
 ### 6.3 对账口径（机器可判）
 
-`# Examples` 段分两种缩进：模块级/自由函数与 `extern "C"` 声明在列 0（`/// # Examples`），`impl` 块内的方法缩进 4 格（`    /// # Examples`）。三条 grep 命令的输出必须与下面的构成逐项相等（`cargo test --doc -- --list` 另行验证 doctest 数为 18）：
+`# Examples` 段分两种缩进：模块级/自由函数与 `extern "C"` 声明在列 0（`/// # Examples`），`impl` 块内的方法缩进 4 格（`    /// # Examples`）。三条 grep 命令的输出必须与下面的构成逐项相等（`cargo test --doc -- --list` 另行验证 doctest 数为 21）：
 
 ```console
-$ grep -rh '/// # Examples' crates --include='*.rs' | wc -l       # 66
-66
-$ grep -rh '^/// # Examples' crates --include='*.rs' | wc -l      # 38（列 0）
-38
-$ grep -rh '^    /// # Examples' crates --include='*.rs' | wc -l  # 28（缩进 4）
-28
-$ cargo test --doc -- --list | grep -c ': test'                   # 18
-18
+$ grep -rh '/// # Examples' crates --include='*.rs' | wc -l       # 78
+78
+$ grep -rh '^/// # Examples' crates --include='*.rs' | wc -l      # 47（列 0）
+47
+$ grep -rh '^    /// # Examples' crates --include='*.rs' | wc -l  # 31（缩进 4）
+31
+$ cargo test --doc -- --list | grep -c ': test'                   # 21
+21
 ```
 
-构成（注意两处「混装」：列 0 含 1 个 doctest，缩进 4 含 1 个降级）：
+构成：
 
 ```text
-66 = 38（列 0：38 个书面降级）
-   + 28（缩进 4：18 个 fn doctest + 10 个书面降级）
-   = 18 个 doctest + 48 个降级
+78 = 47（列 0：47 个书面降级）
+   + 31（缩进 4：21 个 fn doctest + 10 个书面降级）
+   = 21 个 doctest + 57 个降级
 ```
 
-`cargo test --doc --workspace` 另行验证 18 个 doctest 可运行（18 个 fn）。
+`cargo test --doc --workspace` 另行验证 21 个 doctest 可运行（21 个 fn）。

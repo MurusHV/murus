@@ -59,13 +59,13 @@ b.ne not_el2       // 非 EL2 → 打印错误 + 停机
 以下为 Phase 0 原型中已知的简化/缺口，Phase 1 必须处理：
 
 1. **guest FP/SIMD 上下文（M1 处理）**：M1 采用 deny-and-hide —— `CPTR_EL2.TFP/TZ=1` 拒绝 guest FP/SIMD/SVE 访问，同时把 guest 可见 `ID_AA64PFR0_EL1` 的 FP/AdvSIMD/SVE 位报告为无实现（AOU-013，AOU-007 已 retired）。未采用保存/恢复或 TFP 懒保存的原因：`tools/fp-audit.sh` 硬门禁禁止 EL2 可执行段出现任何 FP/SIMD/SVE 指令，而保存 V0–V31/FPCR/FPSR 必然需要 EL2 执行 FP 指令。Linux/Android guest 需要 FP 时须在后续里程碑重新评估该门禁与上下文实现。
-2. **vGIC / vTimer**：guest 虚拟中断投递（`ICH_*` 寄存器、LR 注入、维护中断）整体缺失——没有 vGIC 就无法投递虚拟中断，`CNTV_CTL_EL0/CNTV_CVAL_EL0` 目前只是保存/恢复，未虚拟化。
+2. **vGIC / vTimer**（M2 已处理，见 §6）：guest 虚拟中断投递（`ICH_*` 寄存器、LR 注入、维护中断）、`CNTVOFF` 虚拟定时器模型已接入；SPI/SGI 注入与抢占优先级仍未完整。
 3. **stage-2 细粒度映射（M1 处理）**：Stage2Builder 已支持 4KB Level-3（非 2MB 对齐区间与 4KB 设备页）和每区间独立 MemAttr/Access/XN；默认配置把每个 VM 的虚拟 PL011 映射为 Device-nGnRnE 只读 XN 页。
-4. **多核 SMP**：GIC 只初始化 CPU0 的 redistributor；SMP 需逐核 redistributor 初始化 + 跨核上下文/调度。
-5. **EL2 栈重入**：trap 入口每次重置 EL2 栈到 `__stack_top`（防止 Rust frame 泄漏累积），但**嵌套 trap（trap 中再 trap）未处理**——当前 GIC/timer 路径不会重入，Phase 1 引入 vGIC 维护中断后需重新审视。
-6. **中断控制器 trap**：`ICC_*` 系统寄存器被 guest 访问时的 trap（`ICH_HCR_EL2` 策略）未实现。
-7. **定时器虚拟化模型**：Phase 0 直接用 `CNTHP`（EL2 物理定时器）驱动轮转，guest 侧 `CNTV`（虚拟定时器）只保存/恢复、不虚拟化；Phase 1 需定稿 offset 方案或按 guest 重装 `CNTV_CVAL`。
-8. **semihosting 退出（M1 处理）**：hypervisor 级退出已走真实 `PSCI SYSTEM_OFF`（正常）或 `SYSTEM_RESET`（异常）路径；semihosting 仅在 `test-run` feature 下保留，用于 CI 的确定性 `TEST PASS`/退出码。guest 级 PSCI 模拟仍属 M2。
+4. **多核 SMP**（M2 已处理，见 §6）：逐核 redistributor/定时器/vGIC 与每核调度器已接入；默认三 VM 静态绑定 pCPU 0/1/2。
+5. **EL2 栈重入**：trap 入口每次重置 EL2 栈到当前核栈顶（防止 Rust frame 泄漏累积）。M2 明确采用**非重入/禁止嵌套**策略（AOU-017）：EL2 处理路径保持 IRQ mask，未加重入保护，嵌套 trap 视为致命错误；**无故障注入用例，属已知缺口**。
+6. **中断控制器 trap**（M2 部分处理，见 §6）：guest 通过 ICC_SRE_EL1/ICC_PMR_EL1/ICC_IGRPEN1_EL1 使用虚拟 CPU 接口，EL2 配置 ICH_HCR_EL2/ICH_VMCR_EL2；ICC_* 陷入策略与多 vCPU 仍不完整。
+7. **定时器虚拟化模型**（M2 已处理，见 §6）：采用每 VM `CNTVOFF` 偏移模型；guest `CNTV_CTL/CVAL` 保存/恢复，EL2 检查到期并向 vGIC 注入 INTID 27。
+8. **semihosting 退出（M1 处理）**：hypervisor 级退出已走真实 `PSCI SYSTEM_OFF`（正常）或 `SYSTEM_RESET`（异常）路径；semihosting 仅在 `test-run` feature 下保留，用于 CI 的确定性 `TEST PASS`/退出码。guest 级 PSCI 子集属 M2（见 §6）。
 9. **guest 加载（M1 处理）**：镜像格式已定稿（magic `0x5552554D`、version 1、64B 头、4KB 对齐、64MiB 上限、CRC-32），构建期 `murus-config` 校验并包装为 `.mimg`，运行时启动前再次校验才复制到配置分区；非法镜像按配置错误路径启动失败。
 
 ## 5. Phase 1 M1 实现记录（2026-12）
@@ -78,3 +78,14 @@ b.ne not_el2       // 非 EL2 → 打印错误 + 停机
 * **退出路径**：`test-run` 模式保留 semihosting 以便 CI 得到确定退出码；普通构建在 hypervisor 级退出时调用 PSCI `SYSTEM_OFF`（正常）或 `SYSTEM_RESET`（异常），并在 UART0 打印状态。guest 级 PSCI 模拟在 M2 接入。
 * **实测**：`make build`、`make test`（hv-core + murus-config 负向夹具）、`cargo test --doc --workspace`（18）、交叉/主机 clippy、`make test-run`（`TEST PASS (switches = 12)`，三 VM 标签日志）、`make test-inject`（guest fault + `TEST FAIL`，退出码 4）、`python3 tools/unsafe_check.py`（83 处集合相等）均通过；`tools/fp-audit.sh` 在干净重建后的最终 ELF 为 0 命中。
 * **待办（M2 起）**：SMP/每核调度/PSCI 模拟、vGICv3/vTimer、虚拟 UART 中断（RX/IRQ，属 vGIC 投递路径）、Linux guest/DTB/virtio、SMMU 与 4-VM/TDM 测量。
+
+## 6. Phase 1 M2 实现记录（2026-12）
+
+* **SMP 与每核调度**：`Makefile`/CI 使用 `-smp 4`；默认配置 `smp = true`，三 VM 分别绑定 pCPU 0/1/2。主核用 PSCI `CPU_ON`（SMC64，target MPIDR=核索引）启动次核；每次核初始化自身 GICR（stride `0x20000`）、EL2 定时器、vGIC 与调度器。没有 VM 的核（如核心 3）idle。**踩坑**：QEMU `cortex-a72` 的 `mp-affinity` 是 1/2/3；`-smp 1` 时 CPU_ON 返回 -2。
+* **guest PSCI 子集**：HVC 与 TSC 捕获的 SMC 均进入模拟；VERSION=1.0、FEATURES、CPU_OFF/AFFINITY_INFO/CPU_ON/SYSTEM_OFF/SYSTEM_RESET（只影响当前 VM），CPU_SUSPEND 不支持；vCPU0 之外的 CPU_ON 返回 INVALID_PARAMS。**踩坑**：被捕获 SMC 的 ELR_EL2 指向 SMC 指令本身，需手动 `pc += 4`；HVC 的 ELR 已指向下一条，不能重复推进。`HDC`/`TID3` 位曾写错（HCR_EL2.TID3 是 bit 15，bit 29 是 HCD，置错会禁用 guest HVC）。
+* **vTimer**：每 VM `CNTVOFF_EL2 = 装载时 CNTPCT`；切换时恢复 `CNTV_CTL/CVAL` 与 `CNTVOFF`；EL2 按 guest 虚拟计数器比较 CVAL，到期注入虚拟定时器 INTID 27。stub 以约 2ms TVAL 自测并打印 `vtimer`。
+* **vGICv3**：`ICH_HCR_EL2` 开 En + Group1 deactivation maintenance；LR 带 **EOI 位（bit 41）**，否则 guest EOI 不产生维护中断；维护 PPI 25 为 level，处理程序读 MISR/EISR 并清除 State=Invalid 且 EOI=1 的 LR（不清理会风暴）。QEMU cortex-a72 有 4 个 LR；每个 VM 另有 8 项软件待注入队列（`crates/hv-core/src/vgic.rs`，去重、FIFO、满丢弃）。当前只注入 INTID 27。
+* **guest stub**：向量表仅保留 Current-EL SPx IRQ 槽；IRQ 处理先 EOI/disarm 再打印；`stub_print` 期间屏蔽 IRQ 保证输出行原子性；镜像保持 < `0x1000`，避免覆盖分区 `+0x1000` 的计数器。
+* **验证**：`make test-run` PASS（出现 `[vgic maint]`、三核 `[switch]` 行、每 VM `psci`/`smc`/`guest`/`vtimer`）；`make test-inject` PASS；host `murus-hv-core` 与 `murus-config` 测试、21 doctest、交叉/主机 clippy、`tools/fp-audit.sh`（0 命中）、`python3 tools/unsafe_check.py`（157 处集合相等）。
+* **已知缺口**：嵌套 trap 策略只文档化未加保护/无故障注入（AOU-017）；vGIC 优先级/抢占、SPI/SGI 注入、多 vCPU/CPU_ON 次级 vCPU 未实现；虚拟 UART 中断未接；M3 Linux/DTB/virtio 未开始。
+
