@@ -5,8 +5,9 @@
  *
  * The image is linked at 0x40080000 (inside the 2 GiB RAM starting at
  * 0x40000000) and runs entirely in the lower 2 GiB so that no EL2-specific
- * high-address mappings are required in Phase 0. The stack grows down from
- * __stack_top = 0x40180000 (1 MiB above the image base).
+ * high-address mappings are required in Phase 0. Since M3 the image embeds
+ * Linux `Image` payloads tens of megabytes large, so the EL2 stacks live in a
+ * reserved area just below the guest RAM windows (0x4F000000..0x50000000).
  */
 
 ENTRY(_start)
@@ -47,9 +48,10 @@ SECTIONS
 
     /* Per-core EL2 stacks grow down from __stack_top. Core N's stack top is
      * __stack_top - N * __hv_stack_size (MPIDR_EL1.Aff0 selects the core).
-     * 4 x 64 KiB leaves the upper 256 KiB of the original 1 MiB stack area
-     * for the SMP exception handlers while keeping the image below them. */
-    __stack_top = 0x40180000;
+     * The image starts at 0x40080000 and may extend past 0x44000000 once it
+     * embeds Linux payloads, so reserve the 1 MiB immediately below the guest
+     * RAM base (1 GiB guest windows start at 0x50000000). */
+    __stack_top = 0x4F000000;
     __hv_stack_size = 0x10000;
     __stack_base = __stack_top - 4 * __hv_stack_size;
 

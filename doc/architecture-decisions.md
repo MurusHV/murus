@@ -55,6 +55,8 @@
 + **后果**：与 SOAFEE 生态对齐，采纳者的 guest 可复用成熟 virtio 驱动；代价是设备模型实现工作量后置到 Phase 1。显示例外见 ADR-009（显示合层不走通用 virtio 后端）。共享寄存器页的 cache/ordering、写转发失败语义、所有权边界的可验证假设见「安全概念」SA-004-1/2/3。
 + **备选**：私有 para-virtual 接口——无生态、无驱动复用，放弃。
 
++ **M3 实现状态（2026-12）**：`crates/hv-core/src/virtio.rs` 已建立每设备 4 KiB 共享页：owner stage-2 只读、服务 VM canonical 可写、服务通知 alias 只读；所有映射为 Device-nGnRnE，服务 VM 通过 alias 写 `InterruptStatus` 转发中断。**实现偏差**：为了 M3 的 Linux 启动最小闭环，EL2 当前会镜像 `DeviceFeaturesSel`/`QueueSel` 及队列寄存器到共享页影子（`feature_words`/`load_features`/`load_selected_queue`），即仍理解一部分 feature/queue 语义；virtqueue 消费与设备语义仍在服务 VM。后续应把该部分下沉到服务 VM，或改为不解析的异步共享页协议；在完成前不得把本实现宣称为完全满足「核心不解析语义」。共享页属性/权限/失败语义的证据见 AOU-020、AOU-022。
+
 ## ADR-005：语言与工具链——Rust（no_std）+ Ferrocene 合格子集 + 明确 panic 策略
 + **状态**：已裁决（核心禁 alloc；Miri/Kani 范围已限定）
 + **摘要**：核心只用 no_std 且禁用动态分配，内存全部静态分配/池化——项目决策（简化 TCB 与认证证据），不是 Ferrocene 限制；服务 VM 与 guest 不受限。

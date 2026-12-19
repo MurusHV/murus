@@ -22,6 +22,8 @@
 //! Parse and I/O failures use `PARSE` and `IO`; validator failures carry the
 //! validator's numeric code.
 
+mod dtb;
+
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -338,6 +340,7 @@ pub fn load(config_path: &Path, stub: Option<&Path>) -> Result<Loaded, Error> {
     );
     let version = opt_u64(hyper, "version", "hypervisor", CONFIG_VERSION as u64)? as u32;
     let smp = opt_bool(hyper, "smp", false)?;
+    let sa004_test = opt_bool(hyper, "sa004_test", false)?;
 
     let mem = root
         .get("memory")
@@ -427,6 +430,7 @@ pub fn load(config_path: &Path, stub: Option<&Path>) -> Result<Loaded, Error> {
                 descriptor_base,
                 boot_group,
                 executable,
+                dtb: &[],
             },
             payload,
             pre_wrapped,
@@ -592,6 +596,7 @@ pub fn load(config_path: &Path, stub: Option<&Path>) -> Result<Loaded, Error> {
         ram_base,
         ram_size,
         smp,
+        sa004_test,
         vms: vm_static,
         irq_routes: irq_static,
         virtio: virtio_static,
@@ -677,6 +682,25 @@ pub fn generate_code(config: &Config, image_files: &[PathBuf]) -> String {
             path.display().to_string()
         ));
     }
+    // DTBs are generated here, at host build time, and embedded as const
+    // bytes. The runtime only copies the slice into the guest partition.
+    for (i, vm) in config.vms.iter().enumerate() {
+        let mut dtb = Vec::new();
+        if vm.kind == VmKind::Linux {
+            let mut buf = [0u8; dtb::FDT_MAX_SIZE];
+            let size = dtb::build_linux_dtb(config, i, &mut buf)
+                .expect("validated config must produce a guest DTB");
+            dtb.extend_from_slice(&buf[..size]);
+        }
+        s.push_str(&format!("pub static MURUS_DTB_{i}: &[u8] = &["));
+        for (n, b) in dtb.iter().enumerate() {
+            if n % 16 == 0 {
+                s.push_str("\n    ");
+            }
+            s.push_str(&format!("{:#04x}, ", b));
+        }
+        s.push_str("\n];\n");
+    }
     s.push_str(&format!(
         "pub static MURUS_VMS: [murus_hv_core::config::VmConfig; {}] = [\n",
         config.vms.len()
@@ -687,7 +711,7 @@ pub fn generate_code(config: &Config, image_files: &[PathBuf]) -> String {
             VmKind::Linux => "murus_hv_core::config::VmKind::Linux",
         };
         s.push_str(&format!(
-            "    murus_hv_core::config::VmConfig {{ name: {:?}, kind: {}, vcpus: {}, pcpu: {}, safety: {}, ram_base: {:#x}, ram_size: {:#x}, image: MURUS_IMAGE_{i}, entry_offset: {:#x}, load_offset: {:#x}, uart_base: {:#x}, uart_irq: {}, descriptor_base: {:#x}, boot_group: {}, executable: {} }},\n",
+            "    murus_hv_core::config::VmConfig {{ name: {:?}, kind: {}, vcpus: {}, pcpu: {}, safety: {}, ram_base: {:#x}, ram_size: {:#x}, image: MURUS_IMAGE_{i}, entry_offset: {:#x}, load_offset: {:#x}, uart_base: {:#x}, uart_irq: {}, descriptor_base: {:#x}, boot_group: {}, executable: {}, dtb: MURUS_DTB_{i} }},\n",
             vm.name, kind, vm.vcpus, vm.pcpu, vm.safety, vm.ram_base, vm.ram_size,
             vm.entry_offset, vm.load_offset, vm.uart_base, vm.uart_irq, vm.descriptor_base,
             vm.boot_group, vm.executable
@@ -782,8 +806,14 @@ pub fn generate_code(config: &Config, image_files: &[PathBuf]) -> String {
     s.push_str("];\n");
 
     s.push_str(&format!(
-        "pub static MURUS_CONFIG: murus_hv_core::config::Config = murus_hv_core::config::Config {{\n    name: {:?},\n    version: {},\n    hash: {:#x},\n    ram_base: {:#x},\n    ram_size: {:#x},\n    smp: {},\n    vms: &MURUS_VMS,\n    irq_routes: &MURUS_IRQ_ROUTES,\n    virtio: &MURUS_VIRTIO,\n    mmio: &MURUS_MMIO,\n    tdm: &MURUS_TDM,\n    boot_groups: &MURUS_BOOT_GROUPS,\n}};\n",
-        config.name, config.version, config.hash, config.ram_base, config.ram_size, config.smp
+        "pub static MURUS_CONFIG: murus_hv_core::config::Config = murus_hv_core::config::Config {{\n    name: {:?},\n    version: {},\n    hash: {:#x},\n    ram_base: {:#x},\n    ram_size: {:#x},\n    smp: {},\n    sa004_test: {},\n    vms: &MURUS_VMS,\n    irq_routes: &MURUS_IRQ_ROUTES,\n    virtio: &MURUS_VIRTIO,\n    mmio: &MURUS_MMIO,\n    tdm: &MURUS_TDM,\n    boot_groups: &MURUS_BOOT_GROUPS,\n}};\n",
+        config.name,
+        config.version,
+        config.hash,
+        config.ram_base,
+        config.ram_size,
+        config.smp,
+        config.sa004_test
     ));
 
     // Suppress unused warnings for empty generated arrays and imports.

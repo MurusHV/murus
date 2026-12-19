@@ -10,12 +10,14 @@
 //! afterwards via [`hv_sync_handler`] / [`hv_irq_handler`].
 
 use crate::arch;
-use crate::config::{self, ConfigError};
+use crate::config::{self, ConfigError, VmKind};
+const FDT_MAX_SIZE: usize = 8192;
 use crate::image;
 use crate::partition::Access;
 use crate::platform::{El2Irq, Platform};
 use crate::scheduler::Scheduler;
 use crate::stage2::{Stage2Builder, Stage2Region, MAX_REGIONS, STAGE2_SIZE};
+use crate::vgic_mmio::{GicState, GIC_DIST_BASE, GIC_DIST_SIZE, GIC_REDIST_BASE, GIC_REDIST_SIZE};
 use crate::vm::{GuestContext, Vm, VmId};
 use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -98,6 +100,23 @@ unsafe fn pending_ptr(index: usize) -> *mut crate::vgic::PendingQueue {
     }
 }
 
+/// Per-VM emulated GICv3 distributor/redistributor state. Only Linux guests
+/// traverse the trapped GICD/GICR windows; the array is BSS zero-initialized
+/// and each element is mutated only by its owning core.
+static mut GIC_STATES: [GicState; MAX_VMS] = [const { GicState::new() }; MAX_VMS];
+
+/// Returns the emulated GIC state of VM `index`.
+///
+/// # Safety
+/// `index < MAX_VMS` and called on the core that owns the VM.
+unsafe fn gic_state_ptr(index: usize) -> *mut GicState {
+    unsafe {
+        core::ptr::addr_of_mut!(GIC_STATES)
+            .cast::<GicState>()
+            .add(index)
+    }
+}
+
 /// Set once any guest fault is observed; test runs turn this into exit code 4.
 static FAULTED: AtomicBool = AtomicBool::new(false);
 
@@ -155,7 +174,7 @@ unsafe fn hv_ptr() -> *mut Hypervisor {
 ///
 /// # Safety
 /// Only valid after [`run`] has written the `platform` field.
-unsafe fn platform() -> &'static dyn Platform {
+pub(crate) unsafe fn platform() -> &'static dyn Platform {
     unsafe { *core::ptr::addr_of!((*hv_ptr()).platform) }
 }
 
@@ -178,6 +197,18 @@ unsafe fn vm_ptr(index: usize) -> *mut Vm {
 /// `index` must refer to an initialized VM slot.
 unsafe fn vm_ref(index: usize) -> &'static Vm {
     unsafe { &*vm_ptr(index) }
+}
+
+/// Returns whether VM `index` has halted via PSCI CPU_OFF/SYSTEM_OFF.
+pub(crate) fn vm_is_halted(index: usize) -> bool {
+    if index >= MAX_VMS {
+        return true;
+    }
+    // SAFETY: `index < MAX_VMS`; `vm_ptr` returns null for an unused slot.
+    unsafe {
+        let vm = vm_ptr(index);
+        vm.is_null() || (*vm).halted
+    }
 }
 
 /// Returns a mutable pointer to core `core`'s scheduler.
@@ -254,6 +285,14 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
         platform.exit(6);
     }
 
+    // Virtio register pages must be initialized before any stage-2 table is
+    // built, because those tables map the backing page physical address.
+    unsafe { crate::virtio::init(config) };
+    let service_index = config
+        .vms
+        .iter()
+        .position(|vm| vm.kind == VmKind::Linux && vm.name == "service");
+
     platform.puts("[Murus] config name=\"");
     platform.puts(config.name);
     platform.puts("\" hash=");
@@ -314,24 +353,50 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
             }
         };
 
-        // Load the payload into the VM's partition at the configured offset.
+        let linux = vm_cfg.kind == VmKind::Linux;
+        let mut dtb_addr = 0u64;
+        let dtb_size = if linux {
+            if vm_cfg.dtb.is_empty() || vm_cfg.dtb.len() > FDT_MAX_SIZE {
+                platform.puts("[Murus] config error: missing build-time DTB\n");
+                platform.exit(6);
+            }
+            if vm_cfg.load_offset + info.payload.len() as u64 > partition.size - FDT_MAX_SIZE as u64
+            {
+                platform.puts("[Murus] config error: Linux image overlaps DTB\n");
+                platform.exit(6);
+            }
+            dtb_addr = partition.base + partition.size - FDT_MAX_SIZE as u64;
+            vm_cfg.dtb.len()
+        } else {
+            0
+        };
+
+        // Load the payload (and, for Linux, the generated device tree) into
+        // the VM's partition.
         unsafe {
             core::ptr::copy_nonoverlapping(
                 info.payload.as_ptr(),
                 (partition.base + vm_cfg.load_offset) as *mut u8,
                 info.payload.len(),
             );
+            if dtb_size != 0 {
+                core::ptr::copy_nonoverlapping(vm_cfg.dtb.as_ptr(), dtb_addr as *mut u8, dtb_size);
+            }
         }
 
-        // Populate the boot descriptor page.
-        unsafe {
-            let desc = vm_cfg.descriptor_base as *mut u64;
-            core::ptr::write_volatile(desc.add(0), BOOT_INFO_MAGIC);
-            core::ptr::write_volatile(desc.add(1), index as u64);
-            core::ptr::write_volatile(desc.add(2), partition.counter_addr());
-            core::ptr::write_volatile(desc.add(3), partition.ipc_addr());
-            core::ptr::write_volatile(desc.add(4), vm_cfg.uart_base);
-            core::ptr::write_volatile(desc.add(5), partition.guest_stack_addr());
+        // Populate the boot descriptor page for bare-metal images. A Linux
+        // kernel does not use the Murus descriptor and is entered with x0
+        // pointing at its device tree instead.
+        if !linux {
+            unsafe {
+                let desc = vm_cfg.descriptor_base as *mut u64;
+                core::ptr::write_volatile(desc.add(0), BOOT_INFO_MAGIC);
+                core::ptr::write_volatile(desc.add(1), index as u64);
+                core::ptr::write_volatile(desc.add(2), partition.counter_addr());
+                core::ptr::write_volatile(desc.add(3), partition.ipc_addr());
+                core::ptr::write_volatile(desc.add(4), vm_cfg.uart_base);
+                core::ptr::write_volatile(desc.add(5), partition.guest_stack_addr());
+            }
         }
 
         // Build this VM's stage-2 table: RAM, trapped 2 MiB UART window,
@@ -364,6 +429,26 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
             Access::None,
             false,
         ));
+        if linux {
+            // A Linux guest programs the GICv3 distributor and redistributor
+            // through MMIO; trap both windows to the EL2 emulator.
+            push(Stage2Region::new(
+                GIC_DIST_BASE,
+                GIC_DIST_BASE,
+                GIC_DIST_SIZE,
+                0b0000,
+                Access::None,
+                false,
+            ));
+            push(Stage2Region::new(
+                GIC_REDIST_BASE,
+                GIC_REDIST_BASE,
+                GIC_REDIST_SIZE,
+                0b0000,
+                Access::None,
+                false,
+            ));
+        }
         for mmio in config.mmio {
             if mmio.vm as usize == index {
                 push(Stage2Region::new(
@@ -376,15 +461,58 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
                 ));
             }
         }
-        for dev in config.virtio {
-            if dev.vm as usize == index {
+        // Vent backends need a view of the peer VM's queue memory. The M3
+        // service VM is trusted: map every other Linux VM's RAM into it at the
+        // same IPA. This is deliberately narrower than a general IPC channel.
+        if Some(index) == service_index {
+            for (peer_index, peer) in config.vms.iter().enumerate() {
+                if peer_index == index || peer.kind != VmKind::Linux {
+                    continue;
+                }
+                push(Stage2Region::new(
+                    peer.ram_base,
+                    peer.ram_base,
+                    peer.ram_size,
+                    0b1111,
+                    Access::ReadWrite,
+                    false,
+                ));
+            }
+        }
+        for (dev_index, dev) in config.virtio.iter().enumerate() {
+            let page = crate::virtio::page_pa(dev_index);
+            let (owner_access, device) = crate::config::virtio_stage2_attributes(false, false);
+            let (service_access, _) = crate::config::virtio_stage2_attributes(true, false);
+            let (alias_access, _) = crate::config::virtio_stage2_attributes(true, true);
+            if Some(index) == service_index {
+                // Backend view: writable Device mapping. Direct writes update
+                // the shared page. The read-only alias is the notification
+                // path: writes trap and are forwarded to the owner as an IRQ.
                 push(Stage2Region::new(
                     dev.reg_base,
-                    dev.reg_base,
+                    page,
                     dev.reg_size,
                     0b0000,
-                    Access::None,
-                    false,
+                    service_access,
+                    device,
+                ));
+                push(Stage2Region::new(
+                    crate::config::virtio_alias_base(dev.reg_base),
+                    page,
+                    dev.reg_size,
+                    0b0000,
+                    alias_access,
+                    device,
+                ));
+            } else if dev.vm as usize == index {
+                // Frontend view: read-only Device mapping; every write traps.
+                push(Stage2Region::new(
+                    dev.reg_base,
+                    page,
+                    dev.reg_size,
+                    0b0000,
+                    owner_access,
+                    device,
                 ));
             }
         }
@@ -407,18 +535,20 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
         }
 
         let entry = partition.base + vm_cfg.entry_offset;
+        let x0 = if linux {
+            dtb_addr
+        } else {
+            vm_cfg.descriptor_base
+        };
         let vm = Vm {
             id,
             partition,
-            context: GuestContext::new_entry(
-                entry,
-                vm_cfg.descriptor_base,
-                partition.guest_stack_addr(),
-            ),
+            context: GuestContext::new_entry(entry, x0, partition.guest_stack_addr()),
             halted: false,
             cntvoff: platform.read_cntpct(),
         };
         unsafe {
+            (*gic_state_ptr(index)).reset();
             let vms = core::ptr::addr_of_mut!((*hv).vms).cast::<Option<Vm>>();
             core::ptr::write_volatile(vms.add(index), Some(vm));
         }
@@ -585,6 +715,59 @@ unsafe fn emulate_uart(ctx: *mut GuestContext, esr: u64) -> bool {
     }
 }
 
+/// Emulates a trapped access to the current Linux VM's GICD/GICR windows.
+///
+/// The register state lives in [`GIC_STATES`]; only single-instruction loads
+/// and stores are handled (ESR_EL2.ISV must be set). Returns `false` for any
+/// address outside the emulated windows or for an undecodable access.
+///
+/// # Safety
+/// `ctx` must be the saved context of the current VM at EL2.
+unsafe fn emulate_gic(ctx: *mut GuestContext, esr: u64) -> bool {
+    unsafe {
+        let core = arch::sysregs::current_core();
+        let current = sched_ref(core).current();
+        let far = arch::sysregs::read_far_el2();
+        let hpfar = arch::sysregs::read_hpfar_el2();
+        let ipa = ((hpfar & 0x0000_0FFF_FFFF_FFF0) << 8) | (far & 0xFFF);
+        let in_dist = (GIC_DIST_BASE..GIC_DIST_BASE + GIC_DIST_SIZE).contains(&ipa);
+        let in_redist = (GIC_REDIST_BASE..GIC_REDIST_BASE + GIC_REDIST_SIZE).contains(&ipa);
+        if !in_dist && !in_redist {
+            return false;
+        }
+        if (esr >> 24) & 1 == 0 {
+            return false;
+        }
+        let size = 1usize << ((esr >> 22) & 0x3);
+        let is_write = (esr >> 6) & 1 == 1;
+        let srt = ((esr >> 16) & 0x1F) as usize;
+        if is_write {
+            let value = if srt == 31 { 0 } else { (*ctx).x[srt] };
+            (*gic_state_ptr(current.index())).write(ipa, size, value);
+        } else {
+            let loaded = (*gic_state_ptr(current.index())).read(ipa, size);
+            if srt < 31 {
+                (*ctx).x[srt] = loaded;
+            }
+        }
+        (*ctx).pc = (*ctx).pc.wrapping_add(4);
+        true
+    }
+}
+
+/// Whether guest `id` has enabled `intid` in its GIC. Bare-metal guests do not
+/// program the emulated distributor; for them the hypervisor keeps the earlier
+/// M2 behavior of delivering the virtual timer unconditionally.
+fn guest_irq_enabled(id: VmId, intid: u32) -> bool {
+    // SAFETY: `platform()` is initialized before any trap and lives for boot.
+    let config = unsafe { platform() }.config();
+    if config.vms[id.index()].kind != VmKind::Linux {
+        return true;
+    }
+    // SAFETY: `id` is a valid VM index and its GIC state lives for the VM.
+    unsafe { (*gic_state_ptr(id.index())).irq_enabled(intid) }
+}
+
 /// Emulates a trapped `MRS` of an ID register (TID3 trap): PFR0 is sanitized to
 /// hide FP/SIMD, other trapped ID registers read as zero for now.
 ///
@@ -723,12 +906,20 @@ unsafe fn handle_psci(ctx: *mut GuestContext, id: u64) -> u64 {
 unsafe fn reset_vm(index: usize) {
     unsafe {
         let p = platform();
-        let vm_cfg = &p.config().vms[index];
+        let config = p.config();
+        let vm_cfg = &config.vms[index];
+        let linux = vm_cfg.kind == VmKind::Linux;
         let partition = vm_cfg.partition();
         let words = (partition.size / 8) as usize;
         let ptr = partition.base as *mut u64;
         for i in 0..words {
             core::ptr::write_volatile(ptr.add(i), 0);
+        }
+        let mut dtb_addr = 0u64;
+        let mut dtb_size = 0usize;
+        if linux {
+            dtb_addr = partition.base + partition.size - FDT_MAX_SIZE as u64;
+            dtb_size = core::cmp::min(vm_cfg.dtb.len(), FDT_MAX_SIZE);
         }
         if let Ok(info) = image::validate(vm_cfg.image) {
             core::ptr::copy_nonoverlapping(
@@ -736,20 +927,30 @@ unsafe fn reset_vm(index: usize) {
                 (partition.base + vm_cfg.load_offset) as *mut u8,
                 info.payload.len(),
             );
+            if dtb_size != 0 {
+                core::ptr::copy_nonoverlapping(vm_cfg.dtb.as_ptr(), dtb_addr as *mut u8, dtb_size);
+            }
         }
-        let desc = vm_cfg.descriptor_base as *mut u64;
-        core::ptr::write_volatile(desc.add(0), BOOT_INFO_MAGIC);
-        core::ptr::write_volatile(desc.add(1), index as u64);
-        core::ptr::write_volatile(desc.add(2), partition.counter_addr());
-        core::ptr::write_volatile(desc.add(3), partition.ipc_addr());
-        core::ptr::write_volatile(desc.add(4), vm_cfg.uart_base);
-        core::ptr::write_volatile(desc.add(5), partition.guest_stack_addr());
+        if !linux {
+            let desc = vm_cfg.descriptor_base as *mut u64;
+            core::ptr::write_volatile(desc.add(0), BOOT_INFO_MAGIC);
+            core::ptr::write_volatile(desc.add(1), index as u64);
+            core::ptr::write_volatile(desc.add(2), partition.counter_addr());
+            core::ptr::write_volatile(desc.add(3), partition.ipc_addr());
+            core::ptr::write_volatile(desc.add(4), vm_cfg.uart_base);
+            core::ptr::write_volatile(desc.add(5), partition.guest_stack_addr());
+        }
         let entry = partition.base + vm_cfg.entry_offset;
+        let x0 = if linux {
+            dtb_addr
+        } else {
+            vm_cfg.descriptor_base
+        };
         let vm = &mut *vm_ptr(index);
-        vm.context =
-            GuestContext::new_entry(entry, vm_cfg.descriptor_base, partition.guest_stack_addr());
+        vm.context = GuestContext::new_entry(entry, x0, partition.guest_stack_addr());
         vm.halted = false;
         vm.cntvoff = p.read_cntpct();
+        (*gic_state_ptr(index)).reset();
     }
 }
 
@@ -768,10 +969,26 @@ unsafe fn inject_vtimer_if_needed(id: VmId) {
     let pending = unsafe { &mut *pending_ptr(id.index()) };
     // Drain interrupts queued while every LR was occupied (M2 overflow queue).
     while let Some(intid) = pending.peek() {
-        if !unsafe { arch::sysregs::vgic_inject_virtual(intid, 0xA0) } {
+        if !guest_irq_enabled(id, intid)
+            || !unsafe { arch::sysregs::vgic_inject_virtual(intid, 0xA0) }
+        {
             break;
         }
         let _ = pending.pop();
+    }
+    // A virtio backend event was posted by another core. Inject it into this
+    // VM's LR on its own core; if its GIC has not enabled the SPI yet, queue it
+    // rather than dropping the event.
+    let virtio_intid = crate::virtio::take_pending(id.index());
+    if virtio_intid != 0
+        && (!guest_irq_enabled(id, virtio_intid)
+            || !unsafe { arch::sysregs::vgic_inject_virtual(virtio_intid, 0xA0) })
+        && !pending.push(virtio_intid)
+    {
+        crate::virtio::request_irq(id.index(), virtio_intid);
+    }
+    if !guest_irq_enabled(id, arch::sysregs::VGIC_VTIMER_INTID) {
+        return;
     }
     let ctx = &vm.context;
     if ctx.cntv_ctl_el0 & 0x3 != 0x1 {
@@ -807,6 +1024,17 @@ pub unsafe extern "C" fn hv_sync_handler(ctx: *mut GuestContext) -> ! {
         let core = arch::sysregs::current_core();
 
         if ec == 0x24 && emulate_uart(ctx, esr) {
+            el2_nesting_leave();
+            arch::context::restore_sysregs(&*ctx);
+            arch::context::restore_and_eret(ctx);
+        }
+        if ec == 0x24 && emulate_gic(ctx, esr) {
+            el2_nesting_leave();
+            arch::context::restore_sysregs(&*ctx);
+            arch::context::restore_and_eret(ctx);
+        }
+        let current = sched_ref(core).current();
+        if ec == 0x24 && crate::virtio::emulate(ctx, esr, current, platform().config()) {
             el2_nesting_leave();
             arch::context::restore_sysregs(&*ctx);
             arch::context::restore_and_eret(ctx);
@@ -996,6 +1224,22 @@ fn halt() -> ! {
     }
 }
 
+/// In `test-run` every switch is logged for deterministic CI assertions. A
+/// production build keeps the first few lines for observability and then goes
+/// quiet: one line per scheduler tick floods the UART and stalls TCG guests.
+fn should_log_switch() -> bool {
+    #[cfg(feature = "test-run")]
+    {
+        return true;
+    }
+    #[cfg(not(feature = "test-run"))]
+    {
+        use core::sync::atomic::{AtomicU32, Ordering};
+        static SWITCH_LOGS: AtomicU32 = AtomicU32::new(0);
+        SWITCH_LOGS.fetch_add(1, Ordering::Relaxed) < 64
+    }
+}
+
 /// Switches to the next live VM on this core and ERETs into it.
 ///
 /// # Safety
@@ -1018,23 +1262,25 @@ unsafe fn switch_next(core: usize) -> ! {
             core::ptr::read_volatile(vm_ref(from.index()).partition.counter_addr() as *const u64);
         let cntpct = p.read_cntpct();
         let (reload_before, reload_after) = *last_reload_ptr(core);
-        log_lock();
-        p.puts("[switch ");
-        put_dec(p, sched.rounds() + 1);
-        p.puts("] core=");
-        put_dec(p, core as u64);
-        p.puts(" vm=");
-        put_dec(p, from.index() as u64);
-        p.puts(" counter=");
-        put_dec(p, from_counter);
-        p.puts(" cntpct=");
-        put_hex(p, cntpct);
-        p.puts(" reload=");
-        put_hex(p, reload_before);
-        p.puts("..");
-        put_hex(p, reload_after);
-        p.putc(b'\n');
-        log_unlock();
+        if should_log_switch() {
+            log_lock();
+            p.puts("[switch ");
+            put_dec(p, sched.rounds() + 1);
+            p.puts("] core=");
+            put_dec(p, core as u64);
+            p.puts(" vm=");
+            put_dec(p, from.index() as u64);
+            p.puts(" counter=");
+            put_dec(p, from_counter);
+            p.puts(" cntpct=");
+            put_hex(p, cntpct);
+            p.puts(" reload=");
+            put_hex(p, reload_before);
+            p.puts("..");
+            put_hex(p, reload_after);
+            p.putc(b'\n');
+            log_unlock();
+        }
 
         let to = sched.pick_next_live(|id| vm_ref(id.index()).halted);
         let Some(to) = to else {

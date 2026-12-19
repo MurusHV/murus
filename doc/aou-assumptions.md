@@ -92,9 +92,11 @@
 
 ---
 
-## AOU-013 guest FP/SIMD 采用 deny-and-hide 策略（M1 定稿）
+## AOU-013 guest FP/SIMD 采用 deny-and-hide 策略（M1 定稿；M3 retired）
 
-**假设**：M1 不实现 `V0–V31/FPCR/FPSR` 的保存/恢复，也不做 `CPTR_EL2.TFP` 首次访问后的懒保存；而是对 guest **隐藏 FP/SIMD/SVE 实现并拒绝访问**。具体为：`CPTR_EL2.TFP=1`、`CPTR_EL2.TZ=1` 使 guest 的 FP/SIMD/SVE 访问陷入 EL2；guest 可见的 `ID_AA64PFR0_EL1` 中 FP（bits 16..19）、AdvSIMD（bits 20..23）、SVE（bits 32..35）报告为 0（无实现）；陷入的指令按非法/不可用异常处理，作为 guest fault 终止该 VM。
+**状态**：**retired**（Phase 1 M3）。被 AOU-019（guest FP/SIMD 直通）取代；历史内容保留如下。
+
+**历史假设**：M1 不实现 `V0–V31/FPCR/FPSR` 的保存/恢复，也不做 `CPTR_EL2.TFP` 首次访问后的懒保存；而是对 guest **隐藏 FP/SIMD/SVE 实现并拒绝访问**。具体为：`CPTR_EL2.TFP=1`、`CPTR_EL2.TZ=1` 使 guest 的 FP/SIMD/SVE 访问陷入 EL2；guest 可见的 `ID_AA64PFR0_EL1` 中 FP（bits 16..19）、AdvSIMD（bits 20..23）、SVE（bits 32..35）报告为 0（无实现）；陷入的指令按非法/不可用异常处理，作为 guest fault 终止该 VM。
 
 **为什么选择此策略**：项目硬门禁 `tools/fp-audit.sh` 要求 hypervisor EL2 可执行段 0 条 FP/SIMD/SVE 指令（包括自动向量化的 `memcpy`/`memset` 和内联向量汇编码）。在 EL2 不执行任何 FP/SIMD 指令的约束下，无法读取/写入 guest 的 `V0–V31/FPCR/FPSR` 来完成保存/恢复；因此 M1 选择 deny-and-hide（相对于 prompt 中「保存/恢复或 TFP 懒保存」的第三种、但与 fp-audit 硬门禁一致的实现）。当前 stub guest 不使用 FP，Linux/Android guest 若需要 FP/SIMD 支持，需在 M2/M3 重新评估（例如放宽 fp-audit 的 EL2 FP 禁用约束并实现完整上下文，或在服务 VM 之外另设策略）；在本变更前，guest 看到的 ID 与实际能力一致，不谎报。
 
@@ -199,6 +201,46 @@
 **为什么成立**：M2 stub 用 HVC 与 SMC 各探测 PSCI VERSION；QEMU `cortex-a72` 在 EL2 下 HVC/SMC 的 ELR 语义不同（实测缺 SMC PC 推进时 guest 卡死）。多 vCPU/CPU_ON 次级 vCPU 目前不调度，故返回明确的 PSCI 错误码而不是假装成功。
 
 **证据 ID**：`EVID-GUEST-PSCI-SUBSET`（M2：每个 VM 日志出现 `psci` 与 `smc`，`make test-run` 通过）
+
+---
+
+## AOU-019 guest FP/SIMD 直通与静态绑定前提（M3）
+
+**假设**：M3 Linux guest 的 EL1/EL0 直接使用 FP/SIMD；hypervisor 将 `CPTR_EL2.TFP/TZ` 置 0（`CPTR_EL2_INIT = 0`），不再对 guest FP 访问做 deny-and-hide。EL2 自身仍不执行任何 FP/SIMD 指令（`tools/fp-audit.sh` 0 命中）。当前每个物理核只运行一个 VM（或同一 VM 的 vCPU），因此无需在 VM 间保存/恢复 V0–V31/FPCR/FPSR；一旦启用跨核迁移、多 VM 分时共享同一核或 vCPU 调度，必须补完整 FP 上下文保存/恢复后才能继续依赖本假设。
+
+**为什么选择**：Linux 内核与用户态（busybox/net tools/vsock 测试）需要 FP/SIMD；M3 的静态 1:1 绑定下物理核的 FP 状态天然属于唯一 VM。与 M1 的 deny-and-hide 相比，本策略放宽了 guest 能力，但仍保持 EL2 不碰 FP 的硬门禁。**这不是完整虚拟化 FP 上下文的验收**；M4/M5 多 VM/TDM 前必须重新评估。
+
+**证据 ID**：`EVID-M3-FP-DIRECT`（M3：`tools/fp-audit.sh` 0 命中；Linux guest 正常运行；`make test-m3` PASS）
+
+---
+
+## AOU-020 virtio 共享寄存器页的所有权与 Device 属性（M3）
+
+**假设**：每个 virtio-mmio 设备共享页在 owner stage-2 只读、在服务 VM canonical 视图可写、在服务 VM alias 视图只读，其余 VM 不映射；三处均为 Device-nGnRnE。`config::virtio_stage2_attributes(service, alias)` 是主机侧静态断言入口（owner=(ReadOnly,Device)、service canonical=(ReadWrite,Device)、service alias=(ReadOnly,Device)），`boot.rs` 用其构建 stage-2。EL2 把 owner 写应用到共享页并把结果暴露给服务 VM；服务 VM 通过 alias 写 `InterruptStatus` 触发 owner IRQ。当前 M3 最小实现允许 EL2 镜像 feature/queue 寄存器（见 ADR-004 实现备注的已知偏差）。
+
+**为什么选择**：满足 SA-004-1/3 的权限与 cache/ordering 要求，同时让 Linux virtio 驱动在无 host PCIe/SMMU 的 M3 能用标准 virtio-mmio 启动。
+
+**证据 ID**：`EVID-M3-VIRTIO-ATTR`（`virtio_stage2_attributes_are_device_and_read_only_for_frontends`）与 `EVID-SA004-1`（M3 `tools/test-m3.py sa004` 的 50 次 ping 压测 PASS）。
+
+---
+
+## AOU-021 主机侧 DTB 与 GICD/GICR 模拟（M3）
+
+**假设**：Linux 的 DTB 由 host 构建工具 `config-tool/src/dtb.rs` 生成并作为 `MURUS_DTB_<n>` const 嵌入镜像，运行时只拷贝、不解析；Linux 入口 x0 指向分区顶部 DTB 页，guest 不再需要入口描述符。GICD/GICR 地址在 Linux stage-2 中 trap 到 EL2，由 `vgic_mmio.rs` 以每 VM 状态模拟最小 GICv3 分布式/重分发寄存器；GICv3 探测和 vGIC 注入配合完成中断交付。此假设覆盖 M3 QEMU 的 Linux 启动，不代表宿主 PCIe/SMMU（M4）已实现。
+
+**为什么选择**：满足 prompt 的「DTB 在 host 构建期生成」与 Linux 对 GICv3 的初始化要求，同时保持运行时无 TOML/DTB 解析依赖。
+
+**证据 ID**：`EVID-M3-BOOT`（M3：Linux 日志显示 GICv3 988 SPIs / 16 PPIs、`ttyAMA0`、rootfs 挂载；`tools/test-m3.py normal` PASS）。
+
+---
+
+## AOU-022 服务 VM 后端停机时的 virtio 写失败语义（M3）
+
+**假设**：服务 VM 处于 halted 状态时，owner 对 virtio 寄存器的写（status=0 复位除外）由 EL2 直接丢弃并累加 `VIRTIO_DROPPED`；首次丢弃打印一次 `[Murus] virtio write dropped: service backend halted`；guest 应依靠驱动超时/设备复位恢复。服务 VM 停机后其共享页映射仍保留，允许 guest 完成 status=0 复位。该简化语义覆盖 SA-004-2 的「服务未就绪/崩溃时确定失败」，不实现跨 VM 重试状态机；服务 VM 的后端进程崩溃（而非整 VM halt）目前由 guest 侧超时观察，尚无独立的崩溃检测回调。
+
+**为什么选择**：M3 目标是最小可验证的失败路径，避免把可恢复的重试状态机引入 TCB；`tools/test-m3.py sa004` 已覆盖服务 VM 45s `poweroff -f` 后的 drop 日志与 guest 存活。
+
+**证据 ID**：`EVID-SA004-2`（M3：guest 输出 `service halt observed`、`guest still alive`，EL2 输出 drop 日志）。
 
 ---
 

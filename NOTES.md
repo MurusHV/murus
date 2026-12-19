@@ -90,3 +90,13 @@ b.ne not_el2       // 非 EL2 → 打印错误 + 停机
 * **验证**：`make test-run` PASS（出现 `[vgic maint]`、三核 `[switch]` 行、每 VM `psci`/`smc`/`guest`/`vtimer`）；`make test-inject` 与 `make test-inject-nested` PASS；host `murus-hv-core` 与 `murus-config` 测试、21 doctest、交叉/主机 clippy、`tools/fp-audit.sh`（0 命中）、`python3 tools/unsafe_check.py`（160 处集合相等）。
 * **已知缺口**：vGIC 优先级/抢占、SPI/SGI 注入、多 vCPU/CPU_ON 次级 vCPU 未实现；虚拟 UART 中断未接；M3 Linux/DTB/virtio 未开始。
 
+
+## 7. Phase 1 M3 实现记录（2026-12）
+
+* **主机侧 DTB**：`crates/config-tool/src/dtb.rs` 在构建期按 `VmKind::Linux` 生成每个 Linux VM 的扁平设备树，`config-tool` 写入 `MURUS_DTB_<n>` 的 const 字节数组；运行时 `crates/hv-core/src/fdt.rs` 只做拷贝，不解析 DTB。Linux 入口 `x0` 指向分区顶部的 DTB 页（`FDT_MAX_SIZE=8192`，位于 `partition.top - 0x2000`），不再写入口描述符。DT 含 GICv3、虚拟定时器 PPI 27、PL011（含 `arm,primecell-periphid`、时钟、IRQ+32）与 virtio-mmio 节点；属性与 stage-2 由 M3 测试验证。
+* **GICv3 陷阱**：`crates/hv-core/src/vgic_mmio.rs` 提供每 VM 的 GICD/GICR 状态机；GICD（0x08000000/0x10000）与 GICR（0x080a0000/0x20000）在 Linux stage-2 中被 trap，EL2 按 MMIO 写/读模拟最小寄存器集，使 Linux 的 GICv3 初始化与 vGIC 运行；`vgic.rs` 继续负责 LR 注入、维护中断和虚拟定时器。AOU-024。
+* **virtio-mmio 链**：`crates/hv-core/src/virtio.rs` 为每个配置设备分配 4 KiB 共享页（`VIRTIO_PAGES`）。owner 以 ReadOnly 映射，服务 VM 以 canonical ReadWrite + `virtio_alias_base()`（+0x01000000）ReadOnly alias 映射，所有映射 Device-nGnRnE（`config::virtio_stage2_attributes` 主机单测）。服务 VM 在 canonical 视图写设备语义，经 alias 写 `InterruptStatus` 通知 owner；owner 的写由 EL2 应用到共享页并按队列/feature 状态机处理。服务 VM 停机时 owner 写被丢弃并计数，但允许写 status=0 复位。
+* **Linux/service VM**：ADAS Linux 以 `root=/dev/vda` 挂载 ext2 rootfs，init 用 `murus.role=service` 区分角色；服务 VM 从 initramfs 运行 `murus-service`（静态 C 后端），经 `/dev/mem` 映射共享页与 peer RAM，提供 blk/net/vsock 的内部后端（RAM disk、loopback、文件/echo）。内核启用 `DEVMEM=y, STRICT_DEVMEM=n`（仅测试后端需要）与 GIC/PSCI/PL011/VIRTIO/VSOCKETS。
+* **FP/SIMD**：M3 起 `CPTR_EL2=0`，guest Linux 直接使用 FP/SIMD；EL2 本身仍不执行 FP/SIMD（`fp-audit` 0 命中）。当前依赖静态 1:1 绑定保证每个物理核只有一个 VM；完整 save/restore 仍是后续项（AOU-019）。
+* **验证**：`tools/test-m3.py normal` 断言三方 VM 启动、rootfs 挂载、net/vsock 测试；`sa004` 断言 `[adas] SA-004-1 stress: PASS`、`[adas] SA-004-2 service halt observed`、`[Murus] virtio write dropped: service backend halted`、`[adas] SA-004-2 guest still alive`、`[adas] SA-004-3 unauthorized alias write` 与预期 `[Murus] guest fault vm1`。证据：`EVID-M3-BOOT`、`EVID-SA004-1/2/3`。主机测试 21 个，交叉构建、`make test-run/test-inject`、`fp-audit`、`unsafe_check`（177 处集合相等）保持通过；CI 新增 `m3-end-to-end` job（检出 guests/service-vm、构建 Linux 工件后跑 normal/sa004）。
+* **已知缺口**：EL2 当前仍解释 virtio feature/queue 寄存器以维护共享页（与 ADR-004「核心不解析语义」的偏差，见 ADR-004 实现备注）；服务 VM 的后端故障恢复仅覆盖停机丢弃；尚未接入宿主 PCIe/SMMU（M4）与 4-VM/TDM 验收（M5）；完整 FP save/restore 未实现。

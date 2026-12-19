@@ -37,6 +37,8 @@ pub mod scheduler;
 pub mod stage2;
 #[cfg(any(target_arch = "aarch64", test))]
 pub(crate) mod vgic;
+#[cfg(any(target_arch = "aarch64", test))]
+pub(crate) mod vgic_mmio;
 pub mod vm;
 
 #[cfg(target_arch = "aarch64")]
@@ -44,6 +46,9 @@ pub mod arch;
 
 #[cfg(target_arch = "aarch64")]
 pub mod boot;
+
+#[cfg(target_arch = "aarch64")]
+pub(crate) mod virtio;
 
 pub use partition::Partition;
 pub use platform::{El2Irq, Platform};

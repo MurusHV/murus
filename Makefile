@@ -54,7 +54,7 @@ QEMU_ARGS     := -M virt,virtualization=on,gic-version=3 \
                  -display none -monitor none \
                  -serial stdio -serial file:$(VM_UART_LOG)
 
-.PHONY: all build run test debug test-run test-inject test-inject-nested clean
+.PHONY: all build run test debug test-run test-inject test-inject-nested test-m3 test-m3-sa004 clean
 
 all: build
 
@@ -98,6 +98,14 @@ test-inject:
 # maintenance interrupt handler and assert the nested path logs and exits 5.
 test-inject-nested:
 	tools/inject-el2-nested.sh
+
+# M3 end-to-end tests. They require the sibling guests/service-vm build outputs
+# in ../tarball/m3 (Image + initramfs + rootfs); CI builds those first.
+test-m3:
+	python3 tools/test-m3.py normal
+
+test-m3-sa004:
+	python3 tools/test-m3.py sa004
 
 clean:
 	$(CARGO) clean

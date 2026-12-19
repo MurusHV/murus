@@ -30,13 +30,17 @@ fn main() {
         panic!("Ferrocene was required (FERROCENE_REQUIRED=1) but the probe did not compile");
     }
 
+    println!("cargo:rerun-if-env-changed=MURUS_CONFIG");
     println!("cargo:rerun-if-changed=linker.ld");
     println!("cargo:rerun-if-changed=../guest-stub/src/main.rs");
     println!("cargo:rerun-if-changed=../guest-stub/src/entry.s");
     println!("cargo:rerun-if-changed=../guest-stub/build.rs");
     println!("cargo:rerun-if-changed=../guest-stub/linker.ld");
     println!("cargo:rerun-if-changed=../guest-stub/Cargo.toml");
-    println!("cargo:rerun-if-changed=config/default.toml");
+    let config_path = env::var("MURUS_CONFIG")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| Path::new("config/default.toml").to_path_buf());
+    println!("cargo:rerun-if-changed={}", config_path.display());
 
     let target = env::var("TARGET").unwrap_or_default();
     if target != "aarch64-unknown-none" {
@@ -52,13 +56,19 @@ fn main() {
     );
 
     let stub = build_guest_stub(&manifest_dir);
-    generate_config(&manifest_dir, &stub);
+    generate_config(&manifest_dir, &stub, &config_path);
 }
 
 /// Generates the embedded configuration + guest images from `config/default.toml`.
-fn generate_config(manifest_dir: &str, stub: &Path) {
+fn generate_config(manifest_dir: &str, stub: &Path, config: &Path) {
     let out_dir = env::var("OUT_DIR").expect("OUT_DIR is not set");
-    let config = Path::new(manifest_dir).join("config/default.toml");
+    let config = if config.is_absolute() {
+        config.to_path_buf()
+    } else if config == Path::new("config/default.toml") {
+        Path::new(manifest_dir).join(config)
+    } else {
+        Path::new(manifest_dir).join("../..").join(config)
+    };
     let gen_dir = PathBuf::from(&out_dir).join("generated");
     let _summary = murus_config::generate(&config, stub, &gen_dir)
         .expect("failed to generate embedded guest configuration");

@@ -27,16 +27,26 @@
 - guest stub 探测 PSCI（HVC/SMC）、自测 vTimer 并打印 `vtimer`；EL1 向量表与 IRQ 处理；`stub_print` 屏蔽 IRQ 保证按 VM 行原子输出。
 - CI 增加 M2 断言：`[vgic maint]`、`core=0/1/2`、每 VM `psci/smc/guest/vtimer`。
 
+### Added (Phase 1 M3)
+
+- Linux guest 启动链：`config-tool/src/dtb.rs` 在主机侧生成 DTB 并作为 const 嵌入；运行时 `fdt.rs` 将 DTB 复制到分区顶部，Linux 以 x0 接收 DTB（不再写入口描述符）；支持 GICv3、虚拟定时器 PPI 27、PL011 与 virtio-mmio 节点。
+- GICD/GICR 最小模拟：`vgic_mmio.rs` 为每个 Linux VM 维护分布式/重分发状态，EL2 按 MMIO trap 模拟寄存器访问，Linux 可完成 GICv3 初始化并使用 vGIC。
+- virtio-mmio 共享页链：每设备 4 KiB 共享页，owner 只读、服务 VM canonical 可写、alias 只读，全部 Device-nGnRnE；服务 VM 通过 alias 写 `InterruptStatus` 注入 owner IRQ；服务 VM 停机时 owner 写丢弃并允许 status=0 复位（SA-004-2）。
+- 服务 VM 后端：静态 `murus-service`，经 `/dev/mem` 映射共享页/peer RAM，提供 blk（ext2/ramdisk）、net（loopback）与 vsock（echo）后端；ADAS Linux 以 virtio-blk rootfs 启动。
+- guest 构建链（sibling repos `guests`/`service-vm`）：kernel 6.18.68 + 静态 BusyBox + initramfs + ext2 rootfs + 工件锁；`tools/test-m3.py` 提供 `normal` 与 `sa004` 两种端到端验收；Makefile/CI 增加 `m3-end-to-end` job。
+- SA-004 验证：共享页权限/Device 属性的主机静态断言、50 次 net stress、服务 VM 停机 drop、非 owner 越权写 fault；AOU-019..022、ADR-004 M3 实现备注。
+
 ### Changed
 
 - 移除 Phase 0 的固定 `VM0/VM1` 分区常量与 `MemoryLayout` 校验；QEMU `make build` 仅交叉编译运行时 crates（host 配置工具不参与裸机构建）。
 - `test-inject` 脚本从默认配置解析首个 VM 的 `ram_base`，并使用软件断点以兼容本机 QEMU gdbstub。
-- 文档：README、NOTES、requirements E1 表、AoU（AOU-004/005/007/011 更新 + AOU-013）同步 M1 状态；M2 更新 README/NOTES、requirements E1 计数（21 doctest/57 降级/78 段）、AoU（AOU-004 retired；新增 AOU-014..018）。
+- 文档：README、NOTES、requirements E1 表、AoU（AOU-004/005/007/011 更新 + AOU-013）同步 M1 状态；M2 更新 README/NOTES、requirements E1 计数（21 doctest/57 降级/78 段）、AoU（AOU-004 retired；新增 AOU-014..018）；M3 更新 README/NOTES/ADR-004/AoU（AOU-013 retired；新增 AOU-019..022），requirements E1 计数更新为 21 doctest/60 降级/81 段。
+- M3 的 EL2 共享页实现目前仍镜像一部分 virtio feature/queue 寄存器（ADR-004 已知偏差，AOU-020）；服务 VM 后端故障恢复仅覆盖停机 drop；完整 FP save/restore 尚未实现（AOU-019 依赖静态 1:1 绑定）。
 
 ### Fixed
 
 - 主机 clippy：`stage2.rs` 使用 `is_multiple_of`。
-- unsafe 清单补齐 M1/M2 新增落点（157 处，与源码集合相等）。
+- unsafe 清单补齐 M1/M2/M3 新增落点（177 处，与源码集合相等）。
 - 修复 vGIC 维护中断：LR 必须带 EOI 位（bit 41），维护处理需清除已完成 LR，避免 level 中断风暴。
 - 修复 PSCI/guest 启动：SMC 捕获时推进 ELR 4 字节；guest stub 镜像保持在 `0x1000` 以下，避免覆盖计数器页。
 - 嵌套 EL2 trap 策略闭环：EL2 自身异常向量不重置栈、每核 `EL2_NESTING` 深度检测，嵌套异常确定性打印并退出 5；新增 `make test-inject-nested` 维护中断路径故障注入回归（AOU-017 从已知缺口更新为已实现，unsafe 清单增至 160 处）。

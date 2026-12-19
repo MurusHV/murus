@@ -55,29 +55,22 @@ const HCR_EL2_IMO: u64 = 1 << 4;
 const HCR_EL2_AMO: u64 = 1 << 5;
 /// RW = 1: EL1 executes in AArch64.
 const HCR_EL2_RW: u64 = 1 << 31;
-/// TID3 = 1: trap ID_AA64PFR0_EL1 and the ID register group to EL2 so the
-/// hypervisor can hide FP/SIMD when its own FP/SIMD usage is forbidden.
-const HCR_EL2_TID3: u64 = 1 << 15;
 /// TSC = 1: trap EL1 SMC instructions to EL2 so guest PSCI calls share the
 /// hypervisor's PSCI emulation with HVC (M2). EL2's own SMC calls to QEMU PSCI
 /// are not trapped by this bit.
 const HCR_EL2_TSC: u64 = 1 << 19;
 
-/// HCR_EL2 initial value: `0x8000_8039` (TGE=0, E2H=0; TID3=1 to sanitize ID
-/// registers so guests see no FP/SIMD).
+/// HCR_EL2 initial value: TGE=0, E2H=0; TID3 clear so Linux guests see the
+/// architectural ID registers, including FP/SIMD, truthfully.
 pub const HCR_EL2_INIT: u64 =
-    HCR_EL2_VM | HCR_EL2_FMO | HCR_EL2_IMO | HCR_EL2_AMO | HCR_EL2_RW | HCR_EL2_TID3 | HCR_EL2_TSC;
+    HCR_EL2_VM | HCR_EL2_FMO | HCR_EL2_IMO | HCR_EL2_AMO | HCR_EL2_RW | HCR_EL2_TSC;
 
-/// CPTR_EL2.TFP: trap EL1/EL0 accesses to FP/SIMD registers to EL2.
-const CPTR_EL2_TFP: u64 = 1 << 10;
-/// CPTR_EL2.TZ: trap SVE accesses to EL2.
-const CPTR_EL2_TZ: u64 = 1 << 8;
-
-/// FP/SIMD policy: advertise no FP/SIMD (sanitized ID_AA64PFR0_EL1) and trap
-/// any attempted FP/SIMD access. The hypervisor itself executes no FP/SIMD
-/// instructions (enforced by `tools/fp-audit.sh`), so it cannot save/restore
-/// guest V registers; the trap policy is therefore deny-and-report-absent.
-pub const CPTR_EL2_INIT: u64 = CPTR_EL2_TFP | CPTR_EL2_TZ;
+/// FP/SIMD policy from M3: leave guest EL1/EL0 FP/SIMD enabled. Linux uses
+/// FP/SIMD in the kernel and userspace, while the hypervisor itself still
+/// executes none (`tools/fp-audit.sh`). The phase-1 reference topology pins
+/// one VM per pCPU (or time-shares vCPUs of the same VM), so no cross-VM FP
+/// register state is shared; full save/restore remains a Phase-2 item.
+pub const CPTR_EL2_INIT: u64 = 0;
 
 // ---- VTCR_EL2 ---------------------------------------------------------------
 /// T0SZ = 32 (32-bit IPA space, covering 4 GB).
@@ -149,6 +142,10 @@ pub unsafe fn configure_el2() {
             "msr hcr_el2, {hcr}",
             "msr vtcr_el2, {vtcr}",
             "msr cptr_el2, {cptr}",
+            // Each Murus VM starts with one virtual CPU numbered 0. Presenting
+            // the physical MPIDR (1 or 2) to the guest would make Linux fail to
+            // match its DT CPU node and GIC redistributor.
+            "msr vmpidr_el2, xzr",
             // EL1 physical counter/timer accesses trap to EL2 (EL1PCEN=0,
             // EL1PCTEN=0). The virtual counter/timer stays directly accessible
             // to EL1; M2 covers the physical timer trap in the sync handler.
@@ -269,8 +266,7 @@ pub unsafe fn read_id_aa64pfr0_el1() -> u64 {
 /// Must be called at EL2 where `ID_AA64PFR0_EL1` is readable.
 pub unsafe fn guest_id_aa64pfr0_el1() -> u64 {
     // SAFETY: caller is at EL2.
-    let raw = unsafe { read_id_aa64pfr0_el1() };
-    raw & !((0xFFu64 << 16) | (0xFu64 << 32))
+    unsafe { read_id_aa64pfr0_el1() }
 }
 
 /// Returns the current physical CPU index from `MPIDR_EL1.Aff0`.

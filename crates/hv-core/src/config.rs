@@ -33,6 +33,50 @@ pub const MAX_TDM_SLOTS: usize = 16;
 pub const MAX_IRQ_ROUTES: usize = 32;
 /// Maximum virtio devices.
 pub const MAX_VIRTIO_DEVICES: usize = 16;
+/// Offset of the service VM's read-only virtio notification alias.
+///
+/// The service VM maps a device page read-write at `reg_base` (backend view)
+/// and read-only at `reg_base + VIRTIO_SERVICE_ALIAS_OFFSET` (notification
+/// view). Writes through the alias trap to EL2 and are forwarded to the owner
+/// as a virtual interrupt; writes to the canonical mapping update the page
+/// directly.
+///
+/// # Examples
+///
+/// This constant is part of the stage-2 layout; its use is covered by the
+/// boot-time M3 end-to-end test rather than a standalone doctest.
+pub const VIRTIO_SERVICE_ALIAS_OFFSET: u64 = 0x0100_0000;
+
+/// Returns the service VM notification-alias IPA for a register page.
+///
+/// # Examples
+///
+/// The offset is exercised by the M3 boot mapping test; no standalone
+/// executable example is provided because it targets the AArch64 stage-2
+/// layout.
+pub const fn virtio_alias_base(reg_base: u64) -> u64 {
+    reg_base + VIRTIO_SERVICE_ALIAS_OFFSET
+}
+
+/// Stage-2 access and memory-attribute policy for a virtio register page frame.
+///
+/// The owner frontend and the service notification alias are read-only; only
+/// the service VM's canonical backend view is writable. Every virtio mapping is
+/// Device-nGnRnE (the fourth argument of [`crate::stage2::Stage2Region::new`]).
+///
+/// # Examples
+///
+/// 主机单测 `virtio_stage2_attributes_are_device_and_read_only_for_frontends`
+/// 覆盖 frontend 只读、service 可写、alias 只读三种组合；QEMU 映射由
+/// `tools/test-m3.py` 验证。
+pub const fn virtio_stage2_attributes(service: bool, alias: bool) -> (Access, bool) {
+    let access = if service && !alias {
+        Access::ReadWrite
+    } else {
+        Access::ReadOnly
+    };
+    (access, true)
+}
 /// Maximum passthrough MMIO regions.
 pub const MAX_MMIO_REGIONS: usize = 16;
 /// Maximum boot groups.
@@ -90,6 +134,8 @@ pub struct VmConfig {
     pub boot_group: u8,
     /// Whether the partition RAM is executable.
     pub executable: bool,
+    /// Build-time generated guest device tree (Linux only; empty for bare metal).
+    pub dtb: &'static [u8],
 }
 
 /// Interrupt route: physical INTID delivered to a (VM, vCPU).
@@ -187,6 +233,9 @@ pub struct Config {
     pub ram_size: u64,
     /// Whether multi-core scheduling is enabled (M2+).
     pub smp: bool,
+    /// Test-only: append the SA-004 service-halt fault-injection bootarg to
+    /// Linux guests. Production configurations must leave this false.
+    pub sa004_test: bool,
     /// VMs.
     pub vms: &'static [VmConfig],
     /// Interrupt routes.
@@ -527,19 +576,26 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
             return Err(err(ErrorCode::ImageLayout, i));
         }
         // Descriptor page inside the partition and clear of the payload.
-        if vm.descriptor_base % PAGE_SIZE != 0
-            || vm.descriptor_base < vm.ram_base
-            || vm.descriptor_base + PAGE_SIZE > vm_end
-            || overlaps(
-                vm.descriptor_base,
-                PAGE_SIZE,
-                vm.ram_base + vm.load_offset,
-                info.payload.len() as u64,
-            )
+        // Linux guests are entered with x0 = DTB and never read the Murus
+        // descriptor, so they may leave descriptor_base = 0.
+        if vm.kind != VmKind::Linux {
+            if vm.descriptor_base % PAGE_SIZE != 0
+                || vm.descriptor_base < vm.ram_base
+                || vm.descriptor_base + PAGE_SIZE > vm_end
+                || overlaps(
+                    vm.descriptor_base,
+                    PAGE_SIZE,
+                    vm.ram_base + vm.load_offset,
+                    info.payload.len() as u64,
+                )
+            {
+                return Err(err(ErrorCode::Descriptor, i));
+            }
+        } else if vm.descriptor_base != 0
+            && (vm.descriptor_base % PAGE_SIZE != 0
+                || vm.descriptor_base < vm.ram_base
+                || vm.descriptor_base + PAGE_SIZE > vm_end)
         {
-            return Err(err(ErrorCode::Descriptor, i));
-        }
-        if vm.descriptor_base % PAGE_SIZE != 0 {
             return Err(err(ErrorCode::Descriptor, i));
         }
         // UART page must be 4 KiB aligned and outside RAM.
@@ -783,6 +839,24 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
 
 #[cfg(test)]
 mod tests {
+    use super::virtio_stage2_attributes;
+    use crate::partition::Access;
+
+    #[test]
+    fn virtio_stage2_attributes_are_device_and_read_only_for_frontends() {
+        assert_eq!(
+            virtio_stage2_attributes(false, false),
+            (Access::ReadOnly, true)
+        );
+        assert_eq!(
+            virtio_stage2_attributes(true, true),
+            (Access::ReadOnly, true)
+        );
+        assert_eq!(
+            virtio_stage2_attributes(true, false),
+            (Access::ReadWrite, true)
+        );
+    }
     use super::*;
 
     fn leak<T>(value: T) -> &'static T {
@@ -821,6 +895,7 @@ mod tests {
             descriptor_base: base + PAGE_SIZE,
             boot_group: 0,
             executable: true,
+            dtb: &[],
         }
     }
 
@@ -832,6 +907,7 @@ mod tests {
             ram_base: 0x4000_0000,
             ram_size: 0x8000_0000,
             smp: false,
+            sa004_test: false,
             vms: &[],
             irq_routes: &[],
             virtio: &[],
