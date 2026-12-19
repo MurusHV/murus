@@ -46,7 +46,7 @@ KERNEL        := target/$(TARGET)/release/murus
 # shared chardev; hypervisor logs stay on UART0/stdio.
 VM_UART_LOG   := $(CURDIR)/target/murus-vm-uart.log
 QEMU_ARGS     := -M virt,virtualization=on,gic-version=3 \
-                 -cpu cortex-a72 \
+                 -cpu cortex-a72 -smp 4 \
                  -m $(RAM_MIB) \
                  -kernel $(KERNEL) \
                  -display none -monitor none \
@@ -76,8 +76,8 @@ debug: build
 	$(QEMU) $(QEMU_ARGS) -s -S
 
 # Deterministic run: build with the `test-run` feature so `boot::run` exits via
-# semihosting SYS_EXIT after TEST_SWITCHES(=12) context switches, ending QEMU
-# with the guest's exit code; 0 = TEST PASS. `make run`/`make build` remain
+# semihosting SYS_EXIT after every active core reaches TEST_SWITCHES(=12)
+# rounds, ending QEMU with the guest's exit code; 0 = TEST PASS. `make run`/`make build` remain
 # feature-free and run forever (B5: separate termination for run vs test-run).
 test-run:
 	$(CARGO) build --release --target $(TARGET) \

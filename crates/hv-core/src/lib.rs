@@ -35,6 +35,8 @@ pub mod partition;
 pub mod platform;
 pub mod scheduler;
 pub mod stage2;
+#[cfg(any(target_arch = "aarch64", test))]
+pub(crate) mod vgic;
 pub mod vm;
 
 #[cfg(target_arch = "aarch64")]
@@ -44,5 +46,5 @@ pub mod arch;
 pub mod boot;
 
 pub use partition::Partition;
-pub use platform::Platform;
+pub use platform::{El2Irq, Platform};
 pub use vm::{GuestContext, Vm, VmId};

@@ -18,8 +18,12 @@ pub struct Scheduler {
     current: VmId,
     /// Number of configured VMs.
     count: usize,
-    /// The number of switches performed so far.
+    /// The number of VM-to-VM switches performed so far.
     switches: u64,
+    /// Number of scheduling rounds (timer ticks plus yields) on this core.
+    rounds: u64,
+    /// Bitmask of VM indices bound to this physical CPU.
+    bound: u32,
 }
 
 impl Scheduler {
@@ -37,7 +41,56 @@ impl Scheduler {
             current: VmId::from_index(0),
             count,
             switches: 0,
+            rounds: 0,
+            bound: if count >= 32 {
+                u32::MAX
+            } else {
+                (1u32 << count) - 1
+            },
         }
+    }
+
+    /// Creates a per-core scheduler for `count` VMs with binding mask `bound`.
+    ///
+    /// The starting VM is the lowest-index bound VM; `bound` must be non-zero
+    /// for the scheduler to have runnable VMs.
+    ///
+    /// # Examples
+    /// ```
+    /// use murus_hv_core::{scheduler::Scheduler, VmId};
+    /// let s = Scheduler::new_bound(3, 0b100);
+    /// assert_eq!(s.current(), VmId::from_index(2));
+    /// assert_eq!(s.switches(), 0);
+    /// ```
+    pub const fn new_bound(count: usize, bound: u32) -> Self {
+        let mut i = 0usize;
+        let mut first = 0usize;
+        while i < count && i < 32 {
+            if (bound & (1u32 << i)) != 0 {
+                first = i;
+                break;
+            }
+            i += 1;
+        }
+        Scheduler {
+            current: VmId::from_index(first),
+            count,
+            switches: 0,
+            rounds: 0,
+            bound,
+        }
+    }
+
+    /// Returns whether any VM is bound to this scheduler's core.
+    ///
+    /// # Examples
+    /// ```
+    /// use murus_hv_core::scheduler::Scheduler;
+    /// assert!(Scheduler::new_bound(3, 0b001).has_vms());
+    /// assert!(!Scheduler::new_bound(3, 0).has_vms());
+    /// ```
+    pub const fn has_vms(&self) -> bool {
+        self.bound != 0
     }
 
     /// Returns the current VM.
@@ -60,6 +113,17 @@ impl Scheduler {
     /// ```
     pub const fn switches(&self) -> u64 {
         self.switches
+    }
+
+    /// Returns the number of scheduling rounds on this core.
+    ///
+    /// # Examples
+    /// ```
+    /// use murus_hv_core::scheduler::Scheduler;
+    /// assert_eq!(Scheduler::new(2).rounds(), 0);
+    /// ```
+    pub const fn rounds(&self) -> u64 {
+        self.rounds
     }
 
     /// Selects the next live VM in round-robin order, skipping halted ones.
@@ -87,7 +151,9 @@ impl Scheduler {
         let mut candidate = self.current;
         for _ in 0..self.count {
             candidate = candidate.next(self.count);
-            if !is_halted(candidate) {
+            let idx = candidate.index();
+            let bound = idx < 32 && (self.bound & (1u32 << idx)) != 0;
+            if bound && !is_halted(candidate) {
                 return Some(candidate);
             }
         }
@@ -115,6 +181,7 @@ impl Scheduler {
             self.switches += 1;
         }
         self.current = to;
+        self.rounds += 1;
     }
 
     /// Whether the deterministic exit threshold has been reached.
@@ -131,7 +198,7 @@ impl Scheduler {
     /// assert!(s.should_exit());
     /// ```
     pub fn should_exit(&self) -> bool {
-        self.switches >= TEST_SWITCHES
+        self.rounds >= TEST_SWITCHES
     }
 }
 
@@ -179,6 +246,16 @@ mod tests {
         s.record_switch(to);
         assert_eq!(s.switches(), 0);
         assert_eq!(s.current(), v(0));
+    }
+
+    #[test]
+    fn bound_scheduler_skips_unbound_vms() {
+        let mut s = Scheduler::new_bound(3, 0b010);
+        assert_eq!(s.current(), v(1));
+        assert_eq!(s.pick_next_live(|_| false), Some(v(1)));
+        s.record_switch(v(1));
+        assert_eq!(s.rounds(), 1);
+        assert_eq!(s.switches(), 0);
     }
 
     #[test]

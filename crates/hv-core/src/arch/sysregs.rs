@@ -57,12 +57,16 @@ const HCR_EL2_AMO: u64 = 1 << 5;
 const HCR_EL2_RW: u64 = 1 << 31;
 /// TID3 = 1: trap ID_AA64PFR0_EL1 and the ID register group to EL2 so the
 /// hypervisor can hide FP/SIMD when its own FP/SIMD usage is forbidden.
-const HCR_EL2_TID3: u64 = 1 << 29;
+const HCR_EL2_TID3: u64 = 1 << 15;
+/// TSC = 1: trap EL1 SMC instructions to EL2 so guest PSCI calls share the
+/// hypervisor's PSCI emulation with HVC (M2). EL2's own SMC calls to QEMU PSCI
+/// are not trapped by this bit.
+const HCR_EL2_TSC: u64 = 1 << 19;
 
-/// HCR_EL2 initial value: `0xA000_0039` (TGE=0, E2H=0; TID3=1 to sanitize ID
+/// HCR_EL2 initial value: `0x8000_8039` (TGE=0, E2H=0; TID3=1 to sanitize ID
 /// registers so guests see no FP/SIMD).
 pub const HCR_EL2_INIT: u64 =
-    HCR_EL2_VM | HCR_EL2_FMO | HCR_EL2_IMO | HCR_EL2_AMO | HCR_EL2_RW | HCR_EL2_TID3;
+    HCR_EL2_VM | HCR_EL2_FMO | HCR_EL2_IMO | HCR_EL2_AMO | HCR_EL2_RW | HCR_EL2_TID3 | HCR_EL2_TSC;
 
 /// CPTR_EL2.TFP: trap EL1/EL0 accesses to FP/SIMD registers to EL2.
 const CPTR_EL2_TFP: u64 = 1 << 10;
@@ -145,6 +149,10 @@ pub unsafe fn configure_el2() {
             "msr hcr_el2, {hcr}",
             "msr vtcr_el2, {vtcr}",
             "msr cptr_el2, {cptr}",
+            // EL1 physical counter/timer accesses trap to EL2 (EL1PCEN=0,
+            // EL1PCTEN=0). The virtual counter/timer stays directly accessible
+            // to EL1; M2 covers the physical timer trap in the sync handler.
+            "msr cnthctl_el2, xzr",
             "isb",
             sctlr = in(reg) SCTLR_EL2_INIT,
             hcr = in(reg) HCR_EL2_INIT,
@@ -263,4 +271,211 @@ pub unsafe fn guest_id_aa64pfr0_el1() -> u64 {
     // SAFETY: caller is at EL2.
     let raw = unsafe { read_id_aa64pfr0_el1() };
     raw & !((0xFFu64 << 16) | (0xFu64 << 32))
+}
+
+/// Returns the current physical CPU index from `MPIDR_EL1.Aff0`.
+///
+/// QEMU `virt` assigns Aff0 = 0..N-1 to its CPUs; the hypervisor uses this as
+/// the per-core index for stacks, schedulers, GIC redistributors and timers.
+///
+/// # Safety
+/// Must be called at EL2 (MPIDR_EL1 is always readable at EL2).
+///
+/// # Examples
+///
+/// No runnable example (AArch64 inline assembly, host-incompatible); exercised
+/// by `make test-run` under QEMU.
+pub unsafe fn current_core() -> usize {
+    let mpidr = mrs!("mpidr_el1");
+    (mpidr & 0xFF) as usize
+}
+
+/// Sets `TPIDR_EL2`, the per-core pointer to the current guest context.
+///
+/// The trap-entry assembly reads this register instead of a global context
+/// pointer so each physical CPU independently remembers which vCPU it is
+/// running (M2 SMP). The hypervisor reserves TPIDR_EL2 for this purpose.
+///
+/// # Safety
+/// `ctx` must point to the current guest's [`crate::vm::GuestContext`] and be
+/// valid until the next context switch on this core.
+///
+/// # Examples
+///
+/// No runnable example (AArch64 inline assembly, host-incompatible); exercised
+/// by `make test-run` under QEMU.
+pub unsafe fn set_current_context(ctx: u64) {
+    msr!("tpidr_el2", ctx);
+}
+
+/// Writes `CNTVOFF_EL2`, the per-core offset subtracted from the physical
+/// counter to form the guest virtual counter (`CNTVCT_EL0`).
+///
+/// # Safety
+/// Must be called at EL2 while the target guest is the current context.
+///
+/// # Examples
+///
+/// No runnable example (AArch64 inline assembly, host-incompatible); exercised
+/// by `make test-run` under QEMU.
+pub unsafe fn set_cntvoff(offset: u64) {
+    msr!("cntvoff_el2", offset);
+}
+
+/// Issues `dsb ish` + `isb`: publishes prior memory writes to all CPUs in the
+/// inner-shareable domain before an SMC releases a secondary CPU.
+///
+/// # Safety
+/// Always safe at EL2; used at boot only.
+///
+/// # Examples
+///
+/// No runnable example (AArch64 inline assembly, host-incompatible); exercised
+/// by `make test-run` under QEMU.
+pub unsafe fn publish_writes() {
+    unsafe {
+        core::arch::asm!("dsb ish", "isb", options(nomem, nostack, preserves_flags));
+    }
+}
+
+// ---- GICv3 virtualization (ICH_*_EL2) ---------------------------------------
+
+/// GIC maintenance interrupt INTID (PPI).
+pub const VGIC_MAINT_INTID: u64 = 25;
+/// Virtual timer PPI INTID (injected as a virtual Group 1 interrupt).
+pub const VGIC_VTIMER_INTID: u32 = 27;
+
+/// Enables the GICv3 virtual CPU interface on the current core.
+///
+/// Programs `ICH_VMCR_EL2` (Group 1 enabled, priority mask 0xFF) and
+/// `ICH_HCR_EL2` (`En`, and Group 1 deactivation maintenance so guest EOIs
+/// raise the maintenance PPI).
+///
+/// # Safety
+/// Must be called at EL2 after `ICC_SRE_EL2.Enable` is set and before entering
+/// a guest that uses virtual interrupts.
+///
+/// # Examples
+///
+/// No runnable example (AArch64 inline assembly, host-incompatible); exercised
+/// by `make test-run` under QEMU.
+pub unsafe fn configure_vgic() {
+    let vmcr: u64 = (0xFFu64 << 24) | (1u64 << 1);
+    let hcr: u64 = 1u64 | (1u64 << 7);
+    unsafe {
+        core::arch::asm!(
+            "msr ich_vmcr_el2, {vmcr}",
+            "msr ich_hcr_el2, {hcr}",
+            vmcr = in(reg) vmcr,
+            hcr = in(reg) hcr,
+        );
+    }
+}
+
+/// Injects a pending Group 1 virtual interrupt into a free list register.
+///
+/// The LR count is read from `ICH_VTR_EL2` (implementation defined; 4 on the
+/// QEMU `cortex-a72` default). Returns `false` when no list register is free.
+///
+/// # Safety
+/// Must be called at EL2 on the current core with the vGIC enabled.
+///
+/// # Examples
+///
+/// No runnable example (AArch64 inline assembly, host-incompatible); exercised
+/// by `make test-run` under QEMU.
+pub unsafe fn vgic_inject_virtual(intid: u32, priority: u8) -> bool {
+    let vtr: u64 = mrs!("ich_vtr_el2");
+    let elrsr: u64 = mrs!("ich_elrsr_el2");
+    let num_lrs = ((vtr & 0x1F) as usize) + 1;
+    // If this virtual INTID is already pending/active in an LR, do not enqueue
+    // a duplicate: the guest has not yet had a chance to run its handler (for
+    // example, a host timer interrupt arrived while the guest was in EL1 with
+    // IRQs masked).
+    for i in 0..num_lrs {
+        let lr = match i {
+            0 => mrs!("ich_lr0_el2"),
+            1 => mrs!("ich_lr1_el2"),
+            2 => mrs!("ich_lr2_el2"),
+            3 => mrs!("ich_lr3_el2"),
+            _ => break,
+        };
+        let state = lr >> 62;
+        if state != 0 && (lr & 0xFFFF_FFFF) == intid as u64 {
+            return true;
+        }
+    }
+    for i in 0..num_lrs {
+        if (elrsr >> i) & 1 == 0 {
+            continue;
+        }
+        // State=Pending (01), Group 1, priority, and EOI=1 (bit 41) so a
+        // guest EOI raises the maintenance PPI (M2).
+        let lr =
+            (intid as u64) | (1u64 << 60) | ((priority as u64) << 48) | (1u64 << 62) | (1u64 << 41);
+        match i {
+            0 => msr!("ich_lr0_el2", lr),
+            1 => msr!("ich_lr1_el2", lr),
+            2 => msr!("ich_lr2_el2", lr),
+            3 => msr!("ich_lr3_el2", lr),
+            _ => return false,
+        }
+        return true;
+    }
+    false
+}
+
+/// Services a vGIC maintenance interrupt: reads the maintenance syndrome and
+/// consumes the EOI information, then clears any completed list-register state.
+///
+/// # Safety
+/// Must be called from the EL2 IRQ handler after acknowledging the maintenance
+/// PPI.
+///
+/// # Examples
+///
+/// No runnable example (AArch64 inline assembly, host-incompatible); exercised
+/// by `make test-run` under QEMU.
+pub unsafe fn vgic_handle_maintenance() {
+    // Reading the syndromes acknowledges the maintenance source. Completed
+    // LRs (State=Invalid, EOI=1) keep EOI maintenance asserted until the
+    // hypervisor clears them, so clear those slots.
+    let _ = mrs!("ich_misr_el2");
+    let _ = mrs!("ich_eisr_el2");
+    let vtr: u64 = mrs!("ich_vtr_el2");
+    let num_lrs = ((vtr & 0x1F) as usize) + 1;
+    for i in 0..num_lrs {
+        let lr = match i {
+            0 => mrs!("ich_lr0_el2"),
+            1 => mrs!("ich_lr1_el2"),
+            2 => mrs!("ich_lr2_el2"),
+            3 => mrs!("ich_lr3_el2"),
+            _ => break,
+        };
+        if (lr >> 62) == 0 && (lr & (1u64 << 41)) != 0 {
+            match i {
+                0 => msr!("ich_lr0_el2", 0u64),
+                1 => msr!("ich_lr1_el2", 0u64),
+                2 => msr!("ich_lr2_el2", 0u64),
+                3 => msr!("ich_lr3_el2", 0u64),
+                _ => break,
+            }
+        }
+    }
+}
+
+/// Returns the `ICH_MISR_EL2` maintenance syndrome (for diagnostics/tests).
+///
+/// # Safety
+/// Must be called at EL2 with the vGIC enabled.
+pub unsafe fn vgic_misr() -> u64 {
+    mrs!("ich_misr_el2")
+}
+
+/// Returns the number of implemented list registers from `ICH_VTR_EL2`.
+///
+/// # Safety
+/// Must be called at EL2 with the vGIC accessible.
+pub unsafe fn vgic_num_lrs() -> usize {
+    ((mrs!("ich_vtr_el2") & 0x1F) as usize) + 1
 }

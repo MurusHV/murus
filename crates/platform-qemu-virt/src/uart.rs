@@ -6,6 +6,37 @@
 //! remains the only output device in Phase 0. All access is polled.
 
 use crate::memory::{UART1_BASE, UART_BASE};
+use core::sync::atomic::{AtomicBool, Ordering};
+
+/// Simple test-and-set spinlock serializing multi-core UART access.
+struct SpinLock(AtomicBool);
+
+impl SpinLock {
+    const fn new() -> Self {
+        Self(AtomicBool::new(false))
+    }
+
+    fn lock(&self) {
+        while self.0.swap(true, Ordering::Acquire) {
+            core::hint::spin_loop();
+        }
+    }
+
+    fn unlock(&self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+static UART0_LOCK: SpinLock = SpinLock::new();
+static UART1_LOCK: SpinLock = SpinLock::new();
+
+fn lock_for(base: u64) -> &'static SpinLock {
+    if base == UART1_BASE {
+        &UART1_LOCK
+    } else {
+        &UART0_LOCK
+    }
+}
 
 /// PL011 Flag register offset (TXFF = bit 5).
 const UARTFR: usize = 0x18;
@@ -68,7 +99,10 @@ pub unsafe fn init_at(base: u64) {
 /// No runnable example (MMIO, host-incompatible); exercised by `make test-run`
 /// under QEMU.
 pub fn putc(byte: u8) {
-    putc_at(UART_BASE, byte);
+    UART0_LOCK.lock();
+    // SAFETY: UART_BASE is a valid PL011 region; the lock serializes access.
+    unsafe { putc_at_unlocked(UART_BASE, byte) };
+    UART0_LOCK.unlock();
 }
 
 /// Writes one byte to UART1 (shared VM virtual-UART backend).
@@ -77,7 +111,35 @@ pub fn putc(byte: u8) {
 ///
 /// No runnable example (MMIO, host-incompatible).
 pub fn vm_putc(byte: u8) {
-    putc_at(UART1_BASE, byte);
+    UART1_LOCK.lock();
+    // SAFETY: UART1_BASE is a valid PL011 region; the lock serializes access.
+    unsafe { putc_at_unlocked(UART1_BASE, byte) };
+    UART1_LOCK.unlock();
+}
+
+/// Locks the shared VM-UART backend for a multi-byte tagged write.
+///
+/// # Safety
+/// Callers must pair with [`vm_unlock`]; no IRQ handler uses UART1.
+pub fn vm_lock() {
+    UART1_LOCK.lock();
+}
+
+/// Releases the shared VM-UART backend lock.
+///
+/// # Safety
+/// Must be paired with [`vm_lock`].
+pub fn vm_unlock() {
+    UART1_LOCK.unlock();
+}
+
+/// Writes one byte to UART1 while the caller already holds the VM-UART lock.
+///
+/// # Safety
+/// The caller must hold [`vm_lock`].
+pub unsafe fn vm_putc_locked(byte: u8) {
+    // SAFETY: caller holds the VM-UART lock.
+    unsafe { putc_at_unlocked(UART1_BASE, byte) };
 }
 
 /// Blocks until the transmit FIFO of `base` has room, then writes one byte.
@@ -86,6 +148,19 @@ pub fn vm_putc(byte: u8) {
 ///
 /// No runnable example (MMIO, host-incompatible).
 pub fn putc_at(base: u64, byte: u8) {
+    let lock = lock_for(base);
+    lock.lock();
+    // SAFETY: `base` must be a valid MMIO PL011 region per the public contract.
+    unsafe { putc_at_unlocked(base, byte) };
+    lock.unlock();
+}
+
+/// Writes one byte without taking the UART lock.
+///
+/// # Safety
+/// `base` must be a valid PL011 MMIO region and the caller must serialize
+/// access to it (hold the matching lock).
+unsafe fn putc_at_unlocked(base: u64, byte: u8) {
     // SAFETY: `base` is a fixed MMIO region valid on the QEMU virt machine;
     // the PL011 data register is a 32-bit register but writes the low byte.
     unsafe {
@@ -122,10 +197,15 @@ pub fn vm_puts(s: &str) {
 ///
 /// No runnable example (MMIO, host-incompatible).
 pub fn puts_at(base: u64, s: &str) {
+    let lock = lock_for(base);
+    lock.lock();
     for b in s.bytes() {
         if b == b'\n' {
-            putc_at(base, b'\r');
+            // SAFETY: `base` is valid and the lock serializes access.
+            unsafe { putc_at_unlocked(base, b'\r') };
         }
-        putc_at(base, b);
+        // SAFETY: `base` is valid and the lock serializes access.
+        unsafe { putc_at_unlocked(base, b) };
     }
+    lock.unlock();
 }

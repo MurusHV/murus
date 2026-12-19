@@ -117,7 +117,7 @@ continue
 EOF
 
 echo "starting QEMU (paused, gdb stub on :1234) ..." >&2
-"$QEMU" -M virt,virtualization=on,gic-version=3 -cpu cortex-a72 -m "$RAM_MIB" \
+"$QEMU" -M virt,virtualization=on,gic-version=3 -cpu cortex-a72 -smp 4 -m "$RAM_MIB" \
     -kernel "$KERNEL" \
     -serial "file:$LOG" -serial null \
     -display none \

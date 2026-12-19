@@ -29,7 +29,13 @@ const CNTHP_PRIORITY: u32 = 0xA0;
 /// INTID of the EL2 physical timer (CNTHP), a shared PPI.
 pub const CNTHP_INTID: u64 = 26;
 
-/// Initializes the physical GICv3 for CPU0 and configures PPI 26 (CNTHP).
+/// INTID of the GICv3 virtualization maintenance interrupt (PPI 25).
+pub const VGIC_MAINT_INTID: u64 = 25;
+
+/// Per-core redistributor frame stride on QEMU `virt` (RD_base + SGI_base).
+const GICR_STRIDE: usize = 0x2_0000;
+
+/// Initializes the physical GICv3 distributor and CPU0, then configures core 0.
 ///
 /// # Safety
 /// Must be called exactly once, at EL2, on CPU0, after `ICC_SRE_EL2.SRE` is
@@ -40,12 +46,12 @@ pub const CNTHP_INTID: u64 = 26;
 /// No runnable example (MMIO + AArch64 inline assembly, host-incompatible);
 /// exercised by `make test-run` under QEMU.
 pub unsafe fn init() {
-    // 1. Use the system-register interface at EL2.
+    // 1. Use the system-register interface at EL2 on this core.
+    // 2. Priority mask: allow every priority.
+    // 3. Enable group 1 interrupts.
     unsafe {
-        core::arch::asm!("msr icc_sre_el2, {v}", v = in(reg) 1u64);
-        // 2. Priority mask: allow every priority.
+        core::arch::asm!("msr icc_sre_el2, {v}", v = in(reg) 0x9u64);
         core::arch::asm!("msr icc_pmr_el1, {v}", v = in(reg) 0xFFu64);
-        // 3. Enable group 1 interrupts.
         core::arch::asm!("msr icc_igrpen1_el1, {v}", v = in(reg) 1u64);
     }
 
@@ -56,31 +62,54 @@ pub unsafe fn init() {
     //    sets ARE (bit 4) and DS (bit 6) at reset, so we only add EnableGrp1NS.
     write_mmio32(GICD_BASE as usize + GICD_CTLR, (1 << 4) | (1 << 1));
 
-    // 5. Wake the redistributor (clear ProcessorSleep [1] and ChildrenAsleep [2]).
-    let waker = GICR_BASE as usize + GICR_WAKER;
+    // 5. Per-core redistributor and PPI configuration for CPU0.
+    // SAFETY: CPU0 at EL2; GICR frame 0 is valid on the QEMU virt machine.
+    unsafe { init_core(0) };
+}
+
+/// Initializes the GICv3 redistributor, CPU interface and PPIs for `core`.
+///
+/// # Safety
+/// Must be called at EL2 on `core` with a valid core index (< 4 on QEMU's
+/// default 4-CPU `virt` configuration).
+///
+/// # Examples
+///
+/// No runnable example (MMIO + AArch64 inline assembly, host-incompatible);
+/// exercised by `make test-run` under QEMU.
+pub unsafe fn init_core(core: usize) {
+    // Redistributor frame for this core.
+    let gicr = GICR_BASE as usize + core * GICR_STRIDE;
+
+    // Use the system-register interface on this core.
+    unsafe {
+        core::arch::asm!("msr icc_sre_el2, {v}", v = in(reg) 0x9u64);
+        core::arch::asm!("msr icc_pmr_el1, {v}", v = in(reg) 0xFFu64);
+        core::arch::asm!("msr icc_igrpen1_el1, {v}", v = in(reg) 1u64);
+    }
+
+    // Wake the redistributor (clear ProcessorSleep [1] and ChildrenAsleep [2]).
+    let waker = gicr + GICR_WAKER;
     write_mmio32(waker, 0);
     while read_mmio32(waker) & 0x6 != 0 {
         core::hint::spin_loop();
     }
 
-    // 6. PPI 26 (CNTHP): group 1, priority, enable.
-    // NOTE: `GICR_IGROUPR0`/`GICR_IPRIORITYR6`/`GICR_ISENABLER0` are full
-    // offsets from the redistributor base (already include `GICR_SGI_BASE`),
-    // so they are added to `GICR_BASE` directly — not to `GICR_BASE +
-    // GICR_SGI_BASE` (which would double-count the SGI frame and land in the
-    // unmapped VLPI frame).
+    // PPI 26 (CNTHP): group 1, priority, enable. All offsets already include
+    // GICR_SGI_BASE, so they are added to the redistributor frame base.
     write_mmio32(
-        GICR_BASE as usize + GICR_IGROUPR0,
-        read_mmio32(GICR_BASE as usize + GICR_IGROUPR0) | (1 << 26),
+        gicr + GICR_IGROUPR0,
+        read_mmio32(gicr + GICR_IGROUPR0) | (1 << 26) | (1 << 25),
     );
     write_mmio32(
-        GICR_BASE as usize + GICR_IPRIORITYR6,
-        (read_mmio32(GICR_BASE as usize + GICR_IPRIORITYR6) & !(0xFF << 16))
-            | (CNTHP_PRIORITY << 16),
+        gicr + GICR_IPRIORITYR6,
+        (read_mmio32(gicr + GICR_IPRIORITYR6) & !(0xFFFF << 8))
+            | (CNTHP_PRIORITY << 16)
+            | (CNTHP_PRIORITY << 8),
     );
     write_mmio32(
-        GICR_BASE as usize + GICR_ISENABLER0,
-        read_mmio32(GICR_BASE as usize + GICR_ISENABLER0) | (1 << 26),
+        gicr + GICR_ISENABLER0,
+        read_mmio32(gicr + GICR_ISENABLER0) | (1 << 26) | (1 << 25),
     );
 }
 

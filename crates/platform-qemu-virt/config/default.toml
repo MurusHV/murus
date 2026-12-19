@@ -1,12 +1,12 @@
 # SPDX-FileCopyrightText: 2026 Murus contributors
 # SPDX-License-Identifier: Apache-2.0
 #
-# Default M1 configuration: three stub VMs (instrument / adas / service) on
-# three physical CPUs, sharing the EL2 timer round-robin scheduler.
+# Default Phase 1 configuration: three stub VMs (instrument / adas / service)
+# statically bound to physical CPUs 0/1/2 (`-smp 4`; core 3 idles).
 [hypervisor]
 name = "default"
 version = 1
-smp = false
+smp = true
 
 [memory]
 base = 0x40000000

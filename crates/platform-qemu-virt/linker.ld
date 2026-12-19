@@ -41,13 +41,21 @@ SECTIONS
         __bss_start = .;
         *(.bss .bss.*)
         *(COMMON)
+        . = ALIGN(8);
         __bss_end = .;
     }
 
+    /* Per-core EL2 stacks grow down from __stack_top. Core N's stack top is
+     * __stack_top - N * __hv_stack_size (MPIDR_EL1.Aff0 selects the core).
+     * 4 x 64 KiB leaves the upper 256 KiB of the original 1 MiB stack area
+     * for the SMP exception handlers while keeping the image below them. */
     __stack_top = 0x40180000;
+    __hv_stack_size = 0x10000;
+    __stack_base = __stack_top - 4 * __hv_stack_size;
 
     /* The boot code clears BSS with 8-byte stores, so both ends must be
-     * 8-byte aligned; the image must also stay below the stack region. */
+     * 8-byte aligned; the image must also stay below the per-core stack
+     * region. */
     ASSERT(ALIGN(__bss_end, 8) == __bss_end, "BSS end must be 8-byte aligned")
-    ASSERT(. < __stack_top, "image overlaps the stack region")
+    ASSERT(. <= __stack_base, "image overlaps the per-core stack region")
 }

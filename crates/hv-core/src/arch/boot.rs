@@ -48,6 +48,23 @@ _start:
     bl   kernel_main
     b    .
 
+    // Secondary CPU entry: PSCI CPU_ON starts each core here at EL2. The stack
+    // must be set before any Rust call; core N = MPIDR_EL1.Aff0 uses its own
+    // 64 KiB stack. BSS was already cleared by the primary core.
+    .global _secondary_entry
+    .type _secondary_entry, %function
+_secondary_entry:
+    msr  spsel, #1
+    mrs  x0, mpidr_el1
+    and  x0, x0, #0xff
+    ldr  x1, =__stack_top
+    ldr  x2, =__hv_stack_size
+    mul  x3, x0, x2
+    sub  sp, x1, x3
+    bl   secondary_entry_rust
+    b    .
+    .size _secondary_entry, . - _secondary_entry
+
 not_el2:
     mov  x0, x1
     bl   murus_early_abort
@@ -55,6 +72,20 @@ not_el2:
     .size _start, . - _start
     "#
 );
+
+/// Address of the secondary-CPU entry trampoline passed to PSCI `CPU_ON`.
+///
+/// # Examples
+///
+/// No runnable example (AArch64 link-time symbol); used by `make test-run`
+/// under QEMU.
+pub fn secondary_entry_address() -> u64 {
+    extern "C" {
+        fn _secondary_entry();
+    }
+    // Taking the address of an extern function yields its linked address.
+    _secondary_entry as *const () as usize as u64
+}
 
 /// EL2 entry: delegates platform work to the platform crate's
 /// `murus_platform_run`.

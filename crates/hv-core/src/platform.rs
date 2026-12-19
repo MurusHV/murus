@@ -6,6 +6,17 @@
 //! (`murus-platform-qemu-virt`) implements [`Platform`], injecting the UART,
 //! GIC, timer and the validated configuration into the core.
 
+/// Physical EL2 interrupt classes returned by [`Platform::on_el2_irq`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum El2Irq {
+    /// The EL2 physical timer (CNTHP PPI 26): time to switch VMs.
+    Timer,
+    /// The GIC virtualization maintenance interrupt (PPI 25).
+    Maintenance,
+    /// Spurious or currently ignored interrupt.
+    Spurious,
+}
+
 /// Platform abstraction: the core accesses board resources through this trait.
 ///
 /// Every method is a "the platform does it, the core decides when" interface;
@@ -27,22 +38,35 @@ pub trait Platform {
     /// format; the core owns the guest-visible per-VM PL011 register state.
     fn vm_uart_putc(&self, vm_index: usize, byte: u8);
 
-    /// Initializes the physical interrupt subsystem (GICv3, CPU0 only) and the
-    /// EL2 physical timer (CNTHP, 1 ms).
+    /// Initializes the physical interrupt subsystem on CPU0 (GIC distributor,
+    /// CPU0 redistributor) and the EL2 physical timer (CNTHP, 1 ms).
     ///
     /// Must be called after the EL2 system registers are configured.
     fn init_interrupts(&self);
 
-    /// Handles one EL2 physical IRQ: acknowledges the GIC interrupt and reports
-    /// whether it was the CNTHP timer.
+    /// Initializes the per-core interrupt state on `core`: the GICv3
+    /// redistributor (`GICR_BASE + core * 0x20000`), its CPU interface, the
+    /// EL2 physical timer PPI, and the CNTHP timer.
     ///
-    /// # Returns
+    /// Called on every secondary core after PSCI `CPU_ON` (and may also be
+    /// called for CPU0). The distributor is initialized once by
+    /// [`init_interrupts`](Self::init_interrupts).
+    fn init_core_interrupts(&self, core: usize);
+
+    /// Powers on secondary `core` via the platform PSCI conduit and starts it
+    /// at `entry` (physical address, EL2) with `context_id = core`.
     ///
-    /// `true` when the CNTHP timer was the source (the caller should switch VM
-    /// and reload the timer via [`timer_reload`](Self::timer_reload)); `false`
-    /// for a spurious interrupt or an unexpected INTID (the caller should resume
-    /// the same guest). Called from the core's IRQ trap path.
-    fn on_el2_timer_irq(&self) -> bool;
+    /// Returns the PSCI status (0 on success). Used only by the primary core
+    /// during SMP boot.
+    fn start_secondary(&self, core: usize, entry: u64) -> i64;
+
+    /// Handles one EL2 physical IRQ: acknowledges and EOIs the GIC interrupt
+    /// and classifies it for the core.
+    ///
+    /// [`El2Irq::Timer`] switches VMs and reloads the EL2 timer;
+    /// [`El2Irq::Maintenance`] services the vGIC maintenance path and resumes
+    /// the same guest; [`El2Irq::Spurious`] resumes the same guest.
+    fn on_el2_irq(&self) -> El2Irq;
 
     /// Reloads the EL2 physical timer for the next 1 ms quantum and returns the
     /// physical counter (`CNTPCT_EL0`) before and after the reload.

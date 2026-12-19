@@ -26,7 +26,7 @@ pub mod gic;
 #[cfg(target_arch = "aarch64")]
 pub mod timer;
 
-use murus_hv_core::Platform;
+use murus_hv_core::{El2Irq, Platform};
 
 /// Generated per-VM configuration, images, and guest stub (aarch64 builds).
 #[cfg(target_arch = "aarch64")]
@@ -34,10 +34,16 @@ mod generated {
     include!(concat!(env!("OUT_DIR"), "/generated/murus_config.rs"));
 }
 
-/// Per-VM line-start tracking for the shared UART backend.
+/// Per-VM partial-line buffer for the shared UART backend. Output is flushed
+/// atomically per line so concurrent VMs' lines do not interleave mid-line.
 #[cfg(target_arch = "aarch64")]
-static mut LINE_START: [bool; murus_hv_core::config::MAX_VMS] =
-    [true; murus_hv_core::config::MAX_VMS];
+const VM_LINE_MAX: usize = 128;
+#[cfg(target_arch = "aarch64")]
+static mut VM_LINE: [[u8; VM_LINE_MAX]; murus_hv_core::config::MAX_VMS] =
+    [[0; VM_LINE_MAX]; murus_hv_core::config::MAX_VMS];
+#[cfg(target_arch = "aarch64")]
+static mut VM_LINE_LEN: [usize; murus_hv_core::config::MAX_VMS] =
+    [0; murus_hv_core::config::MAX_VMS];
 
 /// QEMU `virt` platform implementation (a zero-sized marker struct).
 pub struct QemuVirt;
@@ -68,20 +74,34 @@ impl Platform for QemuVirt {
     fn vm_uart_putc(&self, vm_index: usize, byte: u8) {
         #[cfg(target_arch = "aarch64")]
         {
-            // SAFETY: single-core EL2 code; each VM has its own line-start slot.
+            // SAFETY: each VM owns its line buffer; UART1 is serialized by the
+            // platform UART lock only while flushing a complete line.
             unsafe {
                 let idx = vm_index.min(murus_hv_core::config::MAX_VMS - 1);
-                if LINE_START[idx] {
-                    uart::vm_putc(b'[');
-                    uart::vm_puts(generated::MURUS_CONFIG.vms[idx].name);
-                    uart::vm_puts("] ");
-                    LINE_START[idx] = false;
+                let len = VM_LINE_LEN[idx];
+                if len < VM_LINE_MAX {
+                    VM_LINE[idx][len] = byte;
+                    VM_LINE_LEN[idx] = len + 1;
                 }
-                if byte == b'\n' {
-                    uart::vm_putc(b'\r');
-                    LINE_START[idx] = true;
+                let len = VM_LINE_LEN[idx];
+                if byte == b'\n' || len >= VM_LINE_MAX {
+                    uart::vm_lock();
+                    let emit = |b: u8| uart::vm_putc_locked(b);
+                    emit(b'[');
+                    for b in generated::MURUS_CONFIG.vms[idx].name.bytes() {
+                        emit(b);
+                    }
+                    emit(b']');
+                    emit(b' ');
+                    for &b in &VM_LINE[idx][..len] {
+                        if b == b'\n' {
+                            emit(b'\r');
+                        }
+                        emit(b);
+                    }
+                    uart::vm_unlock();
+                    VM_LINE_LEN[idx] = 0;
                 }
-                uart::vm_putc(byte);
             }
         }
         #[cfg(not(target_arch = "aarch64"))]
@@ -90,7 +110,7 @@ impl Platform for QemuVirt {
         }
     }
 
-    /// Initializes the GICv3 and the EL2 physical timer.
+    /// Initializes the GICv3 distributor, CPU0 redistributor and CPU0 timer.
     ///
     /// # Safety
     /// Must be called exactly once, at EL2, before any guest executes.
@@ -105,36 +125,55 @@ impl Platform for QemuVirt {
         }
     }
 
-    /// Handles the pending EL2 interrupt; returns `true` iff it was the CNTHP.
+    fn init_core_interrupts(&self, core: usize) {
+        #[cfg(target_arch = "aarch64")]
+        // SAFETY: called at EL2 on `core` by the secondary boot path.
+        unsafe {
+            gic::init_core(core);
+            timer::init();
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            let _ = core;
+        }
+    }
+
+    fn start_secondary(&self, core: usize, entry: u64) -> i64 {
+        #[cfg(target_arch = "aarch64")]
+        // SAFETY: at EL2 with a valid PSCI CPU_ON function ID (called by the
+        // primary core during boot).
+        unsafe {
+            psci_cpu_on(core as u64, entry, core as u64) as i64
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            let _ = (core, entry);
+            0
+        }
+    }
+
+    /// Handles and classifies the pending EL2 interrupt.
     ///
     /// # Safety
     /// Only reachable from the EL2 IRQ handler while a group 1 interrupt is
     /// active and pending.
-    fn on_el2_timer_irq(&self) -> bool {
+    fn on_el2_irq(&self) -> El2Irq {
         #[cfg(target_arch = "aarch64")]
-        // SAFETY: only reached from the EL2 IRQ handler while the timer IRQ is
-        // active and pending.
+        // SAFETY: only reached from the EL2 IRQ handler while an IRQ is active.
         unsafe {
             let intid = gic::ack();
-            if intid == gic::CNTHP_INTID {
-                // The EL2 physical timer. Do NOT reload here: the core reloads
-                // the timer inside `switch_next` (N-7), so a timer-driven,
-                // hypercall-yield and fault-isolation switch all arm a full
-                // quantum uniformly.
+            if intid < 1023 {
                 gic::eoi(intid);
-                true
-            } else {
-                // Spurious (1023) requires no EOI; any other unexpected INTID is
-                // acknowledged but does not switch VMs.
-                if intid < 1023 {
-                    gic::eoi(intid);
-                }
-                false
+            }
+            match intid {
+                gic::CNTHP_INTID => El2Irq::Timer,
+                gic::VGIC_MAINT_INTID => El2Irq::Maintenance,
+                _ => El2Irq::Spurious,
             }
         }
         #[cfg(not(target_arch = "aarch64"))]
         {
-            false
+            El2Irq::Spurious
         }
     }
 
@@ -211,6 +250,26 @@ pub fn platform_exit(status: u64) -> ! {
         let _ = status;
         panic!("platform_exit is aarch64-only");
     }
+}
+
+/// Issues a PSCI `CPU_ON` (SMC64, function ID `0xC400_0003`) for `target_mpidr`.
+///
+/// # Safety
+/// Called at EL2 by the primary core during boot with a valid entry address.
+#[cfg(target_arch = "aarch64")]
+unsafe fn psci_cpu_on(target_mpidr: u64, entry: u64, context_id: u64) -> u64 {
+    let ret: u64;
+    unsafe {
+        core::arch::asm!(
+            "smc #0",
+            inout("x0") 0xC400_0003u64 => ret,
+            in("x1") target_mpidr,
+            in("x2") entry,
+            in("x3") context_id,
+            options(nomem, nostack),
+        );
+    }
+    ret
 }
 
 /// Issues an SMC32 PSCI call (QEMU virt uses the SMC conduit when

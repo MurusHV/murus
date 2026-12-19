@@ -3,31 +3,22 @@
 //! Boot orchestration and trap handling (aarch64-only, the `unsafe` core).
 //!
 //! [`run`] installs the vector table, configures EL2, builds one stage-2 table
-//! and boots every VM described by the embedded configuration. Control flow is
-//! trap-driven afterwards via [`hv_sync_handler`] / [`hv_irq_handler`].
-//!
-//! # Guest ABI
-//!
-//! At entry `x0` points to a 64-byte descriptor page (`BOOT_INFO`):
-//! magic (offset 0), VM index (8), counter (16), IPC region (24), virtual UART
-//! base (32), guest stack top (40). Each VM has a private PL011 at its
-//! configured `uart_base`; EL2 emulates the data/status registers and forwards
-//! bytes to the platform's shared backend with a VM tag.
-//!
-//! # Hypercalls
-//!
-//! * `hvc #0` = YIELD (switch to the next VM);
-//! * `hvc #1` = LOG (print `x0`, then return to the same guest).
+//! and boots every VM described by the embedded configuration. With
+//! `config.smp`, secondary CPUs are released via PSCI `CPU_ON` (SMC conduit)
+//! after all global state is built; each core owns its stack, GIC
+//! redistributor, CNTHP timer and scheduler. Control flow is trap-driven
+//! afterwards via [`hv_sync_handler`] / [`hv_irq_handler`].
 
 use crate::arch;
 use crate::config::{self, ConfigError};
 use crate::image;
 use crate::partition::Access;
-use crate::platform::Platform;
+use crate::platform::{El2Irq, Platform};
 use crate::scheduler::Scheduler;
 use crate::stage2::{Stage2Builder, Stage2Region, MAX_REGIONS, STAGE2_SIZE};
 use crate::vm::{GuestContext, Vm, VmId};
 use core::mem::MaybeUninit;
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 /// Magic written at the start of every guest boot descriptor.
 pub const BOOT_INFO_MAGIC: u64 = 0x4D55_5255_535F_5631;
@@ -48,38 +39,29 @@ const BLOCK_2M: u64 = 0x20_0000;
 /// Number of simultaneously supported VMs.
 const MAX_VMS: usize = config::MAX_VMS;
 
-/// Global hypervisor state (initialized once in [`run`]).
+/// Serializes multi-call hypervisor log lines across cores.
+static LOG_LOCK: AtomicBool = AtomicBool::new(false);
+
+fn log_lock() {
+    while LOG_LOCK.swap(true, Ordering::Acquire) {
+        core::hint::spin_loop();
+    }
+}
+
+fn log_unlock() {
+    LOG_LOCK.store(false, Ordering::Release);
+}
+/// Number of physical CPUs the hypervisor can run on (QEMU `-smp 4`).
+const MAX_PCPUS: usize = config::MAX_PCPUS;
+
+/// Global hypervisor state (initialized once by the primary core before any
+/// secondary is released; immutable thereafter except per-VM `halted`/context
+/// fields, which are only mutated by the VM's owning core).
 struct Hypervisor {
     /// Configured VMs, indexed by [`VmId::index`].
     vms: [Option<Vm>; MAX_VMS],
-    /// The round-robin scheduler.
-    scheduler: Scheduler,
     /// The platform (injected by the platform crate, `'static`).
     platform: &'static dyn Platform,
-    /// `(before, after)` CNTPCT_EL0 samples of the most recent timer reload.
-    last_reload: (u64, u64),
-}
-
-impl Hypervisor {
-    /// Returns the live VM for `id`.
-    ///
-    /// # Panics
-    /// Panics only if the scheduler yields an index outside the configured set.
-    fn vm(&self, id: VmId) -> &Vm {
-        self.vms[id.index()]
-            .as_ref()
-            .expect("scheduler returned an uninitialized VM")
-    }
-
-    /// Returns the mutable live VM for `id`.
-    ///
-    /// # Panics
-    /// Panics only if the scheduler yields an index outside the configured set.
-    fn vm_mut(&mut self, id: VmId) -> &mut Vm {
-        self.vms[id.index()]
-            .as_mut()
-            .expect("scheduler returned an uninitialized VM")
-    }
 }
 
 static mut HV: MaybeUninit<Hypervisor> = MaybeUninit::uninit();
@@ -92,13 +74,106 @@ struct Stage2Table([u8; STAGE2_SIZE]);
 /// Per-VM stage-2 table pools, indexed by VM index.
 static mut VM_STAGE2: [Stage2Table; MAX_VMS] = [Stage2Table([0; STAGE2_SIZE]); MAX_VMS];
 
-/// Returns a mutable reference to the global hypervisor state.
+/// Per-core schedulers (each core writes only its own element).
+static mut SCHEDULERS: [Scheduler; MAX_PCPUS] = [Scheduler::new(0); MAX_PCPUS];
+
+/// Per-core `(before, after)` samples of the most recent timer reload.
+static mut LAST_RELOAD: [(u64, u64); MAX_PCPUS] = [(0, 0); MAX_PCPUS];
+
+/// Per-VM vGIC software overflow queues (M2). Kept out of `Vm` so the queue
+/// lives in `.bss` zero-initialized by the loader, avoiding NEON zeroing code
+/// at EL2 where FP/SIMD is trapped.
+static mut VGIC_PENDING: [crate::vgic::PendingQueue; MAX_VMS] =
+    [crate::vgic::PendingQueue::new(); MAX_VMS];
+
+/// Returns the overflow queue of VM `index`.
 ///
 /// # Safety
-/// [`run`] must complete `HV` initialization before any trap handler runs.
-unsafe fn hv() -> &'static mut Hypervisor {
-    // SAFETY: see the function contract; `addr_of_mut!` avoids a `static mut` ref.
-    unsafe { &mut *core::ptr::addr_of_mut!(HV).cast::<Hypervisor>() }
+/// `index < MAX_VMS` and called on the core that owns the VM.
+unsafe fn pending_ptr(index: usize) -> *mut crate::vgic::PendingQueue {
+    unsafe {
+        core::ptr::addr_of_mut!(VGIC_PENDING)
+            .cast::<crate::vgic::PendingQueue>()
+            .add(index)
+    }
+}
+
+/// Set once any guest fault is observed; test runs turn this into exit code 4.
+static FAULTED: AtomicBool = AtomicBool::new(false);
+
+/// Bitmask of cores that have at least one bound VM (set before secondaries run).
+static TEST_ACTIVE: AtomicU32 = AtomicU32::new(0);
+/// Bitmask of cores that reached the deterministic test round threshold.
+static TEST_DONE: AtomicU32 = AtomicU32::new(0);
+
+/// Returns the raw pointer to the global hypervisor state.
+///
+/// # Safety
+/// [`run`] must have initialized `HV` in its `platform` field before the pointer
+/// is dereferenced (called out per use).
+unsafe fn hv_ptr() -> *mut Hypervisor {
+    core::ptr::addr_of_mut!(HV).cast::<Hypervisor>()
+}
+
+/// Returns the platform reference stored in `HV`.
+///
+/// # Safety
+/// Only valid after [`run`] has written the `platform` field.
+unsafe fn platform() -> &'static dyn Platform {
+    unsafe { *core::ptr::addr_of!((*hv_ptr()).platform) }
+}
+
+/// Returns a mutable pointer to VM `index`, or null if the slot is uninitialized.
+///
+/// # Safety
+/// `index < MAX_VMS` and `HV` must be initialized.
+unsafe fn vm_ptr(index: usize) -> *mut Vm {
+    let slots = unsafe { core::ptr::addr_of_mut!((*hv_ptr()).vms).cast::<Option<Vm>>() };
+    // SAFETY: index is in range by contract.
+    match unsafe { &mut *slots.add(index) } {
+        Some(vm) => vm as *mut Vm,
+        None => core::ptr::null_mut(),
+    }
+}
+
+/// Returns a shared reference to an initialized VM.
+///
+/// # Safety
+/// `index` must refer to an initialized VM slot.
+unsafe fn vm_ref(index: usize) -> &'static Vm {
+    unsafe { &*vm_ptr(index) }
+}
+
+/// Returns a mutable pointer to core `core`'s scheduler.
+///
+/// # Safety
+/// `core < MAX_PCPUS`; called on the owning core after boot initialization.
+unsafe fn sched_ptr(core: usize) -> *mut Scheduler {
+    unsafe {
+        core::ptr::addr_of_mut!(SCHEDULERS)
+            .cast::<Scheduler>()
+            .add(core)
+    }
+}
+
+/// Returns a shared reference to core `core`'s scheduler.
+///
+/// # Safety
+/// Same as [`sched_ptr`]; used only on the owning core.
+unsafe fn sched_ref(core: usize) -> &'static Scheduler {
+    unsafe { &*sched_ptr(core) }
+}
+
+/// Returns a mutable pointer to core `core`'s last timer reload samples.
+///
+/// # Safety
+/// `core < MAX_PCPUS`; used only on the owning core.
+unsafe fn last_reload_ptr(core: usize) -> *mut (u64, u64) {
+    unsafe {
+        core::ptr::addr_of_mut!(LAST_RELOAD)
+            .cast::<(u64, u64)>()
+            .add(core)
+    }
 }
 
 /// Reports a configuration validation failure and terminates deterministically.
@@ -114,8 +189,8 @@ fn config_failure(platform: &dyn Platform, err: ConfigError) -> ! {
 /// Boots the hypervisor from the platform-provided configuration.
 ///
 /// # Safety
-/// Must run at EL2, exactly once (called by `murus_platform_run` after it has
-/// confirmed EL2).
+/// Must run at EL2, exactly once (called by the primary core's
+/// `murus_platform_run` after it has confirmed EL2).
 ///
 /// # Panics
 /// Panics only on an internal invariant violation.
@@ -128,7 +203,7 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
     platform.puts("[Murus] Type-1 hypervisor booting\n");
     platform.puts("[Murus] running at EL2 on aarch64\n");
 
-    // 1. Vector table + EL2 system registers.
+    // 1. Vector table + EL2 system registers on the primary core.
     unsafe {
         arch::vectors::install();
         arch::sysregs::configure_el2();
@@ -149,22 +224,48 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
     put_hex(platform, config.hash);
     platform.puts(" vms=");
     put_dec(platform, config.vms.len() as u64);
+    platform.puts(" smp=");
+    platform.putc(if config.smp { b'1' } else { b'0' });
     platform.putc(b'\n');
 
     // Initialize the global state field-by-field with volatile writes. A
     // `[None; MAX_VMS]` local makes LLVM lower the zeroing to NEON stores,
     // which would fault at EL2 once CPTR_EL2.TFP traps FP/SIMD.
-    let hv_ptr = core::ptr::addr_of_mut!(HV).cast::<Hypervisor>();
+    let hv = unsafe { hv_ptr() };
     unsafe {
-        let vms = core::ptr::addr_of_mut!((*hv_ptr).vms).cast::<Option<Vm>>();
+        let vms = core::ptr::addr_of_mut!((*hv).vms).cast::<Option<Vm>>();
         for i in 0..MAX_VMS {
             core::ptr::write_volatile(vms.add(i), None);
         }
-        (*hv_ptr).scheduler = Scheduler::new(config.vms.len());
-        (*hv_ptr).platform = platform;
-        (*hv_ptr).last_reload = (0, 0);
+        core::ptr::write_volatile(core::ptr::addr_of_mut!((*hv).platform), platform);
     }
 
+    // 2. Per-core schedulers: with smp=false all VMs run on core 0 (M1
+    // behavior); with smp=true each VM is bound to its configured pCPU.
+    let vm_count = config.vms.len();
+    for core in 0..MAX_PCPUS {
+        let mut mask = 0u32;
+        for (index, vm_cfg) in config.vms.iter().enumerate() {
+            if index >= 32 {
+                break;
+            }
+            let bound = if config.smp {
+                vm_cfg.pcpu as usize == core
+            } else {
+                core == 0
+            };
+            if bound {
+                mask |= 1u32 << index;
+            }
+        }
+        let sched = Scheduler::new_bound(vm_count, mask);
+        unsafe {
+            core::ptr::write_volatile(sched_ptr(core), sched);
+            core::ptr::write_volatile(last_reload_ptr(core), (0, 0));
+        }
+    }
+
+    // 3. Build every VM (image, partition, descriptor, stage-2 table, context).
     for (index, vm_cfg) in config.vms.iter().enumerate() {
         let id = VmId::from_index(index);
         let partition = vm_cfg.partition();
@@ -199,16 +300,12 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
 
         // Build this VM's stage-2 table: RAM, trapped 2 MiB UART window,
         // passthrough MMIO, and trapped virtio register windows.
-        // Uninitialized storage: zeroing a `[Stage2Region; MAX_REGIONS]` local
-        // makes LLVM emit NEON stores, which fault at EL2 with CPTR_EL2.TFP set.
-        let mut regions = core::mem::MaybeUninit::<[Stage2Region; MAX_REGIONS]>::uninit();
+        let mut regions = MaybeUninit::<[Stage2Region; MAX_REGIONS]>::uninit();
         let regions_ptr = regions.as_mut_ptr().cast::<Stage2Region>();
         let mut count = 0usize;
         let mut overflow = false;
         let mut push = |region: Stage2Region| {
             if count < MAX_REGIONS {
-                // SAFETY: `regions_ptr` has room for MAX_REGIONS elements and
-                // this slot has not been initialized yet.
                 unsafe { core::ptr::write(regions_ptr.add(count), region) };
                 count += 1;
             } else {
@@ -283,9 +380,10 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
                 partition.guest_stack_addr(),
             ),
             halted: false,
+            cntvoff: platform.read_cntpct(),
         };
         unsafe {
-            let vms = core::ptr::addr_of_mut!((*hv_ptr).vms).cast::<Option<Vm>>();
+            let vms = core::ptr::addr_of_mut!((*hv).vms).cast::<Option<Vm>>();
             core::ptr::write_volatile(vms.add(index), Some(vm));
         }
 
@@ -297,21 +395,118 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
         put_hex(platform, entry);
         platform.puts(" uart=");
         put_hex(platform, vm_cfg.uart_base);
+        platform.puts(" pcpu=");
+        put_dec(platform, vm_cfg.pcpu as u64);
         platform.putc(b'\n');
     }
 
+    // 4. Record which cores have runnable VMs for the deterministic test exit.
+    let mut active = 0u32;
+    for core in 0..MAX_PCPUS {
+        if unsafe { sched_ref(core).has_vms() } {
+            active |= 1u32 << core;
+        }
+    }
+    TEST_ACTIVE.store(active, Ordering::SeqCst);
+    TEST_DONE.store(0, Ordering::SeqCst);
+
     platform.puts("[Murus] entering VM0 (timer-driven preemption every 1ms)\n");
 
+    // 5. Primary core interrupt init (distributor + CPU0 redistributor) and
+    //    the GICv3 virtual CPU interface on this core.
     platform.init_interrupts();
+    unsafe { arch::sysregs::configure_vgic() };
 
-    let first = VmId::from_index(0);
+    // 6. Release secondary cores via PSCI CPU_ON after publishing all state.
+    if config.smp {
+        unsafe { arch::sysregs::publish_writes() };
+        for core in 1..MAX_PCPUS {
+            let entry = arch::boot::secondary_entry_address();
+            let ret = platform.start_secondary(core, entry);
+            if ret != 0 {
+                log_lock();
+                platform.puts("[Murus] warning: CPU_ON core=");
+                put_dec(platform, core as u64);
+                platform.puts(" status=");
+                put_hex(platform, ret as u64);
+                platform.putc(b'\n');
+                log_unlock();
+            }
+        }
+    }
+
+    // 7. Enter the first VM on the primary core.
+    unsafe { enter_core(0) }
+}
+
+/// Secondary-core entry called from `_secondary_entry` with the core index.
+///
+/// # Safety
+/// Called by the secondary trampoline at EL2 after the primary core has built
+/// all global state; must never return.
+#[no_mangle]
+pub extern "C" fn secondary_entry_rust(core: u64) -> ! {
+    let core = core as usize;
+    if core >= MAX_PCPUS {
+        halt();
+    }
     unsafe {
-        let root = core::ptr::addr_of!(VM_STAGE2[0].0) as u64;
-        arch::sysregs::set_vttbr(first.vmid(), root);
-        let ctx = core::ptr::addr_of_mut!(hv().vm_mut(first).context);
-        arch::vectors::CURRENT_CONTEXT = ctx;
+        arch::vectors::install();
+        arch::sysregs::configure_el2();
+    }
+    // The distributor was initialized by the primary; each secondary sets up
+    // its own redistributor/timer.
+    unsafe { platform() }.init_core_interrupts(core);
+    unsafe { arch::sysregs::configure_vgic() };
+    unsafe { enter_core(core) }
+}
+
+/// Enters the first VM bound to `core`.
+///
+/// # Safety
+/// Global state must be initialized and `core`'s interrupts configured.
+unsafe fn enter_core(core: usize) -> ! {
+    let sched = unsafe { sched_ref(core) };
+    if !sched.has_vms() {
+        // Core with no bound VM (e.g. core 3 of a 3-VM config): stay idle.
+        idle();
+    }
+    let first = sched.current();
+    unsafe { enter_vm(core, first) }
+}
+
+/// Enters VM `id` on `core`, setting stage-2, virtual timer offset and TPIDR.
+///
+/// # Safety
+/// `HV` and `core`'s scheduler must be initialized; `id` must be a live VM.
+unsafe fn enter_vm(core: usize, id: VmId) -> ! {
+    let p = unsafe { platform() };
+    let vm = unsafe { &mut *vm_ptr(id.index()) };
+    let ctx = &mut vm.context as *mut GuestContext;
+    let table = unsafe { core::ptr::addr_of!(VM_STAGE2[id.index()].0) as u64 };
+    unsafe {
+        arch::sysregs::set_vttbr(id.vmid(), table);
+        arch::sysregs::set_current_context(ctx as u64);
+        arch::sysregs::set_cntvoff(vm.cntvoff);
+    }
+    let (before, after) = p.timer_reload();
+    unsafe {
+        *last_reload_ptr(core) = (before, after);
+    }
+    unsafe {
         arch::context::restore_sysregs(&*ctx);
+        inject_vtimer_if_needed(id);
         arch::context::restore_and_eret(ctx);
+    }
+}
+
+/// Low-power idle loop for a core with no runnable VM.
+fn idle() -> ! {
+    loop {
+        unsafe {
+            // SAFETY: WFI at EL2 with no architectural state preconditions.
+            core::arch::asm!("wfi", options(nomem, nostack, preserves_flags));
+        }
     }
 }
 
@@ -324,16 +519,16 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
 /// `ctx` must be the saved context of the current VM at EL2.
 unsafe fn emulate_uart(ctx: *mut GuestContext, esr: u64) -> bool {
     unsafe {
-        let hv_ref = hv();
-        let current = hv_ref.scheduler.current();
-        let cfg = &hv_ref.platform.config().vms[current.index()];
+        let core = arch::sysregs::current_core();
+        let current = sched_ref(core).current();
+        let p = platform();
+        let cfg = &p.config().vms[current.index()];
         let far = arch::sysregs::read_far_el2();
         let hpfar = arch::sysregs::read_hpfar_el2();
         let ipa = ((hpfar & 0x0000_0FFF_FFFF_FFF0) << 8) | (far & 0xFFF);
         if ipa < cfg.uart_base || ipa >= cfg.uart_base + crate::config::PAGE_SIZE {
             return false;
         }
-        // Syndrome valid for a single load/store; needed to identify WnR/Rt.
         if (esr >> 24) & 1 == 0 {
             return false;
         }
@@ -343,9 +538,7 @@ unsafe fn emulate_uart(ctx: *mut GuestContext, esr: u64) -> bool {
         let value = if srt == 31 { 0 } else { (*ctx).x[srt] };
         if is_write {
             if offset == 0 {
-                hv_ref
-                    .platform
-                    .vm_uart_putc(current.index(), (value & 0xFF) as u8);
+                p.vm_uart_putc(current.index(), (value & 0xFF) as u8);
             }
         } else if srt < 31 {
             let loaded = if offset == 0x18 { 0x90 } else { 0 };
@@ -359,13 +552,10 @@ unsafe fn emulate_uart(ctx: *mut GuestContext, esr: u64) -> bool {
 /// Emulates a trapped `MRS` of an ID register (TID3 trap): PFR0 is sanitized to
 /// hide FP/SIMD, other trapped ID registers read as zero for now.
 ///
-/// Returns `true` when the trap was an MRS handled here.
-///
 /// # Safety
 /// `ctx` must be the saved context of the current VM at EL2.
 unsafe fn emulate_id_read(ctx: *mut GuestContext, esr: u64) -> bool {
     unsafe {
-        // SYS64 ISS: Op1[19:17], CRn[16:13], CRm[12:9], Op2[7:5], Rt[4:0].
         let op1 = (esr >> 17) & 0x7;
         let crn = (esr >> 13) & 0xF;
         let crm = (esr >> 9) & 0xF;
@@ -384,12 +574,187 @@ unsafe fn emulate_id_read(ctx: *mut GuestContext, esr: u64) -> bool {
     }
 }
 
+/// Returns the normalized PSCI function ID for `id`, or `None` if not PSCI.
+fn psci_base_id(id: u64) -> Option<u64> {
+    let top = id & 0xFFFF_0000;
+    if top == 0x8400_0000 {
+        Some(id)
+    } else if top == 0xC400_0000 {
+        Some(id & !0x4000_0000)
+    } else {
+        None
+    }
+}
+
+/// Whether `id` is in the PSCI SMC32/SMC64 function ID range.
+fn is_psci_id(id: u64) -> bool {
+    psci_base_id(id).is_some()
+}
+
+/// PSCI feature probe used by `PSCI_FEATURES`.
+fn psci_feature_supported(feature: u64) -> bool {
+    match psci_base_id(feature) {
+        Some(id) => matches!(
+            id & 0xFFFF,
+            0xFF00 | 0xFF01 | 0x0002 | 0x0003 | 0x0004 | 0x0008 | 0x0009 | 0x000A
+        ),
+        None => false,
+    }
+}
+
+/// Handles a guest PSCI call (HVC or trapped SMC) and returns the PSCI result
+/// in `x0` for non-control functions. CPU_OFF/SYSTEM_OFF/SYSTEM_RESET switch
+/// away and never return.
+///
+/// # Safety
+/// `ctx` must be the saved context of the current VM at EL2.
+unsafe fn handle_psci(ctx: *mut GuestContext, id: u64) -> u64 {
+    let base = match psci_base_id(id) {
+        Some(b) => b,
+        None => return u64::MAX,
+    };
+    let arg1 = unsafe { (*ctx).x[1] };
+    let arg2 = unsafe { (*ctx).x[2] };
+    match base & 0xFFFF {
+        // PSCI_VERSION: report v1.0.
+        0x0000 => 0x0001_0000,
+        // CPU_SUSPEND: not supported.
+        0x0001 => u64::MAX,
+        // CPU_OFF: stop this VM's vCPU, leave other VMs running.
+        0x0002 => unsafe {
+            let core = arch::sysregs::current_core();
+            let current = sched_ref(core).current();
+            vm_ptr(current.index());
+            (*vm_ptr(current.index())).halted = true;
+            let p = platform();
+            p.puts("[Murus] vm");
+            put_dec(p, current.index() as u64);
+            p.puts(" CPU_OFF\n");
+            switch_next(core);
+        },
+        // CPU_ON: vCPUs beyond vCPU0 are not dispatched by this Phase 1 core;
+        // vCPU0 is already on.
+        0x0003 => {
+            if arg1 == 0 {
+                (-4i64) as u64
+            } else {
+                (-2i64) as u64
+            }
+        }
+        // AFFINITY_INFO: vCPU0 is ON; other target affinities are invalid.
+        0x0004 => {
+            if arg1 == 0 {
+                let _ = arg2;
+                0
+            } else {
+                (-2i64) as u64
+            }
+        }
+        // SYSTEM_OFF: power down this VM only; other VMs keep running.
+        0x0008 => unsafe {
+            let core = arch::sysregs::current_core();
+            let current = sched_ref(core).current();
+            (*vm_ptr(current.index())).halted = true;
+            let p = platform();
+            p.puts("[Murus] vm");
+            put_dec(p, current.index() as u64);
+            p.puts(" SYSTEM_OFF\n");
+            switch_next(core);
+        },
+        // SYSTEM_RESET: rebuild this VM partition and reset its vCPU.
+        0x0009 => unsafe {
+            let core = arch::sysregs::current_core();
+            let current = sched_ref(core).current();
+            reset_vm(current.index());
+            let p = platform();
+            p.puts("[Murus] vm");
+            put_dec(p, current.index() as u64);
+            p.puts(" SYSTEM_RESET\n");
+            switch_next(core);
+        },
+        // PSCI_FEATURES.
+        0x000A if psci_feature_supported(arg1) => 0,
+        0x000A => u64::MAX,
+        _ => u64::MAX,
+    }
+}
+
+/// Rebuilds VM `index`: clears its RAM partition, reloads the embedded image,
+/// rewrites the boot descriptor and resets the guest context.
+///
+/// # Safety
+/// Called at EL2 with `index` a live VM bound to the current core.
+unsafe fn reset_vm(index: usize) {
+    unsafe {
+        let p = platform();
+        let vm_cfg = &p.config().vms[index];
+        let partition = vm_cfg.partition();
+        let words = (partition.size / 8) as usize;
+        let ptr = partition.base as *mut u64;
+        for i in 0..words {
+            core::ptr::write_volatile(ptr.add(i), 0);
+        }
+        if let Ok(info) = image::validate(vm_cfg.image) {
+            core::ptr::copy_nonoverlapping(
+                info.payload.as_ptr(),
+                (partition.base + vm_cfg.load_offset) as *mut u8,
+                info.payload.len(),
+            );
+        }
+        let desc = vm_cfg.descriptor_base as *mut u64;
+        core::ptr::write_volatile(desc.add(0), BOOT_INFO_MAGIC);
+        core::ptr::write_volatile(desc.add(1), index as u64);
+        core::ptr::write_volatile(desc.add(2), partition.counter_addr());
+        core::ptr::write_volatile(desc.add(3), partition.ipc_addr());
+        core::ptr::write_volatile(desc.add(4), vm_cfg.uart_base);
+        core::ptr::write_volatile(desc.add(5), partition.guest_stack_addr());
+        let entry = partition.base + vm_cfg.entry_offset;
+        let vm = &mut *vm_ptr(index);
+        vm.context =
+            GuestContext::new_entry(entry, vm_cfg.descriptor_base, partition.guest_stack_addr());
+        vm.halted = false;
+        vm.cntvoff = p.read_cntpct();
+    }
+}
+
+/// Injects the guest's expired virtual timer as a virtual Group 1 IRQ.
+///
+/// The guest's `CNTV_CTL_EL0`/`CNTV_CVAL_EL0` are part of the per-VM context
+/// (and were just restored to hardware by `restore_sysregs`). The virtual
+/// counter is `CNTPCT - CNTVOFF_EL2`; when the timer is enabled, unmasked and
+/// expired, a pending virtual interrupt for the virtual timer PPI is written
+/// into a free `ICH_LR`.
+///
+/// # Safety
+/// Must be called at EL2 for VM `id` immediately before `eret` into it.
+unsafe fn inject_vtimer_if_needed(id: VmId) {
+    let vm = unsafe { &*vm_ptr(id.index()) };
+    let pending = unsafe { &mut *pending_ptr(id.index()) };
+    // Drain interrupts queued while every LR was occupied (M2 overflow queue).
+    while let Some(intid) = pending.peek() {
+        if !unsafe { arch::sysregs::vgic_inject_virtual(intid, 0xA0) } {
+            break;
+        }
+        let _ = pending.pop();
+    }
+    let ctx = &vm.context;
+    if ctx.cntv_ctl_el0 & 0x3 != 0x1 {
+        return;
+    }
+    let now = unsafe { platform() }.read_cntpct().wrapping_sub(vm.cntvoff);
+    if now >= ctx.cntv_cval_el0
+        && !unsafe { arch::sysregs::vgic_inject_virtual(arch::sysregs::VGIC_VTIMER_INTID, 0xA0) }
+    {
+        let _ = pending.push(arch::sysregs::VGIC_VTIMER_INTID);
+    }
+}
+
 /// EL2 synchronous trap entry point, called by the vector assembly.
 ///
-/// Decodes `ESR_EL2.EC`: HVCs implement YIELD/LOG, data aborts on the virtual
-/// PL011 are emulated, ID-register traps return sanitized values, and any other
-/// synchronous exception records evidence and terminates the faulting VM while
-/// the remaining VMs keep running.
+/// Decodes `ESR_EL2.EC`: HVC/SMC PSCI calls, M1 hypercalls (YIELD/LOG),
+/// virtual PL011 and ID-register emulation; any other synchronous exception
+/// records evidence and terminates the faulting VM while the other VMs keep
+/// running.
 ///
 /// # Safety
 /// Called by the vector-table assembly with `x0 = GuestContext pointer` and the
@@ -402,6 +767,7 @@ pub unsafe extern "C" fn hv_sync_handler(ctx: *mut GuestContext) -> ! {
         let esr = arch::sysregs::read_esr();
         let ec = (esr >> 26) & 0x3F;
         let imm = (esr & 0xFFFF) as u16;
+        let core = arch::sysregs::current_core();
 
         if ec == 0x24 && emulate_uart(ctx, esr) {
             arch::context::restore_sysregs(&*ctx);
@@ -412,60 +778,80 @@ pub unsafe extern "C" fn hv_sync_handler(ctx: *mut GuestContext) -> ! {
             arch::context::restore_and_eret(ctx);
         }
 
-        if ec != 0x16 {
-            // Not an hvc: a guest fault (including FP/SIMD trap or an
-            // unhandled data abort). Record evidence, terminate the faulting
-            // VM (A3), and continue scheduling the other VMs.
-            let hv = hv();
-            let current = hv.scheduler.current();
-            hv.platform.puts("[Murus] guest fault vm");
-            put_dec(hv.platform, current.index() as u64);
-            hv.platform.puts(" ec=");
-            put_hex(hv.platform, ec);
-            hv.platform.puts(" esr=");
-            put_hex(hv.platform, esr);
-            hv.platform.puts(" elr=");
-            put_hex(hv.platform, arch::sysregs::read_elr_el2());
-            hv.platform.puts(" far=");
-            put_hex(hv.platform, arch::sysregs::read_far_el2());
-            hv.platform.puts(" hpfar=");
-            put_hex(hv.platform, arch::sysregs::read_hpfar_el2());
-            hv.platform.putc(b'\n');
-            hv.vm_mut(current).halted = true;
-            switch_next();
+        // PSCI over trapped SMC (HCR_EL2.TSC), or HVC #0 when x0 carries a PSCI
+        // function ID. Existing M1 hypercalls keep their immediate encoding.
+        if ec == 0x17 || (ec == 0x16 && is_psci_id((*ctx).x[0])) {
+            let id = (*ctx).x[0];
+            let ret = handle_psci(ctx, id);
+            (*ctx).x[0] = ret;
+            // HVC leaves ELR_EL2 at the following instruction, but a trapped
+            // SMC (HCR_EL2.TSC) leaves ELR_EL2 at the SMC itself; skip only
+            // the SMC instruction in that case.
+            if ec == 0x17 {
+                (*ctx).pc = (*ctx).pc.wrapping_add(4);
+            }
+            arch::context::restore_sysregs(&*ctx);
+            arch::context::restore_and_eret(ctx);
         }
 
-        match imm {
-            // hvc #0 = YIELD: yield and switch to the next VM.
-            0 => switch_next(),
-            // hvc #1 = LOG: print x0 and return to the same guest.
-            1 => {
-                let hv = hv();
-                let arg = (*ctx).x[0];
-                let vm = hv.scheduler.current();
-                hv.platform.puts("[hypercall] vm");
-                put_dec(hv.platform, vm.index() as u64);
-                hv.platform.puts(" LOG ");
-                put_hex(hv.platform, arg);
-                hv.platform.putc(b'\n');
-                arch::context::restore_sysregs(&*ctx);
-                arch::context::restore_and_eret(ctx);
-            }
-            // Unknown hypercall: report, return -1, resume the same guest.
-            _ => {
-                let hv = hv();
-                hv.platform.puts("[Murus] unknown hypercall imm=");
-                put_dec(hv.platform, imm as u64);
-                hv.platform.putc(b'\n');
-                (*ctx).x[0] = u64::MAX;
-                arch::context::restore_sysregs(&*ctx);
-                arch::context::restore_and_eret(ctx);
+        if ec == 0x16 {
+            match imm {
+                // hvc #0 = YIELD: yield and switch to the next VM.
+                0 => switch_next(core),
+                // hvc #1 = LOG: print x0 and return to the same guest.
+                1 => {
+                    let p = platform();
+                    let arg = (*ctx).x[0];
+                    let vm = sched_ref(core).current();
+                    p.puts("[hypercall] vm");
+                    put_dec(p, vm.index() as u64);
+                    p.puts(" LOG ");
+                    put_hex(p, arg);
+                    p.putc(b'\n');
+                    arch::context::restore_sysregs(&*ctx);
+                    arch::context::restore_and_eret(ctx);
+                }
+                _ => {
+                    let p = platform();
+                    p.puts("[Murus] unknown hypercall imm=");
+                    put_dec(p, imm as u64);
+                    p.putc(b'\n');
+                    (*ctx).x[0] = u64::MAX;
+                    arch::context::restore_sysregs(&*ctx);
+                    arch::context::restore_and_eret(ctx);
+                }
             }
         }
+
+        // Not an emulated trap: a guest fault (including FP/SIMD trap or an
+        // unhandled data abort). Record evidence, terminate the faulting VM,
+        // and continue scheduling the other VMs.
+        FAULTED.store(true, Ordering::SeqCst);
+        let p = platform();
+        let current = sched_ref(core).current();
+        log_lock();
+        p.puts("[Murus] guest fault vm");
+        put_dec(p, current.index() as u64);
+        p.puts(" core=");
+        put_dec(p, core as u64);
+        p.puts(" ec=");
+        put_hex(p, ec);
+        p.puts(" esr=");
+        put_hex(p, esr);
+        p.puts(" elr=");
+        put_hex(p, arch::sysregs::read_elr_el2());
+        p.puts(" far=");
+        put_hex(p, arch::sysregs::read_far_el2());
+        p.puts(" hpfar=");
+        put_hex(p, arch::sysregs::read_hpfar_el2());
+        p.putc(b'\n');
+        log_unlock();
+        (*vm_ptr(current.index())).halted = true;
+        switch_next(core);
     }
 }
 
-/// EL2 IRQ trap entry point (the CNTHP timer).
+/// EL2 IRQ trap entry point (CNTHP timer; later vTimer/maintenance PPIs).
 ///
 /// # Safety
 /// Called by the vector-table assembly with `x0 = GuestContext pointer` and the
@@ -474,10 +860,30 @@ pub unsafe extern "C" fn hv_sync_handler(ctx: *mut GuestContext) -> ! {
 pub unsafe extern "C" fn hv_irq_handler(ctx: *mut GuestContext) -> ! {
     unsafe {
         arch::context::save_sysregs(&mut *ctx);
-        if hv().platform.on_el2_timer_irq() {
-            switch_next();
+        let p = platform();
+        let core = arch::sysregs::current_core();
+        match p.on_el2_irq() {
+            El2Irq::Timer => switch_next(core),
+            El2Irq::Maintenance => {
+                arch::sysregs::vgic_handle_maintenance();
+                #[cfg(feature = "test-run")]
+                {
+                    use core::sync::atomic::{AtomicBool, Ordering};
+                    static MAINT_SEEN: AtomicBool = AtomicBool::new(false);
+                    if !MAINT_SEEN.swap(true, Ordering::Relaxed) {
+                        log_lock();
+                        p.puts("[vgic maint] maintenance interrupt core=");
+                        p.putc(b'0' + core as u8);
+                        p.puts("\n");
+                        log_unlock();
+                    }
+                }
+            }
+            El2Irq::Spurious => {}
         }
+        let current = sched_ref(core).current();
         arch::context::restore_sysregs(&*ctx);
+        inject_vtimer_if_needed(current);
         arch::context::restore_and_eret(ctx);
     }
 }
@@ -501,120 +907,115 @@ pub unsafe extern "C" fn lower_unexpected_handler(ctx: *mut GuestContext) -> ! {
     unsafe {
         arch::context::save_sysregs(&mut *ctx);
         let esr = arch::sysregs::read_esr();
-        let hv = hv();
-        hv.platform
-            .puts("[Murus] unexpected lower-EL exception esr=");
-        put_hex(hv.platform, esr);
-        hv.platform.putc(b'\n');
-        hv.platform.exit(3);
+        let p = platform();
+        p.puts("[Murus] unexpected lower-EL exception esr=");
+        put_hex(p, esr);
+        p.putc(b'\n');
+        p.exit(3);
     }
 }
 
 /// Halts the core in a low-power loop.
 fn halt() -> ! {
     loop {
-        // SAFETY: `wfi` is always safe and puts the core in a low-power state.
         unsafe {
+            // SAFETY: WFI at EL2 with no architectural state preconditions.
             core::arch::asm!("wfi", options(nomem, nostack, preserves_flags));
         }
     }
 }
 
-/// Returns a bitmask of halted VMs: bit `i` sets iff VM `i` is halted.
-#[cfg(feature = "test-run")]
-fn halted_bitmap(hv: &Hypervisor) -> u64 {
-    let mut bitmap = 0u64;
-    for (i, vm) in hv.vms.iter().enumerate() {
-        if let Some(vm) = vm {
-            if vm.halted {
-                bitmap |= 1u64 << i;
-            }
-        }
-    }
-    bitmap
-}
-
-/// Switches to the next live VM and ERETs into it.
+/// Switches to the next live VM on this core and ERETs into it.
 ///
 /// # Safety
 /// Must only be called from a trap handler while at EL2 with initialized `HV`.
-unsafe fn switch_next() -> ! {
+unsafe fn switch_next(core: usize) -> ! {
     unsafe {
-        let hv = hv();
+        let p = platform();
+        let sched = &mut *sched_ptr(core);
 
-        // 1. Print the switch line with the current counter and timer samples.
-        let from = hv.scheduler.current();
+        // Fault-injection contract: any unexpected guest fault fails the test
+        // run deterministically (exit 4).
+        #[cfg(feature = "test-run")]
+        if FAULTED.load(Ordering::SeqCst) {
+            p.puts("[Murus] TEST FAIL (guest fault)\n");
+            p.exit(4);
+        }
+
+        let from = sched.current();
         let from_counter =
-            core::ptr::read_volatile(hv.vm(from).partition.counter_addr() as *const u64);
-        let cntpct = hv.platform.read_cntpct();
-        let (reload_before, reload_after) = hv.last_reload;
-        hv.platform.puts("[switch ");
-        put_dec(hv.platform, hv.scheduler.switches() + 1);
-        hv.platform.puts("] vm=");
-        put_dec(hv.platform, from.index() as u64);
-        hv.platform.puts(" counter=");
-        put_dec(hv.platform, from_counter);
-        hv.platform.puts(" cntpct=");
-        put_hex(hv.platform, cntpct);
-        hv.platform.puts(" reload=");
-        put_hex(hv.platform, reload_before);
-        hv.platform.puts("..");
-        put_hex(hv.platform, reload_after);
-        hv.platform.putc(b'\n');
+            core::ptr::read_volatile(vm_ref(from.index()).partition.counter_addr() as *const u64);
+        let cntpct = p.read_cntpct();
+        let (reload_before, reload_after) = *last_reload_ptr(core);
+        log_lock();
+        p.puts("[switch ");
+        put_dec(p, sched.rounds() + 1);
+        p.puts("] core=");
+        put_dec(p, core as u64);
+        p.puts(" vm=");
+        put_dec(p, from.index() as u64);
+        p.puts(" counter=");
+        put_dec(p, from_counter);
+        p.puts(" cntpct=");
+        put_hex(p, cntpct);
+        p.puts(" reload=");
+        put_hex(p, reload_before);
+        p.puts("..");
+        put_hex(p, reload_after);
+        p.putc(b'\n');
+        log_unlock();
 
-        // 2. Select the next live VM, skipping halted ones.
-        let to = hv.scheduler.pick_next_live(|id| hv.vm(id).halted);
+        let to = sched.pick_next_live(|id| vm_ref(id.index()).halted);
         let Some(to) = to else {
-            hv.platform.puts("[Murus] all VMs halted\n");
-            hv.platform.exit(5);
+            // No runnable VM on this core. In a test run this is a failure;
+            // production mode parks the core while other cores keep running.
+            #[cfg(feature = "test-run")]
+            {
+                p.puts("[Murus] TEST FAIL (core idle) core=");
+                put_dec(p, core as u64);
+                p.putc(b'\n');
+                p.exit(4);
+            }
+            #[cfg(not(feature = "test-run"))]
+            {
+                p.puts("[Murus] core idle\n");
+                idle();
+            }
         };
 
-        // 3. Record the actual switch.
-        hv.scheduler.record_switch(to);
+        sched.record_switch(to);
 
-        // 4. Deterministic test exit.
+        // Deterministic test exit: every core that owns VMs must complete
+        // TEST_SWITCHES rounds; the last core to finish ends QEMU.
         #[cfg(feature = "test-run")]
-        {
-            let bitmap = halted_bitmap(hv);
-            if to == from && bitmap != 0 {
-                hv.platform.puts("[Murus] TEST FAIL (vm halted = ");
-                put_hex(hv.platform, bitmap);
-                hv.platform.puts(", switches = ");
-                put_dec(hv.platform, hv.scheduler.switches());
-                hv.platform.puts(")\n");
-                hv.platform.exit(4);
-            }
-            if hv.scheduler.should_exit() {
-                if bitmap != 0 {
-                    hv.platform.puts("[Murus] TEST FAIL (vm halted = ");
-                    put_hex(hv.platform, bitmap);
-                    hv.platform.puts(", switches = ");
-                    put_dec(hv.platform, hv.scheduler.switches());
-                    hv.platform.puts(")\n");
-                    hv.platform.exit(4);
-                }
-                hv.platform.puts("[Murus] TEST PASS (switches = ");
-                put_dec(hv.platform, hv.scheduler.switches());
-                hv.platform.puts(")\n");
-                hv.platform.exit(0);
+        if sched.should_exit() {
+            TEST_DONE.fetch_or(1u32 << core, Ordering::SeqCst);
+            let active = TEST_ACTIVE.load(Ordering::SeqCst);
+            if (TEST_DONE.load(Ordering::SeqCst) & active) == active {
+                log_lock();
+                p.puts("[Murus] TEST PASS (switches = ");
+                put_dec(p, sched.rounds());
+                p.puts(")\n");
+                log_unlock();
+                p.exit(0);
             }
         }
 
-        let to_vmid = to.vmid();
-        let to_table = core::ptr::addr_of!(VM_STAGE2[to.index()].0) as u64;
-        let to_ctx = core::ptr::addr_of_mut!(hv.vm_mut(to).context);
+        // Reload the EL2 timer as the last step before ERET.
+        let (before, after) = p.timer_reload();
+        *last_reload_ptr(core) = (before, after);
 
-        // 5. Reload the timer as the last step before ERET.
-        let (before, after) = hv.platform.timer_reload();
-        hv.last_reload = (before, after);
-
-        // 6. Switch stage-2 + invalidate TLB + update CURRENT_CONTEXT.
-        arch::sysregs::set_vttbr(to_vmid, to_table);
-        arch::vectors::CURRENT_CONTEXT = to_ctx;
-
-        // 7. Restore and enter the next guest.
-        arch::context::restore_sysregs(&*to_ctx);
-        arch::context::restore_and_eret(to_ctx);
+        // Enter the selected VM with this core's context pointer and vTimer
+        // offset, then restore the guest context.
+        let vm = &mut *vm_ptr(to.index());
+        let ctx = &mut vm.context as *mut GuestContext;
+        let table = core::ptr::addr_of!(VM_STAGE2[to.index()].0) as u64;
+        arch::sysregs::set_vttbr(to.vmid(), table);
+        arch::sysregs::set_current_context(ctx as u64);
+        arch::sysregs::set_cntvoff(vm.cntvoff);
+        arch::context::restore_sysregs(&*ctx);
+        inject_vtimer_if_needed(to);
+        arch::context::restore_and_eret(ctx);
     }
 }
 
