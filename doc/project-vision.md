@@ -1,7 +1,8 @@
-<!-- SPDX-FileCopyrightText: 2026 Murus contributors -->
-<!-- SPDX-License-Identifier: Apache-2.0 -->
 # 项目愿景：Murus——车载 Rust Type-1 Hypervisor
-> 本文由 2026-11-18 立项讨论整理，记录项目的定位、动机、差异化与路线。技术决策详见 [ADR](./architecture-decisions.md)，领域背景详见 [生态分散分析](./hypervisor-ecosystem-fragmentation.md) 与 [认证分析](./functional-safety-certification.md)。项目名与许可证（Murus，Apache-2.0）已定稿，见 ADR-011。
+> 本文由 2026-11-18 立项讨论整理，记录项目的定位、动机、差异化与路线。技术决策详见
+[ADR](./architecture-decisions.md)，领域背景详见
+[生态分散分析](./hypervisor-ecosystem-fragmentation.md) 与
+[认证分析](./functional-safety-certification.md)。项目名与许可证（Murus，Apache-2.0）已定稿，见 ADR-011。
 >
 
 ## 一句话定位
@@ -61,15 +62,19 @@
 | 阶段 | 内容 | 验收 |
 | --- | --- | --- |
 | Phase 0 机制原型 | QEMU 单核：EL2 启动、双 stub VM、stage-2、共享内存 IPC 桩、CI | 双 VM 轮转；手工 exit/注入延迟钩子（指示性、非基准） |
-| Phase 1 QEMU 多核与参考形态 | SMP 支持（PSCI、每核 GIC、每核调度）；最小 vGIC/vTimer（guest 定时器注入）；QEMU 4-VM 参考配置（按 RK3588S 8 核预算映射，见下表）；QM 边缘超配验证（5 vCPU on 4 核：TDM 预算正确性 + Linux guest 抖动测量）；Linux 服务 VM + virtio 转发链（guest 前端 → 核心转发 → vhost 后端）；声明式配置格式 + 验证器 v1、platform crate 边界定稿 | QEMU 4-VM 跑通 + virtio 转发链可用 + 边缘超配测量报告 + 配置验证器可拒绝非法配置 |
+| Phase 1 QEMU 多核与参考形态（M1–M5） | SMP 支持（PSCI、每核 GIC、每核调度）；最小 vGIC/vTimer（guest 定时器注入）；QEMU 4-VM 参考配置（M5，按 RK3588S 8 核预算映射，见下表）；QM 边缘超配验证（5 vCPU on 4 核：TDM 预算正确性 + Linux guest 抖动测量）；Linux 服务 VM + virtio 转发链（guest 前端 → 核心转发 → 服务 VM 设备模拟后端）；SMMU program-then-lock 原型（M4，QEMU smmuv3；服务 VM 的宿主 NIC/blk/vsock 走 PCIe 并置于 SMMU 后，Phase 1 完成完整五步）；声明式配置格式 + 验证器 v1、platform crate 边界定稿 | QEMU 4-VM 跑通 + virtio 转发链可用 + SMMU 五步验证记录 + 边缘超配测量报告 + 配置验证器可拒绝非法配置 |
 | Phase 2 RK3588S 真板 | platform-rk3588s crate（UART/GIC/SMMU/定时器/DC 子集）；EL2 启动链（TF-A/U-Boot）；真板 4-VM（仪表 stub、Linux 服务 VM、ADAS stub、Android 占位）；真板硬件后端（eMMC/网络）；直通实验（DC/GPU/NPU 分配）；性能实测（ADR-010 预算校准）；SMMU 归属定案 | 真板 4-VM + virtio 设备可用 + 性能报告 + 移植手册 |
 | Phase 3 安全工具链 | 追踪框架、故障注入、覆盖率管线、安全手册骨架、Miri/Kani 覆盖 unsafe 核心的纯逻辑部分 | 干扰测量报告 + 证据包演示：覆盖一个示例需求到测试的全链路 |
 | Phase 4 生态 | LTS 分支策略、AVP 符合性子集、文档与教程体系 | 至少一个外部 SoC port 能在 CI 中构建并通过冒烟测试；至少一个采纳者完成证据包试用（访谈/issue 记录） |
 
 
-Phase 0 的任务提示词见 [prompt-phase0.md](./prompt-phase0.md)。
+Phase 0/1 的任务提示词见
+[prompt-phase0.md](./prompt-phase0.md) 与
+[prompt-phase1.md](./prompt-phase1.md)。各阶段交付代码的 review 策略与方法见
+[code-review-strategy.md](../../review/method/code-review-strategy.md)，执行工件（规则与日志）在与 murus 同级的
+[review/](../../review/)。
 
-### 4-VM 参考配置的核预算映射（示例，Phase 1 开始前确认）
+### 4-VM 参考配置的核预算映射（Phase 1 固定参考配置，M5 验收）
 | VM | vCPU | QEMU pCPU（4 核） | RK3588S pCPU（8 核） | 关键性 |
 | --- | --- | --- | --- | --- |
 | 仪表 VM | 1 | pCPU0 独占 | pCPU0 独占 | ASIL-B |
@@ -78,13 +83,22 @@ Phase 0 的任务提示词见 [prompt-phase0.md](./prompt-phase0.md)。
 | Android VM | 2 | pCPU3 分时 | pCPU4–7 中 2 核分时 | QM |
 
 
-说明：“5 vCPU on 4 核”指 Android VM 持有 2 vCPU、在 QEMU 的 1 个 pCPU 上分时（TDM 预算验证 + Linux guest 抖动测量）；安全 vCPU（仪表/ADAS）一律 1:1 绑定、永不参与分时。**验证占位**：Hypervisor 验证的是隔离与调度机制，guest 内容是黑盒——ADAS/Android 位置可用 Linux 实例占位（保持 vCPU 数/内存/绑定方式不变），性能与抖动数字标注“占位 guest 测得”，Phase 2 真板再以真实 guest 复核。
+说明：“5 vCPU on 4 核”指 Android VM 持有 2 vCPU、在 QEMU 的 1 个 pCPU 上分时（TDM 预算验证 + Linux guest 抖动测量）；安全 vCPU（仪表/ADAS）一律 1:1 绑定、永不参与分时。**验证占位**：Hypervisor 验证的是隔离与调度机制，guest 内容是黑盒——服务 VM、ADAS、Android 位置均使用 Linux 实例（服务 VM 本身即为 Linux；ADAS/Android 保持 vCPU 数/内存/绑定方式不变）；本开发机无 Android 构建环境，不要求真实 Android 用户态，性能与抖动数字标注“占位 guest 测得”，Phase 2 真板再以真实 guest 复核。
+
+### Phase 1 五个里程碑（M1–M5，任务细节见 [prompt-phase1.md](./prompt-phase1.md)）
+| 里程碑 | 目标 |
+| --- | --- |
+| M1 | 配置驱动多 VM（3 个 stub VM）+ 验证器 v1 + 细粒度 stage-2 + 虚拟 UART + FP/复位 |
+| M2 | SMP + PSCI + 每核调度 + vGICv3/vTimer |
+| M3 | ADAS Linux 替代 + 服务 VM Linux 基础 + virtio 转发链（宿主后端留 M4） |
+| M4 | 服务 VM 宿主 PCIe 设备 + SMMU program-then-lock 完整五步（两阶段 shim） |
+| M5 | 加入 Android Linux 替代（4-VM 固定参考配置）+ TDM 边缘超配 + platform trait 冻结 |
 
 ### 粗略工作量/前置条件（经验估计，非承诺）
 | 阶段 | 人员 | 工作量 | 前置条件 |
 | --- | --- | --- | --- |
 | Phase 0 | 1 名有经验工程师 | 6–10 周 | 本文件与 prompt-phase0 定稿、rust-toolchain 锁定 1.99.1 |
-| Phase 1 | 2 名工程师 | 4–6 个月 | Phase 0 验收；建议拆分里程碑：配置验证器 v1 / virtio 转发链 |
+| Phase 1 | 2 名工程师 | 4–6 个月 | Phase 0 验收；按 M1–M5 五个里程碑推进（M3 Linux/virtio、M4 SMMU/PCIe、M5 4-VM/TDM） |
 | Phase 2 | 2–3 名工程师 | 9–12 个月 + 硬件 | Phase 1 验收；RK3588S 板与 vendor BSP |
 | Phase 3 | 1–2 名 + 0.2–0.5 功能安全工程师 | 6–12 个月 | Phase 2 架构定型；认证本身需采纳者主导 |
 | Phase 4 | 生态，不可按工程排期 | 持续 | 采纳者/外部 SoC port/LTS 维护 |
@@ -107,8 +121,8 @@ Phase 0 的任务提示词见 [prompt-phase0.md](./prompt-phase0.md)。
 + **crosvm / Cloud Hypervisor / Firecracker**：Rust 虚拟化栈的工程实践与 virtio 设备实现。
 
 ## Phase 2 定案项（硬件核验门）
-
 > 以下各项的架构决策均已作出，仅待 Phase 2 真板实测确认——不是开放设计问题。
+>
 
 1. ADR-003 SMMU 编程责任归属：已裁决为 Phase 1 服务 VM 原型 + Phase 2 真板最终裁决（回退：核心所有权）；
 2. ADR-009 平台依赖核验：核验 RK3588S VOP3 多平面能力（Phase 2）；SA-009-1 失效处置已定——若 DC 无法做 SMMU 细粒度 DMA 限制，回退「静态 DC 配置归 Hypervisor」（已采纳，2026-11-25）；

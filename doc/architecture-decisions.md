@@ -27,29 +27,31 @@
 + **备选**：统一抽象层（Linux 式 drivers/ 框架）——对个人/小团队项目不可行，放弃。
 
 ## ADR-003：SMMU/IOMMU 编程责任归特权服务 VM（program-then-lock）
-+ **状态**：已裁决（Phase 1 按服务 VM 方案实现原型，Phase 2 真板攻击面分析后最终裁决）
++ **状态**：已裁决（Phase 1 按服务 VM 方案实现原型并执行完整五步，Phase 2 真板攻击面分析后最终裁决；2026-12-19 补充：Phase 1 窗口期由服务 VM 的无中断 EL1 配置 shim 承担，Linux 服务 VM 不在窗口内）
 + **摘要**：SMMU 这道 DMA 防火墙由服务 VM 开机时配置，核心全量审计后锁定，运行期无人能改；Phase 1 原型、Phase 2 真板定案，锁不住则回退核心自管。
 + **背景**：设备隔离依赖 SMMU 的 stage-2 转换（DMA 视角的 GPA→PA 映射）。一个需要澄清的前提：SMMU 是 MMIO 设备而非 CPU 系统寄存器——"谁能碰它的寄存器"取决于谁的 stage-2 页表映射了 SMMU MMIO 区间，与 CPU 异常级别无直接关系（非虚拟化 Linux 的内核 SMMU 驱动就跑在 EL1）。因此 SMMU 编程存在两种归属：Hypervisor 核心（隔离最强、TCB 显著增大，需完整 SMMU 驱动与大量 errata workaround）或特权服务 VM（TCB 最小、但需论证特权 VM 行为受限）。
-+ **决策**：归特权服务 VM（Jailhouse/Gunyah 资源管理 VM 模式），采用 program-then-lock 时序，阶段划分按裁决执行：**Phase 1 在 QEMU 按服务 VM 方案实现原型，Phase 2 真板完成攻击面分析后最终裁决，保留核心所有权（seL4 模式）回退**。时序五步：
-    1. **映射**：核心启动时只把 SMMU MMIO 区间映射进特权 VM 的 stage-2（其他 guest 无映射，不可见）；
-    2. **配置**：特权 VM 在 EL1 完成全部 SMMU 编程（静态分区系统设备拓扑固定，一次配完）；
++ **决策**：归特权服务 VM（Jailhouse/Gunyah 资源管理 VM 模式），采用 program-then-lock 时序，阶段划分按裁决执行：**Phase 1 在 QEMU 按服务 VM 方案执行完整五步（枚举限于 QEMU 可见通道），Phase 2 真板完成攻击面分析后最终裁决，保留核心所有权（seL4 模式）回退**。时序五步：
+    1. **映射**：核心启动时只把 SMMU MMIO 区间映射进服务 VM 的 EL1 配置 shim 的 stage-2（其他 guest 无映射，不可见）；服务 VM 的宿主访问设备（NIC/blk/vsock 后端）以 PCIe 设备形式置于 machine-wide SMMUv3 之后，**PCIe ECAM/MMIO 在锁定后才映射给 Linux 服务 VM**，窗口期 shim 不需要也不得访问 PCIe ECAM/MMIO；**锁定后也不向 Linux 服务 VM 映射可写 SMMU MMIO，Linux 不得探测或重配 SMMU**（其 DT 不得登记会被 Linux SMMU 驱动探测/写入的 SMMU 设备；确需暴露时按 QEMU 实测限定为只读且不触发写）。QEMU 的 SMMUv3 只覆盖 PCIe root complex，guest 的 virtio-mmio 设备不在此路径上；
+    2. **配置**：Phase 1 由服务 VM 的无中断 EL1 配置 shim 完成全部 SMMU 编程（no_std、单线程、IRQ 屏蔽、无调度、无堆分配，只搬运构建期静态配置镜像；静态分区系统设备拓扑固定，一次配完），并在启用其 PCIe 设备前完成流表配置；静态流表必须覆盖服务 VM 自身 PCIe 设备的 stream ID。shim 通过受控控制接口报告“配置完成”，核心完成审计与锁定后才加载/切换到 Linux 服务 VM；**Linux 服务 VM 不在窗口内**；
     3. **全量审计**：核心保留只读映射，读回**全部 stream table entry、全部 SMMU 寄存器与别名寄存器**，与构建期生成的预期配置哈希比对（不是只比对"关键"寄存器——隔离效果由 stream table/SMR、TCU 配置、多级表、别名寄存器共同决定，且服务 VM 自己的设备项同样必须审计，防止它在窗口期给自己的设备配置全内存 DMA）；
-    4. **锁定**：核心撤销所有 VM 对 SMMU MMIO 的写访问，随后 `TLBI` + `DSB`/`ISB`，并实测验证写访问确实触发 fault——此后运行期无任何 VM（包括被攻破的特权 VM）能改 SMMU 寄存器；
-    5. **枚举验证**：锁定前必须枚举是否存在可间接改 SMMU 的通道——MMIO 别名、secure/EL3 通道、power/clock/reset 寄存器。若 Phase 2 发现 SMMU 受 EL3/安全固件持有、EL2 无法读全部寄存器或全量审计不可行，则回退到核心所有权。  
+    4. **枚举验证**：锁定前枚举是否存在可间接改 SMMU 的通道——MMIO 别名、secure/EL3 通道、power/clock/reset 寄存器。Phase 1 在 QEMU 可见范围内完成枚举并记录（无 EL3/不可见项明确标注 N/A）；Phase 2 在真板补全。若真板发现 SMMU 受 EL3/安全固件持有、EL2 无法读全部寄存器或全量审计不可行，则回退到核心所有权；
+    5. **锁定**：核心撤销所有 VM 对 SMMU MMIO 的写访问，随后 `TLBI` + `DSB`/`ISB`，并实测验证写访问确实触发 fault——此后运行期无任何 VM（包括被攻破的特权 VM）能改 SMMU 寄存器；锁定成功后核心才加载/切换到 Linux 服务 VM，映射 PCIe ECAM/MMIO 并启用设备；Linux 服务 VM 不获得可写 SMMU MMIO。
 核心不包含 SMMU 驱动，只保留对 SMMU MMIO 映射的控制权（几行映射配置）+ 全量审计算法。
-+ **后果**：核心 TCB 显著缩小，SMMU 驱动复杂度（stream table、errata workaround）被挡在认证核心之外；安全论证新增一条分支——"特权 VM 在配置窗口期行为正确 + 全量审计通过 + 锁定生效（含写 fault 实测）"。窗口期论证需说明：窗口如何缩短、服务 VM 在窗口期的度量/受限手段、审计失败的处置（拒绝进入锁定 → 停机或回退核心所有权）。运行期若需动态 SMMU 操作（静态车载系统通常不需要），走 hypercall 门控转发（核心持最小"命令转发器"）这一中间地带。直通 VM 先于特权 VM 启动时的 SMMU 启动状态约束见 ADR-010。本决策的可验证假设清单见「安全概念」SA-003-1/2/3。
++ **证据口径（Phase 1）**：窗口度量、窗口内只有无中断 EL1 shim 运行的论证、窗口内越权流表项的审计捕获、锁定后写 fault 实测、shim→Linux 切换顺序均是五步的验收证据，不改变上述顺序。
++ **后果**：核心 TCB 显著缩小，SMMU 驱动复杂度（stream table、errata workaround）被挡在认证核心之外；安全论证新增一条分支——"特权 VM 在配置窗口期行为正确 + 全量审计通过 + 锁定生效（含写 fault 实测）"。窗口期论证需说明：窗口如何缩短、服务 VM 在窗口期的度量/受限手段（Phase 1 为无中断 EL1 shim）、审计失败的处置（拒绝进入锁定 → 停机或回退核心所有权）、Linux 服务 VM 不在窗口内。运行期若需动态 SMMU 操作（静态车载系统通常不需要），走 hypercall 门控转发（核心持最小"命令转发器"）这一中间地带。直通 VM 先于特权 VM 启动时的 SMMU 启动状态约束见 ADR-010。本决策的可验证假设清单见「安全概念」SA-003-1/2/3。
 + **备选**：核心所有权（seL4 模式）——保留为 Phase 2 回退；hypercall 门控转发——运行期动态需求的中间地带。
 
 ## ADR-004：设备接口采用 SOAFEE/GENIVI AVP 规范的 virtio-mmio 模型
 + **状态**：已裁决（只读映射 + 写 trap 方案）
 + **摘要**：guest 的设备寄存器页只读映射，写操作经 stage-2 fault 由核心转发给服务 VM；virtqueue 共享内存直通，核心不解析 virtio 语义。
 + **背景**：行业收敛方向是"接口收敛、实现分散"；AVP 规范（2025-02）定义了存储、通信、图形、音频、CAN、GPIO、传感器、看门狗等 virtio 设备接口，是 SOAFEE 生态的事实合同。Murus 只实现 AVP 的**设备子集**（Phase 1：存储、网络、vsock 起步）；IOMMU、USB、摄像头、媒体编解码、加密/TEE/RPMB 等 AVP 设备类别在后续阶段按需实现，不代表不打算支持。
-+ **决策**：virtio-mmio + AVP 规范作为对外设备接口合同。Phase 0 仅预留接口层，Phase 1 实现 blk/net 后端（由特权服务 VM 承载）。"接口层"实际横跨三个角色，明确如下：
++ **决策**：virtio-mmio + AVP 规范作为对外设备接口合同。Phase 0 仅预留接口层，Phase 1 实现 blk/net/vsock 后端（由特权服务 VM 承载）。"接口层"实际横跨三个角色，明确如下：
     1. **Guest 侧**：virtio-mmio 前端驱动，由 guest OS 自带标准生态实现；
     2. **Hypervisor 核心**：最小转发管线——**寄存器页以只读方式映射进 guest stage-2；guest 写寄存器触发 stage-2 permission fault，由 EL2 转发给服务 VM；virtqueue 共享内存读写直通；doorbell 写天然走 trap**（AArch64 stage-2 已映射的页不会因普通访问自动 trap，只有未映射或权限 fault 才 trap，因此"映射"与"陷阱"必须按本语义统一，两者不再矛盾）。核心**不解析 virtio 语义**：只做寄存器窗口的读写转发与 doorbell 注入，不解析 feature/queue 语义（语义全部在服务 VM）；
     3. **特权服务 VM**：真正的设备实现（寄存器语义模拟、virtqueue 处理、后端硬件驱动），基于 Linux 的 vhost/QEMU/crosvm 生态。
++ **服务 VM 的宿主访问设备**：服务 VM 的 NIC/blk/vsock 宿主后端可以由 QEMU PCIe 设备承担，并必须置于 SMMUv3 之后；这些是服务 VM 的宿主访问路径，不是 guest 的 virtio-pci 接口，不改变本 ADR 的 guest virtio-mmio 合同。Phase 1 在 M4 落地；按 ADR-003，SMMU 配置窗口内服务 VM 只运行无中断 EL1 shim，Linux 服务 VM 在锁定后才加载并启用这些 PCIe 设备。
 + **安全依赖链边界**（约束条款）：virtio 后端只服务 QM guest（IVI 等）与安全 guest 的 QM 部分（日志、调试、OTA）；**安全 guest 的安全相关设备（传感器、显示、执行器）必须走 SMMU 直通，不得经由服务 VM 的 virtio 后端**——否则 Linux 服务 VM 的复杂度会被拖入安全论证。服务 VM 在安全论证中的唯一安全相关活动是 ADR-003 的启动期 SMMU 配置（限定在 program-then-lock 框架内）。
-+ **服务 VM 资源预算**（Linux 裁剪量级）：无显示/GPU/Android 框架，仅 vhost 后端 + 硬件驱动 + 极简用户态（musl + busybox，无 systemd）；预期内存 128–256 MB、1 个小核（A55/A510 级）、启动 ~1 s——四个 VM 中最小，约占舱驾 SoC 内存 1–3%。启动顺序约束：IVI 设备可用性依赖服务 VM 就绪（静态分区 + 并行启动下可控）。
++ **服务 VM 资源预算**（Linux 裁剪量级）：无显示/GPU/Android 框架，仅设备模拟后端、宿主 PCIe 设备驱动 + 极简用户态（musl + busybox，无 systemd）；预期内存 128–256 MB、1 个小核（A55/A510 级）、启动 ~1 s（Phase 2 真板目标；QEMU TCG 只记录实测）——四个 VM 中最小，约占舱驾 SoC 内存 1–3%。启动顺序约束：IVI 设备可用性依赖服务 VM 就绪（静态分区 + 并行启动下可控）。
 + **后果**：与 SOAFEE 生态对齐，采纳者的 guest 可复用成熟 virtio 驱动；代价是设备模型实现工作量后置到 Phase 1。显示例外见 ADR-009（显示合层不走通用 virtio 后端）。共享寄存器页的 cache/ordering、写转发失败语义、所有权边界的可验证假设见「安全概念」SA-004-1/2/3。
 + **备选**：私有 para-virtual 接口——无生态、无驱动复用，放弃。
 
@@ -128,7 +130,7 @@
     1. **分阶段显示**：阶段 0（可选）固件级早期显示，**内容限定为非安全 splash/便利信息（QM，在安全论证之外）；安全相关警告灯（制动、电池、转向等）一律不在阶段 0 承诺，归阶段 1 仪表 VM 负责**；阶段 1 静态安全层——预置位图的警告灯/车速框直接 blit 到 overlay 平面，仅依赖 Hypervisor + 仪表 VM 自身；阶段 2 完整动态 UI + CAN 实时数据；
     2. **仪表 VM 自包含约束**：字体、警告灯位图、UI 资源全部预置于仪表 VM 自身内存分区，早期显示不得通过 virtio 从服务 VM 获取资源——防止服务 VM 被拉回关键路径；
     3. **启动顺序策略**：Hypervisor 就绪后优先启动仪表 VM；服务 VM 与 Android 并行启动（不同核、静态分配），不做串行依赖——VM 启动不得串行经过特权 VM，内核需原生支持任意启动顺序（每 VM 独立启动配置 + 并行启动能力）；
-    4. **SMMU 启动状态约束**（直通 VM 先于特权 VM 启动的成立条件）：直通设备的 DMA（如 DC 读 framebuffer）需要 SMMU 流可用，而 SMMU 配置责任归特权 VM（ADR-003）——三种解法择一：A. 启动期默认 bypass（隔离生效前窗口内仅可信 VM 活跃、无不可信 DMA 源，安全论证关闭该窗口；仅在 boot chain 能证明"窗口内所有 bus master 都可信且无恶意 DMA"时可用）；B. **核心从静态配置写最小流表项**（早期 VM 设备的静态初始化，区别于通用 SMMU 驱动）；C. **特权 VM 先配置 SMMU 再启动仪表**（警告灯上屏推迟至 ~1.5 s，预算变紧）。**裁决：优先 B 或 C，A 仅作兜底**，Phase 2 实测后从 B/C 中定案。B/C 的取舍依据 bus master 清单（见下）与 SMMU 寄存器的 EL2 可达性（若 SMMU 受 EL3 控制，B 不可行，C 成为唯一选项）；
+    4. **SMMU 启动状态约束**（直通 VM 先于特权 VM 启动的成立条件）：直通设备的 DMA（如 DC 读 framebuffer）需要 SMMU 流可用，而 SMMU 配置责任归特权 VM（ADR-003）——三种解法择一：A. 启动期默认 bypass（隔离生效前窗口内仅可信 VM 活跃、无不可信 DMA 源，安全论证关闭该窗口；仅在 boot chain 能证明"窗口内所有 bus master 都可信且无恶意 DMA"时可用）；B. **核心从静态配置写最小流表项**（早期 VM 设备的静态初始化，区别于通用 SMMU 驱动）；C. **特权 VM 先配置 SMMU 再启动仪表**（警告灯上屏推迟至 ~1.5 s，预算变紧）。**裁决：优先 B 或 C，A 仅作兜底**，Phase 2 实测后从 B/C 中定案。B/C 的取舍依据 bus master 清单（见下）与 SMMU 寄存器的 EL2 可达性（若 SMMU 受 EL3 控制，B 不可行，C 成为唯一选项）；Phase 1 QEMU 中服务 VM 的无中断 EL1 配置 shim 可视为 C 的 Phase 1 形态（ADR-003），B/C 最终取舍仍留 Phase 2；
     5. **bus master 清单**（Phase 2 逐项核验默认状态/配置者/窗口关闭点）：BootROM、U-Boot、DC、GPU、NPU、ISP、USB、PCIe、eMMC、以太网、DSP、安全固件——仅说"没有不可信 VM"不足够，固件自身的 DMA 同样要枚举；
     6. **仪表 OS 选型约束**：RTOS 路线警告灯上屏 ~0.9–1.2 s，从容达标；Linux 路线 ~1.6–2.3 s，需极简裁剪（initramfs、fastboot）才可压进 2 s——启动时序是"仪表用什么 OS"问题里最硬的工程约束。
 + **时间预算**（保守估算，Phase 2 实测校准）：
@@ -145,13 +147,13 @@
 
 ## ADR-011：项目名与许可证——Murus，Apache-2.0
 + **状态**：已采纳
-+ **摘要**：项目定名 Murus，核心代码统一 Apache-2.0；AVP 中文版（CC BY-NC-SA）独立存放 murus-docs，GPL 模块单独仓库，Ferrocene 不 vendor。
++ **摘要**：项目定名 Murus，核心代码统一 Apache-2.0；AVP 中文版（CC BY-NC-SA）独立存放 `docs` 仓库，GPL 模块单独仓库，Ferrocene 不 vendor。
 + **背景**：项目名与许可证此前为待决项（旧文档曾倾向 BSD-3-Clause 或 MIT/Apache-2.0 双许可）。项目名影响 crate 命名、仓库地址与文档标题，必须在 Phase 0 前定稿；许可证决定第三方组件能否混入同一仓库。
 + **决策**：
-    1. **项目名 Murus**（拉丁语"墙"，与分离内核/隔离边界的隐喻一致）；仓库名 `murus`（核心）及 `murus-*` 前缀家族（platforms/services/guest/evidence/docs/hw/labs）；
-    2. **crate 命名**：`murus` 在 crates.io 已被占用（tmux 插件管理器），但本项目不发布 crate，内部 Cargo package 名可直接用 `murus`；若未来要发布，再改用 `murus-core`、`murus-arch-aarch64`、`murus-platform-qemu-virt` 等前缀；GitHub org、域名、商标发布前单独复查；
+    1. **项目名 Murus**（拉丁语"墙"，与分离内核/隔离边界的隐喻一致）；仓库名不加 `murus-` 前缀：`murus`（核心）、`review`、`guests`、`service-vm`、`manifest`、`docs`；GitHub 组织 `MurusHV`、Gitee 组织 `murus`；
+    2. **crate 命名**：`murus` 在 crates.io 已被占用（tmux 插件管理器），但本项目不发布 crate，内部 Cargo package 沿用 `murus-*` 前缀（如 `murus-hv-core`、`murus-platform-qemu-virt`）；若未来要发布，沿用该前缀；GitHub org、域名、商标发布前单独复查；
     3. **许可证 Apache-2.0**：核心/平台/服务用户态/证据工具统一 Apache-2.0；根目录放 `LICENSE`、`NOTICE`；每个源文件加 SPDX 头；用 REUSE 或 cargo-deny 做合规检查；
-    4. **许可边界**：AVP 中文整理版是 CC BY-NC-SA 4.0 衍生作品（原 AVPS 正文前言声明 BY-NC-SA；官方页脚版权字符串误写 CC-BY-SA，以正文前言为准），**不得并入 Apache-2.0 仓库**，独立放 `murus-docs` 并保留署名、非商业性使用与相同方式共享；Linux 内核模块 GPL-2.0-only 单独仓库；TF-A（BSD-3-Clause）、U-Boot（GPL-2.0+）走 third_party 或补丁；Ferrocene（MIT/Apache-2.0）不 vendor。
+    4. **许可边界**：AVP 中文整理版是 CC BY-NC-SA 4.0 衍生作品（原 AVPS 正文前言声明 BY-NC-SA；官方页脚版权字符串误写 CC-BY-SA，以正文前言为准），**不得并入 Apache-2.0 仓库**，独立放 `docs` 仓库并保留署名、非商业性使用与相同方式共享；Linux 内核模块 GPL-2.0-only 单独仓库；TF-A（BSD-3-Clause）、U-Boot（GPL-2.0+）走 third_party 或补丁；Ferrocene（MIT/Apache-2.0）不 vendor。
 + **后果**：命名与许可风险清零，Phase 0 可直接建仓；fork-and-certify 采纳者的许可证义务简单清晰。
 + **备选**：BSD-3-Clause（Gunyah 先例，但生态协同面窄于 Apache-2.0）；MIT/Apache-2.0 双许可（增加合规维护面，无必要）；GPL（与商业化采纳者冲突）——均放弃。
 
@@ -164,9 +166,9 @@
 ### SA-003：SMMU program-then-lock 的窗口期与锁定可信
 **SA-003-1　窗口期服务 VM 行为受限（可信且可度量）**
 
-+ **断言**：从 SMMU MMIO 映射进服务 VM stage-2，到核心完成全量审计并锁定（撤销写访问）之间的窗口内，服务 VM 只「搬运」构建期生成的静态 SMMU 配置，不自主调度、不写预期之外的 stream entry。
-+ **论证依据**：审计只能检测「已写入的内容与预期不符」，无法阻止「审计之后、锁定之前再次写入」；若窗口内服务 VM 可自主写 SMMU，隔离在锁定前即被破坏。
-+ **验证方法（Phase 1）**：把服务 VM 的 SMMU 配置降为「搬运静态镜像」（输入是构建期产物，非现场计算）；度量窗口长度（映射→锁定的指令/事务数）并断言窗口内服务 VM 无自主调度（单线程、无中断抢占、无其他可用设备）；故障注入——让服务 VM 在窗口内写一个越权 stream entry，验证核心全量审计捕获并拒绝进入锁定（停机或回退）。
++ **断言**：从 SMMU MMIO 映射进服务 VM 的 EL1 配置 shim 的 stage-2，到核心完成全量审计并锁定（撤销写访问）之间的窗口内，只有该 shim 运行；shim 只「搬运」构建期生成的静态 SMMU 配置，不自主调度、不写预期之外的 stream entry；Linux 服务 VM 不在窗口内。
++ **论证依据**：审计只能检测「已写入的内容与预期不符」，无法阻止「审计之后、锁定之前再次写入」；若窗口内服务 VM 可自主写 SMMU，隔离在锁定前即被破坏，因此窗口期必须是单线程、无中断、无调度的配置 shim，且 Linux/用户态/设备驱动均不运行。
++ **验证方法（Phase 1）**：窗口内运行无中断 EL1 shim（no_std、单线程、IRQ 屏蔽、无调度、无堆分配），输入是构建期产物而非现场计算；度量窗口长度（映射→锁定的指令/事务数）并断言窗口内只有 shim（Linux 未加载、无中断抢占、无其他可用设备）；记录 shim→Linux 的切换时间点；故障注入——让 shim 在窗口内写一个越权 stream entry，验证核心全量审计捕获并拒绝进入锁定（停机或回退）。
 + **验证阶段**：Phase 1 原型验证「搬运正确性 + 审计捕获 + 锁定生效」；Phase 2 真板复核窗口期攻击面。
 + **失效处置**：若窗口无法缩短到可论证、或无法证明窗口内服务 VM 无自主调度，回退核心所有权（seL4 模式，ADR-003 备选）。
 

@@ -27,7 +27,7 @@ version = "0.2.1"
 edition = "2021"
 rust-version = "1.99"
 license = "Apache-2.0"
-repository = "https://github.com/murus-hv/murus"
+repository = "https://github.com/MurusHV/murus"
 authors = ["Murus contributors"]
 
 # The toolchain baseline is pinned in rust-toolchain.toml
