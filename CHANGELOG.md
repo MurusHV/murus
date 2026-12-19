@@ -7,6 +7,28 @@
 
 ## [Unreleased]
 
+### Added (Phase 1 M1)
+
+- 声明式 TOML 配置与 `murus-config` host 工具：解析/校验配置、校验 guest 镜像、生成 const 配置快照与 `.mimg` 镜像；默认配置含 3 个 stub VM（instrument/adas/service）。
+- 构建期/运行时配置验证器：分区对齐/互不重叠/越界、镜像 magic/版本/类型/对齐/大小/CRC、pCPU 绑定、TDM 预算表、中断路由、virtio/MMIO 区域冲突等稳定错误码；非法配置启动即失败。
+- 负向配置夹具（14 个非法 + 1 个合法 3-VM）及 `crates/config-tool/tests/negative_fixtures.rs` 集成测试，纳入 CI。
+- 配置驱动的 VM 数/分区/调度器；每 VM 独立虚拟 PL011（MMIO trap 模拟），输出经共享 UART1 后端并带 VM 标签（`-serial stdio -serial file:target/murus-vm-uart.log`）。
+- guest 入口描述符（magic/vm_index/counter/ipc/虚拟 UART/stack）；guest-stub 改用虚拟 PL011 输出。
+- 定稿 guest 镜像格式（magic/version/alignment/size/CRC-32）；stage-2 4KB Level-3 + 每区间 Device-nGnRnE/权限属性。
+- hypervisor 级真实退出路径（PSCI `SYSTEM_OFF`/`SYSTEM_RESET`），semihosting 仅用于 `test-run` 确定性退出。
+- FP/SIMD deny-and-hide（`CPTR_EL2.TFP/TZ` + guest `ID_AA64PFR0_EL1` 屏蔽，AOU-013；AOU-007 retired），保持 fp-audit 0 命中。
+
+### Changed
+
+- 移除 Phase 0 的固定 `VM0/VM1` 分区常量与 `MemoryLayout` 校验；QEMU `make build` 仅交叉编译运行时 crates（host 配置工具不参与裸机构建）。
+- `test-inject` 脚本从默认配置解析首个 VM 的 `ram_base`，并使用软件断点以兼容本机 QEMU gdbstub。
+- 文档：README、NOTES、requirements E1 表、AoU（AOU-004/005/007/011 更新 + AOU-013）同步 M1 状态。
+
+### Fixed
+
+- 主机 clippy：`stage2.rs` 使用 `is_multiple_of`。
+- unsafe 清单补齐 M1 新增落点（83 处，与源码集合相等）。
+
 ## [0.2.1] - 2026-12-16
 
 CI 修复版本：确保集成测试门禁稳定通过，不涉及 hypervisor 行为变更。

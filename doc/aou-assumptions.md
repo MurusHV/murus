@@ -46,11 +46,11 @@
 
 ---
 
-## AOU-004 单核执行（无 SMP）+ VM↔物理核静态绑定
+## AOU-004 单核执行（无 SMP）+ VM↔物理核静态绑定（M1 仍成立）
 
-**假设**：Phase 0 只有一个 CPU（CPU0）参与执行；GIC 只初始化 CPU0 的 redistributor；不存在跨核同步问题。两个 VM 与物理核是**静态一一绑定**的——VM0/VM1 始终在 CPU0 上运行，不存在 VM 迁移到其它物理核的语义，故上下文切换无需处理跨核的 TLB/缓存一致性协调。
+**假设**：截至 Phase 1 M1 只有一个 CPU（CPU0）参与执行；GIC 只初始化 CPU0 的 redistributor；不存在跨核同步问题。配置声明的所有 VM 都只在 CPU0 上分时运行，不存在 VM 迁移到其它物理核的语义，故上下文切换无需处理跨核的 TLB/缓存一致性协调。
 
-**为什么成立**：QEMU `-machine virt` 默认单核（未加 `-smp`），Phase 0 明确不做 SMP（见 [prompt-phase0.md](./prompt-phase0.md) 非目标清单）。静态绑定使 `CURRENT_CONTEXT` / `VTTBR_EL2` 切换可以不做核间同步。
+**为什么成立**：QEMU `-machine virt` 默认单核（未加 `-smp`），M1 明确不做 SMP；M1 的 VM 数已配置化（默认 3 个 stub VM），但每核调度状态仍单实例。SMP、每核调度器与 PSCI `CPU_ON` 是 M2 范围。静态绑定使 `CURRENT_CONTEXT` / `VTTBR_EL2` 切换可以不做核间同步。
 
 **证据 ID**：`EVID-SINGLE-CPU`（Phase 1 回填）
 
@@ -58,11 +58,11 @@
 
 ## AOU-005 物理内存布局
 
-**假设**：RAM 基址 `0x40000000`、大小 2GB；`0x50000000`（VM0）与 `0x60000000`（VM1）各 256MB 分区落在真实 RAM 内且无空洞。
+**假设**：RAM 基址 `0x40000000`、大小 2GB（`RAM_SIZE_MIB = 2048`，单一真值）；所有 VM 内存分区由构建期配置声明，必须落在 RAM 内、互不重叠且满足对齐/stage-2 粒度要求。
 
-**为什么成立**：QEMU `-m 2G` 的 virt 机型 RAM 从 `0x40000000` 起连续 2GB（`info mtree` 已确认）；链接脚本与内存常量据此排布。启动期由 `MemoryLayout::validate()` 断言（vm0/vm1 落在 RAM 内、互不重叠），并由 `partition.rs` 编译期常量断言（`const _: () = { assert!(…) }`）双重保证；`Makefile` 的 `-m` 容量从 `memory.rs` 的 `RAM_SIZE_MIB` 单一真值派生（`tools/ram_mib.sh`），保证 QEMU 参数与常量不脱节。
+**为什么成立**：QEMU `-m 2G` 的 virt 机型 RAM 从 `0x40000000` 起连续 2GB（`info mtree` 已确认）；`Makefile` 的 `-m` 容量由 `tools/ram_mib.sh` 从 `RAM_SIZE_MIB` 派生。M1 起不再有 Phase 0 的固定 `VM0/VM1` 分区常量：构建期 `murus-config` 的 `hv-core::config::validate` 拒绝不重叠/对齐/越界/镜像越界等非法配置，非法配置在启动前即失败并返回稳定错误码（CI 负向夹具覆盖）。默认配置是 3 个 8MiB 的 stub VM，位于 `0x50000000`/`0x51000000`/`0x52000000`，由同一验证器保证不重叠且在 RAM 内。
 
-> 边界说明（如实声明，Phase 1 建模项）：`validate()` 目前**不**校验分区与 hypervisor 镜像（`0x40080000`）的重叠——默认常量下两者不重叠是「按构造成立」而非被断言；`validate()` 也只拿编译期常量 `RAM_SIZE` 作边界，无法感知实际 QEMU `-m`。若绕过 Makefile 直接用小于 VM1 上界的 `-m` 启动，`validate()` 仍会通过；越界访问会在 guest 首次触达该地址时以 stage-2 translation fault 出现，并被 N-6 的致命事件路径（`guest fault` → `TEST FAIL`）捕获，而非静默错位。
+> 边界说明：验证器以配置中的 `ram_base/ram_size` 与编译期 `RAM_SIZE` 为边界，无法感知实际 QEMU `-m`；QEMU 参数仍须由 Makefile/CI 保持一致。stage-2 构建器另对区间对齐与最大表数做运行时校验。
 
 **证据 ID**：`EVID-MEM-LAYOUT`（Phase 1 回填）
 
@@ -78,13 +78,25 @@
 
 ---
 
-## AOU-007 guest stub 不使用 FP/SIMD
+## AOU-007 guest stub 不使用 FP/SIMD（已 retired，2026-12 M1）
 
-**假设**：Phase 0 的两个 guest（bare-metal EL1 stub）**不使用** FP/SIMD 指令，因此 hypervisor 在上下文切换时**不保存/恢复**客户机 FP/SIMD 状态（V0–V31、FPCR、FPSR）。
+**状态**：**retired**（Phase 1 M1）。被新的 FP/SIMD 需求与 AOU-013 取代；历史内容保留如下。
 
-**为什么成立**：guest stub 是纯整数的汇编死循环（计数器递增）；Phase 1 接 Linux/Android guest 时此假设**失效**，必须补 FP/SIMD 保存/恢复（或用 `CPTR_EL2.TFP` 策略），见 [prompt-phase0.md](./prompt-phase0.md) §虚拟化核心第 4 条。
+**历史假设**：Phase 0 的两个 guest（bare-metal EL1 stub）**不使用** FP/SIMD 指令，因此 hypervisor 在上下文切换时**不保存/恢复**客户机 FP/SIMD 状态（V0–V31、FPCR、FPSR）。
 
-**证据 ID**：`EVID-GUEST-NOFP`（Phase 1 回填；届时此假设将退役并被新的 FP 处理需求取代）
+**为什么当时成立**：guest stub 是纯整数的汇编死循环（计数器递增）。M1 起 guest 可见的 FP/SIMD 实现已被 hypervisor 关闭（见 AOU-013），不再依赖 guest 自身不使用。
+
+**证据 ID**：`EVID-GUEST-NOFP`（历史）
+
+---
+
+## AOU-013 guest FP/SIMD 采用 deny-and-hide 策略（M1 定稿）
+
+**假设**：M1 不实现 `V0–V31/FPCR/FPSR` 的保存/恢复，也不做 `CPTR_EL2.TFP` 首次访问后的懒保存；而是对 guest **隐藏 FP/SIMD/SVE 实现并拒绝访问**。具体为：`CPTR_EL2.TFP=1`、`CPTR_EL2.TZ=1` 使 guest 的 FP/SIMD/SVE 访问陷入 EL2；guest 可见的 `ID_AA64PFR0_EL1` 中 FP（bits 16..19）、AdvSIMD（bits 20..23）、SVE（bits 32..35）报告为 0（无实现）；陷入的指令按非法/不可用异常处理，作为 guest fault 终止该 VM。
+
+**为什么选择此策略**：项目硬门禁 `tools/fp-audit.sh` 要求 hypervisor EL2 可执行段 0 条 FP/SIMD/SVE 指令（包括自动向量化的 `memcpy`/`memset` 和内联向量汇编码）。在 EL2 不执行任何 FP/SIMD 指令的约束下，无法读取/写入 guest 的 `V0–V31/FPCR/FPSR` 来完成保存/恢复；因此 M1 选择 deny-and-hide（相对于 prompt 中「保存/恢复或 TFP 懒保存」的第三种、但与 fp-audit 硬门禁一致的实现）。当前 stub guest 不使用 FP，Linux/Android guest 若需要 FP/SIMD 支持，需在 M2/M3 重新评估（例如放宽 fp-audit 的 EL2 FP 禁用约束并实现完整上下文，或在服务 VM 之外另设策略）；在本变更前，guest 看到的 ID 与实际能力一致，不谎报。
+
+**证据 ID**：`EVID-GUEST-FP-DENY`（M1：`make test-run` 启动日志与 `tools/fp-audit.sh` 0 命中；后续里程碑补 FP 访问故障注入）
 
 ---
 
@@ -120,9 +132,9 @@
 
 ## AOU-011 PL011 UART 与 EL2 控制寄存器前提
 
-**假设**：运行环境提供 PL011 UART @ `0x09000000`，复位后可经显式初始化（`UARTCR` 使能 UART/TX/RX、`UARTLCR_H` 设 8N1 + FIFO）后用于轮询输出；`SCTLR_EL2` 复位值不作为前提，hypervisor 启动时**显式清零**（`M=0` 关 EL2 stage-1、`I/C=0` 关 EL2 cache、`EE=0` 小端）。
+**假设**：运行环境提供两个 PL011 UART：主 UART0 @ `0x09000000`（hypervisor 日志/stdio）与 UART1 @ `0x09040000`（所有 VM 虚拟 UART 的共享后端，由 QEMU 第二个 `-serial` 显式提供）；复位后可经显式初始化（`UARTCR` 使能 UART/TX/RX、`UARTLCR_H` 设 8N1 + FIFO）后用于轮询输出；`SCTLR_EL2` 复位值不作为前提，hypervisor 启动时**显式清零**（`M=0` 关 EL2 stage-1、`I/C=0` 关 EL2 cache、`EE=0` 小端）。
 
-**为什么成立**：QEMU `virt` 机型把主 UART 挂在 `0x09000000`（PL011 兼容）；显式初始化使 UART 与 SCTLR_EL2 不再依赖复位值，真板移植时只需改地址常量与初始化值。
+**为什么成立**：QEMU `virt` 机型把主 UART 挂在 `0x09000000`、第二个 PL011 在 `0x09040000`（需显式给第二个 chardev）；`make run`/`make test-run` 使用 `-serial stdio -serial file:<log>`，VM 输出经 EL2 trap 模拟后加配置声明的 VM 标签写入 UART1。显式初始化使 UART 与 SCTLR_EL2 不再依赖复位值，真板移植时只需改地址常量与初始化值。
 
 **证据 ID**：`EVID-UART-SCTLR`（Phase 1 回填）
 

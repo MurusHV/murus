@@ -4,30 +4,29 @@
 
 Murus 是一个面向车载 ARM 平台的 **Type-1（裸机、EL2 常驻）Hypervisor**，采用**静态分区分离内核**路线，以 Rust `no_std` 实现，许可证 [Apache-2.0](./LICENSE)。
 
-本仓库当前处于 **Phase 0**：在 QEMU（aarch64 `virt` 机型）上验证「EL2 启动 + 静态分区双 VM + 最小虚拟化核心」这条最小架构链路的可行性，**不实现设备虚拟化**。长期目标是 certification-ready 的开源项目（对齐 [Ferrocene](https://ferrocene.dev/) 认证子集，见 [`doc/ferrocene-certified-subset.md`](./doc/ferrocene-certified-subset.md)）。
+本仓库当前处于 **Phase 1（M1 已落地，M2–M5 进行中）**：在 QEMU（aarch64 `virt` 机型）上验证配置驱动的多 VM（默认 3 个 stub VM）分区隔离、构建期配置验证器、定稿 guest 镜像格式、每 VM 虚拟 PL011 与 VM 标签汇聚日志、真实关机/复位路径，以及 QEMU 上的确定性验收测试；设备虚拟化（vGIC）、SMP、Linux/Android guest 与 virtio 转发链属于后续里程碑。长期目标是 certification-ready 的开源项目（对齐 [Ferrocene](https://ferrocene.dev/) 认证子集，见 [`doc/ferrocene-certified-subset.md`](./doc/ferrocene-certified-subset.md)）。
 
 版本号以 `Cargo.toml` 的 `[workspace.package] version` 与 git tag 为准；`main` 只接收 `release/*` 与 `hotfix/*` 的合并，日常开发在 `develop`（流程见 [`CONTRIBUTING.md`](./CONTRIBUTING.md)）。
 
 ## 架构一句话图
 
 ```
-+-------------------------------------------------------------+
-|  guest-stub (EL1)          guest-stub (EL1)                 |
-|  VM0 @ 0x50000000          VM1 @ 0x60000000                 |
-|  （各自独立分区 + 计数器）   （各自独立分区 + 计数器）          |
-+-------------------------------------------------------------+
-        ^  ERET 进入             ^  ERET 进入
-        |  hvc / 定时器中断陷入   |  hvc / 定时器中断陷入
-+-------------------------------------------------------------+
-|  murus-hv-core（架构层，板级无关）                            |
-|    入口、stage-2 页表构建器、VM 抽象、EL1 上下文切换、调度、    |
-|    IPC 布局、Platform trait                                  |
-+-------------------------------------------------------------+
-|  murus-platform-qemu-virt（平台层，QEMU virt 板级）           |
-|    PL011、GICv3（物理侧）、EL2 物理定时器、内存布局常量        |
-+-------------------------------------------------------------+
-|  QEMU virt (aarch64, EL2, GICv3, PL011)                     |
-+-------------------------------------------------------------+
++----------------------------------------------------------------------------------+
+|  guest-stub (EL1) × N（默认 3：instrument / adas / service）                       |
+|  分区 base/size、UART MMIO、入口描述符均由构建期配置声明；各自计数器/日志互不串扰     |
++----------------------------------------------------------------------------------+
+        ^ ERET 进入                 ^ 定时器中断陷入 / 虚拟 UART trap
++----------------------------------------------------------------------------------+
+|  murus-hv-core（架构层，板级无关）                                                |
+|    配置校验快照、stage-2 构建器、动态 VM 数、EL1 上下文、调度、                    |
+|    虚拟 PL011 trap 模拟、Platform trait                                           |
++----------------------------------------------------------------------------------+
+|  murus-platform-qemu-virt（平台层，QEMU virt）                                    |
+|    PL011 UART0=hypervisor / UART1=共享 VM 后端、GICv3、EL2 定时器、              |
+|    构建期 `murus-config` 生成配置快照 + 嵌入镜像                                   |
++----------------------------------------------------------------------------------+
+|  QEMU virt (aarch64, EL2, GICv3, PL011×2)                                        |
++----------------------------------------------------------------------------------+
 ```
 
 crate 边界原则：`murus-hv-core` **不包含任何 MMIO 地址与平台寄存器细节**，板级信息全部由 `murus-platform-qemu-virt` 通过 `Platform` trait 注入。
@@ -39,24 +38,35 @@ crate 边界原则：`murus-hv-core` **不包含任何 MMIO 地址与平台寄�
 | 命令 | 作用 |
 | --- | --- |
 | `make build` | 构建 hypervisor（`aarch64-unknown-none`，release） |
-| `make run` | QEMU 交互运行：打印 EL2 banner + 双 VM 调度行，Ctrl-A 后按 `x` 退出 |
-| `make test` | 主机侧单元测试（`cargo test -p murus-hv-core`） |
+| `make run` | QEMU 交互运行：打印 EL2 banner、配置哈希、3 个 VM 的 UART 标签行与调度行，Ctrl-A 后按 `x` 退出 |
+| `make test` | 主机侧单元测试（`murus-hv-core` + `murus-config` 负向配置夹具） |
 | `make debug` | QEMU 挂起并启动 GDB stub（`localhost:1234`） |
-| `make test-run` | 确定性运行：切换 12 次后 semihosting 退出并输出 `TEST PASS`（CI 用） |
+| `make test-run` | 确定性运行：切换 12 次后 semihosting 退出并输出 `TEST PASS`，VM UART 输出写入 `target/murus-vm-uart.log`（CI 用） |
 | `make test-inject` | 故障注入回归：用 gdb 破坏 VM0 的计数器基址，断言 stage-2 fault 被隔离并输出 `TEST FAIL (vm halted = 0x1, …)`、QEMU 以 guest 退出码 4 结束（需 aarch64 版 gdb，自动探测或 `GDB=/path/to/gdb` 指定） |
 | `make clean` | 清理构建产物 |
 
 `make run` 的预期输出（计数器与 CNTPCT 数值随运行时刻变化）：
 
 ```
-[Murus] Type-1 hypervisor booting (Phase 0)
+[Murus] Type-1 hypervisor booting
 [Murus] running at EL2 on aarch64
+[Murus] config name="default" hash=0x… vms=3
+[Murus] vm0 name="instrument" entry=0x50000000 uart=0xa000000
+[Murus] vm1 name="adas" entry=0x51000000 uart=0xa001000
+[Murus] vm2 name="service" entry=0x52000000 uart=0xa002000
 [Murus] entering VM0 (timer-driven preemption every 1ms)
-[hypercall] vm0 LOG 0x50001000
-[switch 1] vm=0 counter=461088 cntpct=0x23258f reload=0x0..0x0
-[hypercall] vm1 LOG 0x60001000
-[switch 2] vm=1 counter=397404 cntpct=0x25f4a2 reload=0x25f1d8..0x25f1df
+[switch 1] vm=0 counter=… cntpct=0x… reload=0x0..0x0
+[switch 2] vm=1 counter=… cntpct=0x… reload=0x…..
+[switch 3] vm=2 counter=… cntpct=0x… reload=0x…..
 ...
+```
+
+VM 的串口输出走第二个 PL011（由 `-serial file:target/murus-vm-uart.log` 提供），每行带配置声明的 VM 标签：
+
+```
+[instrument] guest
+[adas] guest
+[service] guest
 ```
 
 `[switch N]` 行字段：`vm`（刚被切出的 VM）、`counter`（该 VM 计数器读数）、`cntpct`（切换时刻 `CNTPCT_EL0`）、`reload`（上一次切换时 `CNTHP_CVAL_EL2` 重装前后的物理计数器读数，`before..after`）。`make run` **不会**打印 `TEST PASS` 也不会自行退出；`TEST PASS` 只出现在 `make test-run` 的确定性运行里（12 次切换后 semihosting `SYS_EXIT(0)`）。
@@ -68,15 +78,15 @@ CI（[`.github/workflows/ci.yml`](./.github/workflows/ci.yml)）与本机命令�
 | 门禁 | 命令 | 判据 |
 | --- | --- | --- |
 | 构建 | `make build` | 交叉编译零警告（`missing_docs` 由 workspace lints 强制） |
-| 单元测试 | `cargo test -p murus-hv-core` | 24 项通过（stage-2 构建器、调度、布局、IPC 等纯函数） |
-| doctest | `cargo test --doc --workspace` | 19 项示例全部通过 |
-| Clippy（交叉） | `cargo clippy --target aarch64-unknown-none --workspace --lib --bins -- -D warnings` | rc=0 |
-| Clippy（主机） | `cargo clippy -p murus-hv-core --all-targets -- -D warnings` | rc=0 |
+| 主机单元测试 + 配置负向夹具 | `cargo test -p murus-hv-core`、`cargo test -p murus-config` | 全部通过（stage-2/调度/配置验证/镜像格式与 16 个非法/合法配置夹具） |
+| doctest | `cargo test --doc --workspace` | 18 项示例全部通过 |
+| Clippy（交叉） | `cargo clippy --target aarch64-unknown-none -p murus-hv-core -p murus-platform-qemu-virt -p murus-guest-stub --lib --bins -- -D warnings` | rc=0 |
+| Clippy（主机） | `cargo clippy -p murus-hv-core --all-targets -- -D warnings`、`cargo clippy -p murus-config --all-targets -- -D warnings` | rc=0 |
 | FP/SIMD 静态审计 | `tools/fp-audit.sh` | 可执行段 0 条 FP/SIMD/SVE，rc=0 |
-| 集成测试 | `make test-run` | `TEST PASS (switches = 12)`，QEMU 退出码 0 |
+| 集成测试 | `make test-run` | `TEST PASS (switches = 12)`，3 个 VM 的日志标签均出现，QEMU 退出码 0 |
 | 故障注入回归 | `make test-inject` | `guest fault` + `TEST FAIL (vm halted = 0x1…)`，QEMU 退出码 4 |
 | 许可证/依赖策略 | `cargo deny check`（[`deny.toml`](./deny.toml)） | advisories/bans/licenses/sources 全 ok |
-| unsafe 落点清单 | `python3 tools/unsafe_check.py` | 源码扫描落点与 [`tools/unsafe-inventory.tsv`](./tools/unsafe-inventory.tsv) 集合相等（当前 61 处） |
+| unsafe 落点清单 | `python3 tools/unsafe_check.py` | 源码扫描落点与 [`tools/unsafe-inventory.tsv`](./tools/unsafe-inventory.tsv) 集合相等（当前 83 处） |
 | unsafe 圈禁 | `cargo geiger --manifest-path "$PWD/crates/guest-stub/Cargo.toml" --output-format Json` | 递归取全部 `forbids_unsafe` 均为 `true` |
 | 许可合规 | `python3 -m reuse lint` | 全部文件带 SPDX 头与版权信息，rc=0 |
 
@@ -84,7 +94,7 @@ E1 文档覆盖口径（`grep` 计数与本机等价复现命令）见 [`doc/req
 
 ## 静态审计：fp-audit
 
-hypervisor 运行在 EL2，只要自身**一条 FP/SIMD 指令都不执行**，客户机浮点上下文（V0–V31、FPCR、FPSR）在「陷入 EL2 → 返回客户机」期间天然保持，无需在 trap 路径上保存/恢复。`tools/fp-audit.sh` 反汇编最终 ELF 的**可执行段**，保证 0 条 FP/SIMD/SVE 指令（退出码 0）：
+hypervisor 运行在 EL2，只要自身**一条 FP/SIMD 指令都不执行**，则必须明确客户机 FP/SIMD 策略。M1 采用 **deny-and-hide**：`CPTR_EL2.TFP/TZ` 拒绝 guest 的 FP/SIMD/SVE 访问，guest 可见的 `ID_AA64PFR0_EL1` 报告无 FP/SIMD/SVE 实现（不保存/恢复 V0–V31/FPCR/FPSR，因为保存它们需要 EL2 执行 FP/SIMD 指令，会违反 fp-audit 硬门禁）。详见 [`doc/aou-assumptions.md`](./doc/aou-assumptions.md) AOU-013。`tools/fp-audit.sh` 反汇编最终 ELF 的**可执行段**，保证 0 条 FP/SIMD/SVE 指令（退出码 0）：
 
 ```sh
 tools/fp-audit.sh        # 自动扫描 target/ 下的 aarch64 ELF
@@ -95,7 +105,7 @@ tools/fp-audit.sh -v path/to/kernel.elf
 
 ```
 Cargo.toml             # Cargo workspace（resolver = "2"，版本与 lints 单源）
-Cargo.lock             # 仅含本 workspace 的 3 个 crate（零第三方依赖）
+Cargo.lock             # 运行时 crate 零第三方依赖；host 配置工具依赖锁定
 CHANGELOG.md           # 按版本归档的变更记录
 Makefile               # build/run/test/debug/test-run/test-inject/clean
 rust-toolchain.toml    # 锁定 rustc 1.99.1（对齐 Ferrocene 26.11）
@@ -107,9 +117,10 @@ REUSE.toml             # REUSE 注解（Cargo.lock 等生成文件）
 deny.toml              # cargo-deny 策略（许可证白名单、advisory 策略）
 .github/workflows/     # CI（构建、测试、门禁、审计）
 crates/
-  hv-core/             # 架构层：入口、stage-2、VM、上下文切换、调度、IPC、Platform trait
-  platform-qemu-virt/  # 平台层：PL011、GICv3、EL2 定时器、内存布局常量；产出最终镜像
-  guest-stub/          # 嵌入的 EL1 bare-metal stub（entry.s 汇编 + Rust panic 占位）
+  hv-core/             # 架构层：配置校验/镜像格式、入口、stage-2、VM、上下文切换、调度、虚拟 UART 模拟
+  platform-qemu-virt/  # 平台层：PL011（UART0/共享 UART1）、GICv3、EL2 定时器；默认配置在 config/default.toml
+  guest-stub/          # 嵌入的 EL1 bare-metal stub（描述符驱动、虚拟 PL011 输出）
+  config-tool/         # host 构建期工具：TOML 配置解析/验证、镜像包装、生成 const 配置快照
 doc/                   # 设计、需求、决策、认证与调研文档（见下节）
 tools/
   fp-audit.sh              # FP/SIMD 反汇编硬门禁
@@ -121,25 +132,25 @@ tools/
   unsafe_check.py          # 探针与清单的集合相等校验（CI 硬门）
 ```
 
-## Phase 0 范围声明
+## Phase 1 M1 范围声明
 
-**已实现：**
+**M1 已实现：**
 
-* EL2 启动入口（`CurrentEL` 自检，非 EL2 打印错误并以退出码 2 停机）+ BSS 清零 + 栈初始化；
-* stage-2 页表（4KB 颗粒、32 位 IPA、2 级 walk、2MB block 恒等映射，构建器为可主机侧单元测试的纯函数；`MemAttr[3:0]` 按 Arm DDI 0487 Table D8-96 直接编码，RAM 用 Normal WB）；
-* 静态分区双 VM（VM0 @ 0x50000000 / VM1 @ 0x60000000，各 256MB；分区内偏移：代码 `+0x0`、计数器 `+0x1000`、共享 IPC 区 `+0x2000`、EL1 栈顶 `+0x8000`），guest 二进制 `include_bytes!` 嵌入并在启动时加载；
-* EL1 guest 上下文保存/恢复（`ERET` 进入 guest，`hvc` 主动陷入）；
-* 最小 GICv3（物理侧，仅 CPU0）+ EL2 物理定时器 `CNTHP`（PPI 26）驱动 1ms 时间片轮转，每次切换都重装绝对到期时间（`CNTHP_CVAL_EL2`）；
-* 固定轮转调度 + 每次切换打印 `[switch N] vm=… counter=… cntpct=… reload=…`；
-* hypercall：`hvc #0` 主动让出、`hvc #1` 日志；未知立即数返回错误值而不终止整机；
-* 故障隔离：guest 触发同步异常时按分区终止该 VM 并继续调度（`TEST FAIL` + 退出码 4；全部 VM 终止时退出码 5），并提供 `make test-inject` 回归用例；
-* 共享内存 IPC 桩（环形缓冲 + 读写索引的常量布局，未实现协议）；
-* PL011 轮询串口、semihosting `SYS_EXIT` 确定性退出、`TEST PASS`；
-* 工程质量门禁：workspace 级 `missing_docs`、clippy（交叉/主机）、doctest、FP/SIMD 静态审计、`cargo deny`、REUSE 合规、unsafe 落点清单集合相等。
+* 声明式 TOML 配置（默认 3 个 stub VM，内存分区、stage-2 属性、中断路由/virtio/MMIO/TDM/启动组的最小 schema）与构建期验证器；配置生成 const 快照/镜像并在启动日志打印配置哈希；非法配置启动即失败并给出稳定错误码（无部分启动）；
+* 负向配置夹具与主机集成测试（`crates/config-tool/tests/fixtures/`，14 个非法用例 + 1 个合法 3-VM 用例（共 15 个夹具）），CI 执行；
+* guest 镜像定稿格式（magic/版本/对齐/大小上限/CRC-32），支持 bare-metal 载荷与 Linux 类型标记；加载校验失败按 VM 配置错误路径拒绝启动；
+* 配置驱动的 VM 数/分区/调度器（不再硬编码双 VM 或 `VM0/VM1` 分区常量）；默认 3 个 VM 的 QEMU 集成测试与日志标签断言；
+* 每 VM 独立虚拟 PL011（MMIO trap 模拟，TX + 控制寄存器最小集）与共享 UART1 后端，输出前加配置声明的 VM 标签；hypervisor 自身日志走 UART0/stdio；
+* guest 入口描述符（magic/vm_index/counter/ipc/virtual UART/stack）；stub 通过虚拟 PL011 打印；
+* FP/SIMD 策略（AOU-013 deny-and-hide，理由见 AoU；fp-audit 0 命中）；hypervisor 级真实 `PSCI SYSTEM_OFF/RESET` 退出路径，semihosting 仅用于 `test-run` 的确定性 `TEST PASS`；
+* 故障隔离、切换计数、`test-inject` 回归与全部既有质量门禁继续通过。
 
-**明确不做（Phase 0 非目标）：**
+**尚未实施（后续里程碑，配置 schema 已预留）：**
 
-virtio 设备与后端、SMMU/IOMMU、多核 SMP、真板移植、动态分配器（`alloc`）、声明式配置格式与验证器、自动化需求追踪矩阵工具、Linux guest、**vGIC / vTimer（guest 虚拟中断投递，移到 Phase 1）**、GICv4 特性、性能基准套件。
+* M2：SMP（每核初始化/调度器/SPI 路由/PSCI 模拟）、vGICv3（MMIO 模拟 + ICH LR 注入/维护中断）、vTimer；
+* M3：Linux/Android/busybox 镜像、guest DTB 生成、virtio-mmio 转发链与服务 VM；
+* M4：服务 VM 宿主 PCIe 设备与 SMMU program-then-lock；
+* M5：4-VM 参考配置与 TDM 边缘超配测量（TDM 预算表与验证器已按最小格式实现）。
 
 ## 文档
 
@@ -150,8 +161,10 @@ virtio 设备与后端、SMMU/IOMMU、多核 SMP、真板移植、动态分配�
 * 项目愿景与路线图 → [`doc/project-vision.md`](./doc/project-vision.md)
 * Ferrocene 认证子集 → [`doc/ferrocene-certified-subset.md`](./doc/ferrocene-certified-subset.md)
 * 工具链安装与版本锁定记录 → [`doc/toolchain-setup.md`](./doc/toolchain-setup.md)
+* 依赖与许可证清单（M1 host 构建工具） → [`doc/dependencies.md`](./doc/dependencies.md)
 * 开发过程记录（QEMU 参数结论、EL2 自检结果、GICv3 要点、Phase 1 待修问题） → [`NOTES.md`](./NOTES.md)
 * Phase 0 任务提示词 → [`doc/prompt-phase0.md`](./doc/prompt-phase0.md)
+* Phase 1 任务提示词 → [`doc/prompt-phase1.md`](./doc/prompt-phase1.md)
 * 背景调研：车机 Hypervisor 的 Rust 实现取舍 → [`doc/车机Hypervisor调研-Rust实现.md`](./doc/车机Hypervisor调研-Rust实现.md)
 * 背景调研：车载 Hypervisor 生态为何分散 → [`doc/hypervisor-ecosystem-fragmentation.md`](./doc/hypervisor-ecosystem-fragmentation.md)
 * 背景调研：车载功能安全认证的成本与商业现实 → [`doc/functional-safety-certification.md`](./doc/functional-safety-certification.md)

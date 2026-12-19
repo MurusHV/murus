@@ -96,7 +96,7 @@ draft ──(PR 合并)──▶ approved ──(需求变更)──▶ retired
 
 每个 `pub` 项的二选一：**doctest**（可运行 `# Examples`）或**书面降级**（明确写不提供示例的理由）。下表是全覆盖对账，新增/删除 pub 项时必须同步更新。段名一律英文（rustdoc 只识别英文节名），正文可用中文。
 
-### 6.1 doctest 覆盖（19 项，`cargo test --doc` 强制执行）
+### 6.1 doctest 覆盖（18 项，`cargo test --doc` 强制执行）
 
 | 需求 ID（模块路径） | 状态 |
 | --- | --- |
@@ -107,9 +107,8 @@ draft ──(PR 合并)──▶ approved ──(需求变更)──▶ retired
 | `murus_hv_core::partition::Partition::is_2m_aligned` / `counter_addr` / `ipc_addr` / `code_addr` / `guest_stack_addr` | doctest |
 | `murus_hv_core::scheduler::Scheduler::{new, current, switches, pick_next_live, record_switch, should_exit}` | doctest |
 | `murus_hv_core::stage2::Stage2Builder::build` | doctest |
-| `murus_hv_core::platform::MemoryLayout::validate` | doctest |
 
-### 6.2 书面降级（28 项）
+### 6.2 书面降级（48 项）
 
 理由分三类，均已在各函数的 doc-comment `# Examples` 段内写明：
 
@@ -117,32 +116,33 @@ draft ──(PR 合并)──▶ approved ──(需求变更)──▶ retired
 
 **AArch64 入口，永不返回**（4 项）：`boot::run`、`arch::boot::kernel_main`、`murus_early_abort`、`murus_platform_run` —— EL2 启动入口/致命路径，由 `make test-run` 覆盖。
 
+**配置/镜像/工具与平台新增项（20 项）**：`hv-core::config` 的 `VmConfig::{partition, entry, counter_addr, ipc_addr, guest_stack_addr}`、`ErrorCode::as_u16`、`validate`，`image` 的 `ImageError::as_u16`、`crc32`、`validate`、`offsets`、`write_header`，`stage2::Stage2Region`，`murus-config` 的生成/加载函数，以及 M1 新增的平台辅助函数——均以 `# Examples` 内的书面降级说明覆盖（配置/镜像由 host 单测与 CI 负向夹具覆盖，平台 MMIO/生成由 QEMU 集成测试覆盖）。
+
 **trap / 异常入口，永不返回**（4 项）：`boot::{hv_sync_handler, hv_irq_handler, el2_unexpected_handler, lower_unexpected_handler}` —— `#[no_mangle] pub unsafe extern "C"` 的向量表入口，host 侧无法构造合法 `GuestContext`：向量表接线由 `make test-run` 覆盖；`hv_sync_handler` 的 stage-2 fault 路径另由 `make test-inject` 覆盖；`el2`／`lower` unexpected 为防御路径，两条用例均不触发。
 
-合计 18（fn doctest）＋28（降级）＝46 个 pub fn 项（另 1 个 pub struct doctest，见 6.1），即 19 个 doctest ＋ 28 个降级 ＝ 47 个 `# Examples` 段。类型与常量不在此表逐项列出（其中 `Partition` struct 的 doctest 见 6.1）。
+合计 18（fn doctest）＋48（降级）＝66 个 `# Examples` 段（含 1 个 pub struct doctest，见 6.1）。类型与常量不在此表逐项列出（其中 `Partition` struct 的 doctest 见 6.1）。
 
 ### 6.3 对账口径（机器可判）
 
-`# Examples` 段分两种缩进：模块级/自由函数与 `extern "C"` 声明在列 0（`/// # Examples`），`impl` 块内的方法缩进 4 格（`    /// # Examples`）。三条 grep 命令的输出必须与下面的构成逐项相等（`cargo test --doc -- --list` 另行验证 doctest 数为 19）：
+`# Examples` 段分两种缩进：模块级/自由函数与 `extern "C"` 声明在列 0（`/// # Examples`），`impl` 块内的方法缩进 4 格（`    /// # Examples`）。三条 grep 命令的输出必须与下面的构成逐项相等（`cargo test --doc -- --list` 另行验证 doctest 数为 18）：
 
 ```console
-$ grep -rh '/// # Examples' crates --include='*.rs' | wc -l       # 47
-47
-$ grep -rh '^/// # Examples' crates --include='*.rs' | wc -l      # 28（列 0）
+$ grep -rh '/// # Examples' crates --include='*.rs' | wc -l       # 66
+66
+$ grep -rh '^/// # Examples' crates --include='*.rs' | wc -l      # 38（列 0）
+38
+$ grep -rh '^    /// # Examples' crates --include='*.rs' | wc -l  # 28（缩进 4）
 28
-$ grep -rh '^    /// # Examples' crates --include='*.rs' | wc -l  # 19（缩进 4）
-19
-$ cargo test --doc -- --list | grep -c ': test'                   # 19
-19
+$ cargo test --doc -- --list | grep -c ': test'                   # 18
+18
 ```
 
 构成（注意两处「混装」：列 0 含 1 个 doctest，缩进 4 含 1 个降级）：
 
 ```text
-47 = 28（列 0：19 个 asm/MMIO 降级 + 4 个入口降级 + 4 个 trap/异常入口降级
-        + 1 个 Partition struct 的 doctest）
-   + 19（缩进 4：18 个 fn doctest + 1 个 restore_and_eret 降级）
-   = 19 个 doctest + 28 个降级
+66 = 38（列 0：38 个书面降级）
+   + 28（缩进 4：18 个 fn doctest + 10 个书面降级）
+   = 18 个 doctest + 48 个降级
 ```
 
-`cargo test --doc --workspace` 另行验证 19 个 doctest 可运行（18 个 fn + 1 个 struct）。
+`cargo test --doc --workspace` 另行验证 18 个 doctest 可运行（18 个 fn）。

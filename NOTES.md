@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # 开发过程记录（NOTES.md）
 
-本文件记录 Phase 0 实现过程中得到的**关键结论**与**实测结果**，供 Phase 1 及后续阶段直接复用，避免重新踩坑。内容分四部分：QEMU 启动参数结论、EL2 自检结果、GICv3 初始化要点、Phase 1 待修问题清单。
+本文件记录 Phase 0/Phase 1 实现过程中得到的**关键结论**与**实测结果**，供后续阶段直接复用，避免重新踩坑。内容分五部分：QEMU 启动参数结论、EL2 自检结果、GICv3 初始化要点、Phase 1 待修问题清单、M1 实现记录。
 
 ## 1. QEMU 启动参数结论
 
@@ -58,12 +58,23 @@ b.ne not_el2       // 非 EL2 → 打印错误 + 停机
 
 以下为 Phase 0 原型中已知的简化/缺口，Phase 1 必须处理：
 
-1. **guest FP/SIMD 上下文**：Phase 0 不保存/恢复 V0–V31/FPCR/FPSR（AOU-007 依赖 guest 不用 FP）。接 Linux/Android guest 时必须补全，或用 `CPTR_EL2.TFP` 懒保存策略；同时按需屏蔽 SVE 且不得谎报 ID 寄存器。
+1. **guest FP/SIMD 上下文（M1 处理）**：M1 采用 deny-and-hide —— `CPTR_EL2.TFP/TZ=1` 拒绝 guest FP/SIMD/SVE 访问，同时把 guest 可见 `ID_AA64PFR0_EL1` 的 FP/AdvSIMD/SVE 位报告为无实现（AOU-013，AOU-007 已 retired）。未采用保存/恢复或 TFP 懒保存的原因：`tools/fp-audit.sh` 硬门禁禁止 EL2 可执行段出现任何 FP/SIMD/SVE 指令，而保存 V0–V31/FPCR/FPSR 必然需要 EL2 执行 FP 指令。Linux/Android guest 需要 FP 时须在后续里程碑重新评估该门禁与上下文实现。
 2. **vGIC / vTimer**：guest 虚拟中断投递（`ICH_*` 寄存器、LR 注入、维护中断）整体缺失——没有 vGIC 就无法投递虚拟中断，`CNTV_CTL_EL0/CNTV_CVAL_EL0` 目前只是保存/恢复，未虚拟化。
-3. **stage-2 细粒度映射**：目前只有 2MB block 映射；guest MMIO 直通（Device 属性、4KB Level-3 页）留待 Phase 1。
+3. **stage-2 细粒度映射（M1 处理）**：Stage2Builder 已支持 4KB Level-3（非 2MB 对齐区间与 4KB 设备页）和每区间独立 MemAttr/Access/XN；默认配置把每个 VM 的虚拟 PL011 映射为 Device-nGnRnE 只读 XN 页。
 4. **多核 SMP**：GIC 只初始化 CPU0 的 redistributor；SMP 需逐核 redistributor 初始化 + 跨核上下文/调度。
 5. **EL2 栈重入**：trap 入口每次重置 EL2 栈到 `__stack_top`（防止 Rust frame 泄漏累积），但**嵌套 trap（trap 中再 trap）未处理**——当前 GIC/timer 路径不会重入，Phase 1 引入 vGIC 维护中断后需重新审视。
 6. **中断控制器 trap**：`ICC_*` 系统寄存器被 guest 访问时的 trap（`ICH_HCR_EL2` 策略）未实现。
 7. **定时器虚拟化模型**：Phase 0 直接用 `CNTHP`（EL2 物理定时器）驱动轮转，guest 侧 `CNTV`（虚拟定时器）只保存/恢复、不虚拟化；Phase 1 需定稿 offset 方案或按 guest 重装 `CNTV_CVAL`。
-8. **semihosting 退出**是调试机制，生产平台需替换为真实关机/复位路径。
-9. **guest 加载**目前是「启动时把 `include_bytes!` 的 stub 复制到分区」的静态方式；Phase 1 需定稿 guest 镜像格式与加载校验（对齐、大小上限、magic 头）。
+8. **semihosting 退出（M1 处理）**：hypervisor 级退出已走真实 `PSCI SYSTEM_OFF`（正常）或 `SYSTEM_RESET`（异常）路径；semihosting 仅在 `test-run` feature 下保留，用于 CI 的确定性 `TEST PASS`/退出码。guest 级 PSCI 模拟仍属 M2。
+9. **guest 加载（M1 处理）**：镜像格式已定稿（magic `0x5552554D`、version 1、64B 头、4KB 对齐、64MiB 上限、CRC-32），构建期 `murus-config` 校验并包装为 `.mimg`，运行时启动前再次校验才复制到配置分区；非法镜像按配置错误路径启动失败。
+
+## 5. Phase 1 M1 实现记录（2026-12）
+
+* **配置驱动**：`crates/platform-qemu-virt/config/default.toml` 声明 instrument/adas/service 三个 stub VM（各 8MiB，base `0x50000000`/`0x51000000`/`0x52000000`，虚拟 UART `0x0a000000`/`0x0a001000`/`0x0a002000`，descriptor 位于分区 `+0x6000`）。构建期 host 工具 `murus-config` 解析/验证 TOML，生成 const `MURUS_CONFIG` 与嵌入镜像；运行时 `hv-core` 仅接收生成数据并再次校验，不引入 TOML 依赖。启动日志打印配置名与哈希。
+* **验证器**：配置互不重叠/对齐/落在 RAM、镜像范围与随机化镜像校验（magic/版本/类型/对齐/大小/CRC）、pCPU 绑定唯一、TDM 预算（`period_us`、`sum(budget_us) <= period_us`、安全 VM 不入槽、引用存在、vCPU 不重复）、中断路由/直通 MMIO/virtio 区域不冲突等；错误有稳定 `ErrorCode` 数值。`crates/config-tool/tests/fixtures/` 含 14 个非法夹具 + 1 个合法 3-VM 夹具，`make test`/CI 运行。
+* **VM 数配置化**：`VmId` 已配置化为索引，调度器/VM 表按 `config.vms.len()` 初始化，stage-2 表池静态分配（每 VM 16 表，3 表即可容纳默认配置），不再硬编码 VM0/VM1 基址常量与单例调度器。
+* **虚拟 UART 与日志**：每个 VM 有独立虚拟 PL011 页（MMIO trap 模拟）；EL2 识别 guest 对 DR/FR/CR 等寄存器的访问，把 TX 字节按行路由到 UART1（`0x09040000`），并在每行前加配置声明的 VM 标签（`[instrument] `、`[adas] `、`[service] `）。UART0/stdio 只走 hypervisor 日志。QEMU 参数显式给第二个 PL011：`-serial stdio -serial file:target/murus-vm-uart.log`。默认测试日志出现三行 `[<name>] guest`。
+* **FP/SIMD**：deny-and-hide（见 §4 第 1 项与 AOU-013）。`ID_AA64PFR0_EL1` 的 FP/AdvSIMD/SVE 位被屏蔽，guest 访问陷入后按 guest fault 处理；没有测量 TFP 懒保存开销，因为没有实现保存/恢复（这是与 prompt 字面要求的已知偏差，理由见 AoU）。
+* **退出路径**：`test-run` 模式保留 semihosting 以便 CI 得到确定退出码；普通构建在 hypervisor 级退出时调用 PSCI `SYSTEM_OFF`（正常）或 `SYSTEM_RESET`（异常），并在 UART0 打印状态。guest 级 PSCI 模拟在 M2 接入。
+* **实测**：`make build`、`make test`（hv-core + murus-config 负向夹具）、`cargo test --doc --workspace`（18）、交叉/主机 clippy、`make test-run`（`TEST PASS (switches = 12)`，三 VM 标签日志）、`make test-inject`（guest fault + `TEST FAIL`，退出码 4）、`python3 tools/unsafe_check.py`（83 处集合相等）均通过；`tools/fp-audit.sh` 在干净重建后的最终 ELF 为 0 命中。
+* **待办（M2 起）**：SMP/每核调度/PSCI 模拟、vGICv3/vTimer、虚拟 UART 中断（RX/IRQ，属 vGIC 投递路径）、Linux guest/DTB/virtio、SMMU 与 4-VM/TDM 测量。

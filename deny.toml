@@ -3,9 +3,10 @@
 # cargo-deny configuration for Murus (F1).
 # Reference: https://embarkstudios.github.io/cargo-deny/
 #
-# Murus has zero third-party runtime dependencies (Cargo.lock lists only the
-# three workspace crates), so this file is mostly a forward-looking guardrail:
-# if a dependency is ever added, its license must be Apache-2.0 or MIT.
+# Murus runtime crates have zero third-party dependencies. The host-only
+# `murus-config` build tool pulls locked crates.io crates (serde/toml and their
+# transitive dependencies, see doc/dependencies.md); every license must be in
+# the allow-list below (Apache-2.0 or MIT).
 
 [advisories]
 # `unmaintained` selects the scope of the unmaintained-crate detection, not a
