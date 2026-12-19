@@ -55,10 +55,25 @@ const HCR_EL2_IMO: u64 = 1 << 4;
 const HCR_EL2_AMO: u64 = 1 << 5;
 /// RW = 1: EL1 executes in AArch64.
 const HCR_EL2_RW: u64 = 1 << 31;
+/// TID3 = 1: trap ID_AA64PFR0_EL1 and the ID register group to EL2 so the
+/// hypervisor can hide FP/SIMD when its own FP/SIMD usage is forbidden.
+const HCR_EL2_TID3: u64 = 1 << 29;
 
-/// HCR_EL2 initial value: `0x8000_0039` (TGE=0, E2H=0; a typical Type-1 hypervisor
-/// configuration).
-pub const HCR_EL2_INIT: u64 = HCR_EL2_VM | HCR_EL2_FMO | HCR_EL2_IMO | HCR_EL2_AMO | HCR_EL2_RW;
+/// HCR_EL2 initial value: `0xA000_0039` (TGE=0, E2H=0; TID3=1 to sanitize ID
+/// registers so guests see no FP/SIMD).
+pub const HCR_EL2_INIT: u64 =
+    HCR_EL2_VM | HCR_EL2_FMO | HCR_EL2_IMO | HCR_EL2_AMO | HCR_EL2_RW | HCR_EL2_TID3;
+
+/// CPTR_EL2.TFP: trap EL1/EL0 accesses to FP/SIMD registers to EL2.
+const CPTR_EL2_TFP: u64 = 1 << 10;
+/// CPTR_EL2.TZ: trap SVE accesses to EL2.
+const CPTR_EL2_TZ: u64 = 1 << 8;
+
+/// FP/SIMD policy: advertise no FP/SIMD (sanitized ID_AA64PFR0_EL1) and trap
+/// any attempted FP/SIMD access. The hypervisor itself executes no FP/SIMD
+/// instructions (enforced by `tools/fp-audit.sh`), so it cannot save/restore
+/// guest V registers; the trap policy is therefore deny-and-report-absent.
+pub const CPTR_EL2_INIT: u64 = CPTR_EL2_TFP | CPTR_EL2_TZ;
 
 // ---- VTCR_EL2 ---------------------------------------------------------------
 /// T0SZ = 32 (32-bit IPA space, covering 4 GB).
@@ -129,10 +144,12 @@ pub unsafe fn configure_el2() {
             "msr sctlr_el2, {sctlr}",
             "msr hcr_el2, {hcr}",
             "msr vtcr_el2, {vtcr}",
+            "msr cptr_el2, {cptr}",
             "isb",
             sctlr = in(reg) SCTLR_EL2_INIT,
             hcr = in(reg) HCR_EL2_INIT,
             vtcr = in(reg) VTCR_EL2_INIT,
+            cptr = in(reg) CPTR_EL2_INIT,
         );
     }
 }
@@ -223,4 +240,27 @@ pub unsafe fn read_far_el2() -> u64 {
 /// by `make test-run` under QEMU.
 pub unsafe fn read_hpfar_el2() -> u64 {
     mrs!("hpfar_el2")
+}
+
+/// Reads the architectural `ID_AA64PFR0_EL1` value visible to EL2.
+///
+/// # Safety
+/// Must be called at EL2 where the register is readable.
+pub unsafe fn read_id_aa64pfr0_el1() -> u64 {
+    mrs!("id_aa64pfr0_el1")
+}
+
+/// Returns the `ID_AA64PFR0_EL1` value a guest is allowed to observe.
+///
+/// FP (bits 16..19), AdvSIMD (bits 20..23), and SVE (bits 32..35 in newer
+/// revisions; masked here too) are cleared because the guest FP/SIMD policy
+/// is deny-and-report-absent. Guest-visible ID fields must match the chosen
+/// policy (no lying about implemented state).
+///
+/// # Safety
+/// Must be called at EL2 where `ID_AA64PFR0_EL1` is readable.
+pub unsafe fn guest_id_aa64pfr0_el1() -> u64 {
+    // SAFETY: caller is at EL2.
+    let raw = unsafe { read_id_aa64pfr0_el1() };
+    raw & !((0xFFu64 << 16) | (0xFu64 << 32))
 }

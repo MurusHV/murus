@@ -44,16 +44,23 @@ jobs:
       # host-testable pure logic. The cross target deliberately omits
       # `--all-targets` (tests/benches have no host to run against
       # aarch64-unknown-none). `-D warnings` makes every lint a hard failure.
-      - name: Clippy (cross, aarch64)
-        run: cargo clippy --target aarch64-unknown-none --workspace --lib --bins -- -D warnings
+      - name: Clippy (cross, aarch64 runtime crates)
+        run: |
+          cargo clippy --target aarch64-unknown-none \
+            -p murus-hv-core -p murus-platform-qemu-virt -p murus-guest-stub \
+            --lib --bins -- -D warnings
 
-      - name: Clippy (host, hv-core all-targets)
-        run: cargo clippy -p murus-hv-core --all-targets -- -D warnings
+      - name: Clippy (host, pure-logic crates)
+        run: |
+          cargo clippy -p murus-hv-core --all-targets -- -D warnings
+          cargo clippy -p murus-config --all-targets -- -D warnings
 
       # Host-side pure-logic unit tests: stage-2 builder, partition, VM,
       # scheduler, IPC, memory layout.
       - name: Host unit tests
-        run: cargo test -p murus-hv-core
+        run: |
+          cargo test -p murus-hv-core
+          cargo test -p murus-config
 
       # Doctests are mandatory: a doc example that drifts from the code fails.
       - name: Doctests
@@ -72,18 +79,24 @@ jobs:
           set -o pipefail
           timeout 30s make test-run 2>&1 | tee /tmp/test-run.log
 
-      # Assertions: EL2 banner, at least 10 switches, both VMs present, TEST
-      # PASS, per-VM counters STRICTLY increasing (D2), and each VM's counter
-      # advancing by at least one full quantum between consecutive switches
-      # (N-7 — a quantum eaten by the switch path yields a ~0 delta).
+      # Assertions: EL2 banner, at least 10 switches, all three VMs present,
+      # TEST PASS, per-VM counters STRICTLY increasing (D2), and each VM's
+      # counter advancing by at least one full quantum between consecutive
+      # switches (N-7 — a quantum eaten by the switch path yields a ~0 delta).
+      # VM virtual-UART output is checked on the second PL011 log.
       - name: Assert integration output
         run: |
           set -euo pipefail
           grep -q "running at EL2" /tmp/test-run.log
           grep -q "\[switch 1[01]\]" /tmp/test-run.log
+          grep -q "vms=3" /tmp/test-run.log
           grep -q "vm=0 counter=" /tmp/test-run.log
           grep -q "vm=1 counter=" /tmp/test-run.log
+          grep -q "vm=2 counter=" /tmp/test-run.log
           grep -q "TEST PASS" /tmp/test-run.log
+          grep -q "\[instrument\] guest" target/murus-vm-uart.log
+          grep -q "\[adas\] guest" target/murus-vm-uart.log
+          grep -q "\[service\] guest" target/murus-vm-uart.log
           if grep -qiE "panic|unexpected sync trap|abort|guest fault|all VMs halted" /tmp/test-run.log; then
             echo "unexpected panic/trap/fault output" >&2
             exit 1
@@ -101,7 +114,7 @@ jobs:
             }
             /^\[switch / {
               vm = ""; counter = "";
-              if (match($0, /vm=[01]/)) {
+              if (match($0, /vm=[0-2]/)) {
                 vm = substr($0, RSTART + 3, 1);
               }
               if (match($0, /counter=[0-9]+/)) {
@@ -145,8 +158,8 @@ jobs:
               seen[vm] = 1;
             }
             END {
-              if (!(0 in seen) || !(1 in seen)) {
-                print "one or both VMs never switched" > "/dev/stderr";
+              if (!(0 in seen) || !(1 in seen) || !(2 in seen)) {
+                print "not all three VMs switched" > "/dev/stderr";
                 exit 1;
               }
             }

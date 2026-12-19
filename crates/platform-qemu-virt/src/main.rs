@@ -49,7 +49,7 @@ pub extern "C" fn murus_early_abort(el: u64) -> ! {
     QEMU_VIRT.puts("Murus: fatal: not running at EL2 (CurrentEL=0x");
     put_hex(el);
     QEMU_VIRT.puts(")\n");
-    platform_qemu_virt::semihosting_exit(2);
+    platform_qemu_virt::platform_exit(2);
 }
 
 /// Called by `hv-core`'s `kernel_main`; hands control to the hypervisor core.
@@ -79,7 +79,7 @@ fn panic(info: &PanicInfo) -> ! {
         put_dec(loc.line() as u64);
     }
     QEMU_VIRT.puts("\n");
-    platform_qemu_virt::semihosting_exit(1);
+    platform_qemu_virt::platform_exit(1);
 }
 
 /// Prints an unsigned value as decimal using the platform UART.

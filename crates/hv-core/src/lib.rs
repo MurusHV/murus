@@ -28,6 +28,8 @@
 #![cfg_attr(ferrocene, deny(warnings))]
 #![cfg_attr(ferrocene, deny(ferrocene::unvalidated))]
 
+pub mod config;
+pub mod image;
 pub mod ipc;
 pub mod partition;
 pub mod platform;
@@ -42,5 +44,5 @@ pub mod arch;
 pub mod boot;
 
 pub use partition::Partition;
-pub use platform::{MemoryLayout, Platform};
+pub use platform::Platform;
 pub use vm::{GuestContext, Vm, VmId};

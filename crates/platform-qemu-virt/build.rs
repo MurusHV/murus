@@ -36,6 +36,7 @@ fn main() {
     println!("cargo:rerun-if-changed=../guest-stub/build.rs");
     println!("cargo:rerun-if-changed=../guest-stub/linker.ld");
     println!("cargo:rerun-if-changed=../guest-stub/Cargo.toml");
+    println!("cargo:rerun-if-changed=config/default.toml");
 
     let target = env::var("TARGET").unwrap_or_default();
     if target != "aarch64-unknown-none" {
@@ -50,11 +51,21 @@ fn main() {
         manifest_dir
     );
 
-    build_guest_stub(&manifest_dir);
+    let stub = build_guest_stub(&manifest_dir);
+    generate_config(&manifest_dir, &stub);
+}
+
+/// Generates the embedded configuration + guest images from `config/default.toml`.
+fn generate_config(manifest_dir: &str, stub: &Path) {
+    let out_dir = env::var("OUT_DIR").expect("OUT_DIR is not set");
+    let config = Path::new(manifest_dir).join("config/default.toml");
+    let gen_dir = PathBuf::from(&out_dir).join("generated");
+    let _summary = murus_config::generate(&config, stub, &gen_dir)
+        .expect("failed to generate embedded guest configuration");
 }
 
 /// Builds `guest-stub.bin` into `$OUT_DIR`.
-fn build_guest_stub(manifest_dir: &str) {
+fn build_guest_stub(manifest_dir: &str) -> PathBuf {
     let out_dir = env::var("OUT_DIR").expect("OUT_DIR is not set");
     let out_dir = PathBuf::from(&out_dir);
     let cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
@@ -92,6 +103,7 @@ fn build_guest_stub(manifest_dir: &str) {
     assert!(status.success(), "llvm-objcopy of guest-stub failed");
 
     println!("cargo:rerun-if-env-changed=FERROCENE_REQUIRED");
+    bin
 }
 
 /// Locates `llvm-objcopy` inside the active Rust toolchain's `llvm-tools-preview`

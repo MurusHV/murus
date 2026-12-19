@@ -6,9 +6,11 @@
 # hypervisor reports it as a fatal event instead of silently continuing.
 #
 # Mechanism: the guest stub's LOOP reads its counter through `x19`. This script
-# breaks at the `guest_loop` symbol (resolved from the guest-stub ELF, not a
-# hard-coded address), rewrites `x19` to an unmapped IPA (0x10000000), and
-# resumes.
+# sets a software breakpoint at the `guest_loop` symbol (resolved from the
+# guest-stub ELF, not a hard-coded address), rewrites `x19` to an unmapped IPA
+# (0x10000000), and resumes. A software breakpoint is used because QEMU 11's
+# gdbstub does not reliably arm `hbreak` for this guest. The breakpoint is
+# deleted before resuming so the injected fault is not masked by a re-hit.
 #
 # The breakpoint is ignored for the first 2 hits, not more: every gdb stop is a
 # round trip that costs roughly one 1 ms quantum, and `test-run` has a fixed
@@ -77,16 +79,19 @@ CARGO="${CARGO:-$HOME/.cargo/bin/cargo}"
 
 # Resolve the guest LOOP address from symbols (N-22), never a hard-coded offset.
 # The stub is linked at 0x0, so `guest_loop`'s ELF value is its offset within
-# the partition; adding VM0_BASE yields the guest IPA. Any failure here is a
-# hard error (no silent fallback to a constant).
+# the partition; adding the first VM's configured base yields the guest IPA.
+# Both the base and the symbol are resolved, never hard-coded; a missing value
+# is a hard error (no silent fallback to a constant).
 RAM_MIB="$(tools/ram_mib.sh)"
-VM0_BASE_HEX="$(sed -n 's/^pub const VM0_BASE: u64 = \(0x[0-9a-fA-F_]*\);.*/\1/p' \
-    crates/platform-qemu-virt/src/memory.rs | tr -d '_')"
+VM0_BASE_HEX="$(awk '
+    /^\[\[vm\]\]/ { n++ }
+    n == 1 && $1 == "ram_base" { gsub(/[_]/, "", $3); print $3; exit }
+' crates/platform-qemu-virt/config/default.toml)"
 GUEST_STUB_ELF="$ROOT/target/$TARGET/release/guest-stub"
 GUEST_LOOP_OFF="$(nm "$GUEST_STUB_ELF" 2>/dev/null \
     | awk '$3 == "guest_loop" { print "0x" $1; exit }')"
 if [ -z "$VM0_BASE_HEX" ]; then
-    echo "error: failed to derive VM0_BASE from memory.rs" >&2
+    echo "error: failed to derive the first VM ram_base from default.toml" >&2
     exit 1
 fi
 if [ -z "$GUEST_LOOP_OFF" ]; then
@@ -96,14 +101,14 @@ fi
 GUEST_LOOP_ADDR="$(printf '0x%x' $((VM0_BASE_HEX + GUEST_LOOP_OFF)))"
 echo "injecting at guest_loop = $GUEST_LOOP_ADDR (offset $GUEST_LOOP_OFF)" >&2
 
-# GDB batch script: connect to the paused CPU, arm a hardware breakpoint at the
-# guest LOOP, ignore the first 2 hits (so the guest is genuinely running), then
+# GDB batch script: connect to the paused CPU, arm a breakpoint at the guest
+# loop, ignore the first 2 hits (so the guest is genuinely running), then
 # corrupt x19 on the 3rd and resume.
 cat > "$GDB_SCRIPT" <<EOF
 set pagination off
 set confirm off
 target remote localhost:1234
-hbreak *$GUEST_LOOP_ADDR
+break *$GUEST_LOOP_ADDR
 ignore 1 2
 continue
 set \$x19 = 0x10000000
@@ -114,7 +119,7 @@ EOF
 echo "starting QEMU (paused, gdb stub on :1234) ..." >&2
 "$QEMU" -M virt,virtualization=on,gic-version=3 -cpu cortex-a72 -m "$RAM_MIB" \
     -kernel "$KERNEL" \
-    -serial "file:$LOG" \
+    -serial "file:$LOG" -serial null \
     -display none \
     -semihosting-config enable=on,target=native \
     -s -S &

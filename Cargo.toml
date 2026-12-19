@@ -10,6 +10,8 @@
 #                      GICv3, EL2 physical timer; produces the final image
 #   guest-stub         the embedded EL1 bare-metal stub (standalone ELF,
 #                      position-independent, embedded via `include_bytes!`)
+#   config-tool        host build tool: TOML config parser/validator, image
+#                      wrapper, generated const config + embedded images
 #
 # Licensing and crate naming follow ADR-011: Apache-2.0 throughout, and internal
 # Cargo package names use the `murus-*` prefix.
@@ -20,6 +22,7 @@ members = [
     "crates/hv-core",
     "crates/platform-qemu-virt",
     "crates/guest-stub",
+    "crates/config-tool",
 ]
 
 [workspace.package]

@@ -20,6 +20,9 @@ path = "src/lib.rs"
 [[bin]]
 name = "murus"
 path = "src/main.rs"
+# The image binary is `#![no_std]` with its own panic handler and EL2 entry
+# points; it cannot be built as a host test harness.
+test = false
 
 [features]
 # Mirrors hv-core's test harness feature (B5).
@@ -27,3 +30,6 @@ test-run = ["murus-hv-core/test-run"]
 
 [dependencies]
 murus-hv-core = { path = "../hv-core" }
+
+[build-dependencies]
+murus-config = { path = "../config-tool" }

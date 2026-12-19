@@ -1,0 +1,1006 @@
+// SPDX-FileCopyrightText: 2026 Murus contributors
+// SPDX-License-Identifier: Apache-2.0
+//! Host-side configuration parser, validator, image wrapper and code
+//! generator for Murus (M1).
+//!
+//! # Behavior
+//!
+//! [`load`] parses a TOML configuration file, resolves symbolic VM names to
+//! indices, wraps raw guest artifacts in the Murus image format (or accepts
+//! pre-wrapped images), computes the FNV-1a 64 hash of the normalized TOML
+//! source, and runs [`murus_hv_core::config::validate`] on the result.
+//! [`generate`] additionally writes one `*.mimg` per VM and a
+//! `murus_config.rs` module into the output directory, which the platform
+//! crate includes with `include!`.
+//!
+//! The runtime never sees TOML; it only receives the generated `'static`
+//! [`murus_hv_core::config::Config`] and validates it again.
+//!
+//! # Error reporting
+//!
+//! Every failure is an [`Error`] with a stable short code and a human message.
+//! Parse and I/O failures use `PARSE` and `IO`; validator failures carry the
+//! validator's numeric code.
+
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use murus_hv_core::config::{
+    self, BootGroup, Config, ErrorCode, IrqRoute, MmioRange, TdmPcpu, TdmSlot, VirtioDevice,
+    VmConfig, VmKind, CONFIG_VERSION,
+};
+use murus_hv_core::image;
+use murus_hv_core::partition::Access;
+
+/// Configuration error with a stable code and message.
+#[derive(Debug, Clone)]
+pub struct Error {
+    /// Stable short code (`PARSE`, `IO`, or a validator code such as `VM_RANGE`).
+    pub code: &'static str,
+    /// Numeric validator code when this is a validator error.
+    pub numeric: Option<u16>,
+    /// Human-readable message.
+    pub message: String,
+}
+
+impl Error {
+    fn parse(message: impl Into<String>) -> Self {
+        Self {
+            code: "PARSE",
+            numeric: None,
+            message: message.into(),
+        }
+    }
+
+    fn io(message: impl Into<String>) -> Self {
+        Self {
+            code: "IO",
+            numeric: None,
+            message: message.into(),
+        }
+    }
+
+    fn validation(code: ErrorCode, index: u16, message: impl Into<String>) -> Self {
+        Self {
+            code: "CONFIG",
+            numeric: Some(code.as_u16()),
+            message: format!("{} (entry {}): {}", code_name(code), index, message.into()),
+        }
+    }
+
+    /// Returns the stable code string printed by the CLI.
+    ///
+    /// # Examples
+    ///
+    /// No runnable example: errors are produced by `load`/`generate` and
+    /// covered by the unit tests in this crate.
+    pub fn code_string(&self) -> String {
+        match self.numeric {
+            Some(n) => format!("0x{:03X}", n),
+            None => self.code.to_string(),
+        }
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.numeric {
+            Some(n) => write!(f, "0x{:03X}: {}", n, self.message),
+            None => write!(f, "{}: {}", self.code, self.message),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// Name of a validator error code.
+fn code_name(code: ErrorCode) -> &'static str {
+    match code {
+        ErrorCode::Version => "version",
+        ErrorCode::VmCount => "vm count",
+        ErrorCode::NameLength => "name length",
+        ErrorCode::NameChars => "name chars",
+        ErrorCode::DuplicateName => "duplicate name",
+        ErrorCode::Vcpus => "vcpus",
+        ErrorCode::Pcpu => "pcpu",
+        ErrorCode::RamAlign => "ram alignment",
+        ErrorCode::RamSize => "ram size",
+        ErrorCode::RamRange => "ram range",
+        ErrorCode::PartitionOverlap => "partition overlap",
+        ErrorCode::ImageInvalid => "image invalid",
+        ErrorCode::ImageTooLarge => "image too large",
+        ErrorCode::ImageKind => "image kind",
+        ErrorCode::ImageLayout => "image layout",
+        ErrorCode::Descriptor => "descriptor",
+        ErrorCode::Uart => "uart",
+        ErrorCode::UartOverlap => "uart overlap",
+        ErrorCode::Device => "device",
+        ErrorCode::DeviceOverlap => "device overlap",
+        ErrorCode::IrqRange => "irq range",
+        ErrorCode::IrqDuplicate => "irq duplicate",
+        ErrorCode::IrqTarget => "irq target",
+        ErrorCode::Virtio => "virtio",
+        ErrorCode::VirtioIrq => "virtio irq",
+        ErrorCode::TdmPcpu => "tdm pcpu",
+        ErrorCode::TdmPeriod => "tdm period",
+        ErrorCode::TdmBudget => "tdm budget",
+        ErrorCode::TdmRef => "tdm ref",
+        ErrorCode::TdmDuplicateSlot => "tdm duplicate slot",
+        ErrorCode::TdmSafety => "tdm safety",
+        ErrorCode::TdmBinding => "tdm binding",
+        ErrorCode::BindingConflict => "binding conflict",
+        ErrorCode::BootGroup => "boot group",
+        ErrorCode::Capacity => "capacity",
+        ErrorCode::Ram => "ram",
+    }
+}
+
+/// Result of [`load`]: validated static configuration and its hash.
+#[derive(Debug)]
+pub struct Loaded {
+    /// Generated static configuration.
+    pub config: &'static Config,
+    /// FNV-1a 64 hash of the normalized TOML source.
+    pub hash: u64,
+    /// Input files (config, stub, images) that should trigger a rebuild.
+    pub inputs: Vec<PathBuf>,
+}
+
+/// Result of [`generate`].
+pub struct Summary {
+    /// Number of configured VMs.
+    pub vms: usize,
+    /// Configuration hash printed at boot.
+    pub hash: u64,
+    /// Input files for build-script dependency tracking.
+    pub inputs: Vec<PathBuf>,
+}
+
+/// Computes the 64-bit FNV-1a hash of `bytes`.
+///
+/// # Examples
+///
+/// No runnable example: exercised by the crate's unit tests.
+pub fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for &b in bytes {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+/// Normalizes line endings to `\n`.
+fn normalize(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+// TOML accessors -----------------------------------------------------------
+
+fn table<'a>(value: &'a toml::Value, ctx: &str) -> Result<&'a toml::Table, Error> {
+    value
+        .as_table()
+        .ok_or_else(|| Error::parse(format!("{} must be a table", ctx)))
+}
+
+fn u64_of(value: &toml::Value, ctx: &str) -> Result<u64, Error> {
+    match value {
+        toml::Value::Integer(i) if *i >= 0 => Ok(*i as u64),
+        toml::Value::Integer(i) => Err(Error::parse(format!(
+            "{} must be non-negative, got {}",
+            ctx, i
+        ))),
+        _ => Err(Error::parse(format!("{} must be an integer", ctx))),
+    }
+}
+
+fn req_u64(t: &toml::Table, key: &str, ctx: &str) -> Result<u64, Error> {
+    let v = t
+        .get(key)
+        .ok_or_else(|| Error::parse(format!("{}: missing key `{}`", ctx, key)))?;
+    u64_of(v, &format!("{}.{}", ctx, key))
+}
+
+fn opt_u64(t: &toml::Table, key: &str, ctx: &str, default: u64) -> Result<u64, Error> {
+    match t.get(key) {
+        Some(v) => u64_of(v, &format!("{}.{}", ctx, key)),
+        None => Ok(default),
+    }
+}
+
+fn opt_bool(t: &toml::Table, key: &str, default: bool) -> Result<bool, Error> {
+    match t.get(key) {
+        Some(toml::Value::Boolean(b)) => Ok(*b),
+        Some(_) => Err(Error::parse(format!("`{}` must be a boolean", key))),
+        None => Ok(default),
+    }
+}
+
+fn req_str<'a>(t: &'a toml::Table, key: &str, ctx: &str) -> Result<&'a str, Error> {
+    t.get(key)
+        .and_then(toml::Value::as_str)
+        .ok_or_else(|| Error::parse(format!("{}: missing string key `{}`", ctx, key)))
+}
+
+fn arr<'a>(t: &'a toml::Table, key: &str, ctx: &str) -> Result<&'a [toml::Value], Error> {
+    t.get(key)
+        .and_then(toml::Value::as_array)
+        .map(Vec::as_slice)
+        .ok_or_else(|| Error::parse(format!("{}: missing array key `{}`", ctx, key)))
+}
+
+fn parse_kind(s: &str, ctx: &str) -> Result<VmKind, Error> {
+    match s {
+        "stub" | "baremetal" | "bare-metal" => Ok(VmKind::BareMetal),
+        "linux" => Ok(VmKind::Linux),
+        other => Err(Error::parse(format!(
+            "{}: kind must be `stub` or `linux`, got `{}`",
+            ctx, other
+        ))),
+    }
+}
+
+fn find_vm(vms: &[VmConfig], name: &str, ctx: &str) -> Result<u8, Error> {
+    vms.iter()
+        .position(|v| v.name == name)
+        .map(|i| i as u8)
+        .ok_or_else(|| Error::parse(format!("{}: unknown vm `{}`", ctx, name)))
+}
+
+fn leak_slice<T>(v: Vec<T>) -> &'static [T] {
+    Box::leak(v.into_boxed_slice())
+}
+
+/// Wraps a raw guest payload in the Murus image format, unless it is already a
+/// valid Murus image.
+fn wrap_payload(payload: &[u8], kind: u16, load: u64, entry: u64) -> Result<Vec<u8>, Error> {
+    if payload.len() >= 4 && payload[..4] == image::IMAGE_MAGIC.to_le_bytes() {
+        // Already wrapped: validate it now.
+        let leaked: &'static [u8] = Box::leak(payload.to_vec().into_boxed_slice());
+        image::validate(leaked).map_err(|e| {
+            Error::parse(format!(
+                "pre-wrapped image invalid (code 0x{:03X})",
+                e.as_u16()
+            ))
+        })?;
+        if payload.len() < image::IMAGE_HEADER_SIZE as usize {
+            return Err(Error::parse("pre-wrapped image too short"));
+        }
+        return Ok(payload.to_vec());
+    }
+    if payload.is_empty() {
+        return Err(Error::parse("guest payload is empty"));
+    }
+    if payload.len() > image::IMAGE_MAX_PAYLOAD as usize {
+        return Err(Error::parse("guest payload exceeds 64 MiB limit"));
+    }
+    let mut out = vec![0u8; image::IMAGE_HEADER_SIZE as usize + payload.len()];
+    image::write_header(
+        &mut out,
+        kind,
+        payload.len() as u32,
+        load,
+        entry,
+        image::crc32(payload),
+    );
+    out[image::IMAGE_HEADER_SIZE as usize..].copy_from_slice(payload);
+    Ok(out)
+}
+
+/// Loads and validates a configuration file.
+///
+/// # Behavior
+///
+/// Parses TOML, resolves names, reads/wraps guest images (`image = "guest-stub"`
+/// uses `stub`, anything else is a path relative to the config file), computes
+/// the normalized-source FNV-1a hash, and runs the same validator the runtime
+/// uses. The returned configuration is leaked so it can be passed to the
+/// validator and used by [`generate`].
+///
+/// # Arguments
+///
+/// * `config_path` — TOML file.
+/// * `stub` — raw guest-stub blob path, unless the config supplies its own.
+///
+/// # Errors
+///
+/// Returns [`Error`] for parse, I/O, or validation failures.
+///
+/// # Panics
+///
+/// Does not panic for malformed input.
+///
+/// # Examples
+///
+/// No runnable example in documentation; the crate's unit tests call this with
+/// temporary TOML files.
+pub fn load(config_path: &Path, stub: Option<&Path>) -> Result<Loaded, Error> {
+    let text = fs::read_to_string(config_path)
+        .map_err(|e| Error::io(format!("cannot read {}: {}", config_path.display(), e)))?;
+    let normalized = normalize(&text);
+    let hash = fnv1a64(normalized.as_bytes());
+    let root: toml::Value = toml::from_str(&normalized)
+        .map_err(|e| Error::parse(format!("TOML parse error: {}", e)))?;
+    let root = table(&root, "root")?;
+
+    let hyper = root
+        .get("hypervisor")
+        .ok_or_else(|| Error::parse("missing [hypervisor] table"))
+        .and_then(|v| table(v, "[hypervisor]"))?;
+    let name: &'static str = Box::leak(
+        hyper
+            .get("name")
+            .and_then(toml::Value::as_str)
+            .unwrap_or("murus")
+            .to_string()
+            .into_boxed_str(),
+    );
+    let version = opt_u64(hyper, "version", "hypervisor", CONFIG_VERSION as u64)? as u32;
+    let smp = opt_bool(hyper, "smp", false)?;
+
+    let mem = root
+        .get("memory")
+        .ok_or_else(|| Error::parse("missing [memory] table"))
+        .and_then(|v| table(v, "[memory]"))?;
+    let ram_base = req_u64(mem, "base", "memory")?;
+    let ram_size = req_u64(mem, "size", "memory")?;
+
+    let vm_vals = root
+        .get("vm")
+        .and_then(toml::Value::as_array)
+        .ok_or_else(|| Error::parse("missing [[vm]] entries"))?;
+    let mut vms: Vec<VmConfig> = Vec::with_capacity(vm_vals.len());
+    let mut inputs = vec![config_path.to_path_buf()];
+    if let Some(s) = stub {
+        inputs.push(s.to_path_buf());
+    }
+    let base_dir = config_path.parent().unwrap_or(Path::new("."));
+
+    // First pass: names, kind, geometry, load raw payloads.
+    struct RawVm {
+        cfg: VmConfig,
+        payload: Vec<u8>,
+        pre_wrapped: bool,
+    }
+    let mut raws: Vec<RawVm> = Vec::with_capacity(vm_vals.len());
+    for (i, value) in vm_vals.iter().enumerate() {
+        let ctx = format!("vm[{}]", i);
+        let t = table(value, &ctx)?;
+        let vm_name: &'static str =
+            Box::leak(req_str(t, "name", &ctx)?.to_string().into_boxed_str());
+        let kind = parse_kind(req_str(t, "kind", &ctx)?, &ctx)?;
+        let vcpus = opt_u64(t, "vcpus", &ctx, 1)? as u8;
+        let pcpu = req_u64(t, "pcpu", &ctx)? as u8;
+        let safety = opt_bool(t, "safety", false)?;
+        let vm_ram_base = req_u64(t, "ram_base", &ctx)?;
+        let vm_ram_size = req_u64(t, "ram_size", &ctx)?;
+        let entry_offset = opt_u64(t, "entry_offset", &ctx, 0)?;
+        let load_offset = opt_u64(t, "load_offset", &ctx, 0)?;
+        let uart_base = opt_u64(t, "uart_base", &ctx, 0x0A00_0000 + i as u64 * 0x1000)?;
+        let uart_irq = opt_u64(t, "uart_irq", &ctx, 32 + i as u64)? as u32;
+        let descriptor_base = opt_u64(t, "descriptor_base", &ctx, vm_ram_base + 0x6000)?;
+        let boot_group = opt_u64(t, "boot_group", &ctx, 0)? as u8;
+        let executable = opt_bool(t, "executable", true)?;
+
+        let image_name = req_str(t, "image", &ctx)?;
+        let image_path = if image_name == "guest-stub" {
+            stub.ok_or_else(|| {
+                Error::parse(format!(
+                    "{}: image `guest-stub` requires --stub / platform stub path",
+                    ctx
+                ))
+            })?
+            .to_path_buf()
+        } else {
+            let p = Path::new(image_name);
+            if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                base_dir.join(p)
+            }
+        };
+        inputs.push(image_path.clone());
+        let payload = fs::read(&image_path).map_err(|e| {
+            Error::io(format!(
+                "{}: cannot read {}: {}",
+                ctx,
+                image_path.display(),
+                e
+            ))
+        })?;
+        let pre_wrapped = payload.len() >= 4 && payload[..4] == image::IMAGE_MAGIC.to_le_bytes();
+        raws.push(RawVm {
+            cfg: VmConfig {
+                name: vm_name,
+                kind,
+                vcpus,
+                pcpu,
+                safety,
+                ram_base: vm_ram_base,
+                ram_size: vm_ram_size,
+                image: &[],
+                entry_offset,
+                load_offset,
+                uart_base,
+                uart_irq,
+                descriptor_base,
+                boot_group,
+                executable,
+            },
+            payload,
+            pre_wrapped,
+        });
+    }
+    for raw in &raws {
+        vms.push(raw.cfg);
+    }
+
+    // Second pass: wrap images now that names are known (validation is done by
+    // the validator, which needs the final static config).
+    for raw in &mut raws {
+        let kind = match raw.cfg.kind {
+            VmKind::BareMetal => image::IMAGE_KIND_BAREMETAL,
+            VmKind::Linux => image::IMAGE_KIND_LINUX,
+        };
+        let wrapped = if raw.pre_wrapped {
+            // Re-wrap check: already validated by wrap_payload.
+            raw.payload.clone()
+        } else {
+            wrap_payload(
+                &raw.payload,
+                kind,
+                raw.cfg.load_offset,
+                raw.cfg.entry_offset,
+            )?
+        };
+        let leaked: &'static [u8] = Box::leak(wrapped.into_boxed_slice());
+        raw.cfg.image = leaked;
+    }
+    let vm_static = leak_slice(raws.iter().map(|r| r.cfg).collect());
+
+    // Interrupt routes.
+    let mut routes: Vec<IrqRoute> = Vec::new();
+    if let Some(list) = root.get("irq") {
+        let list = list
+            .as_array()
+            .ok_or_else(|| Error::parse("`irq` must be an array of tables"))?;
+        for (i, value) in list.iter().enumerate() {
+            let ctx = format!("irq[{}]", i);
+            let t = table(value, &ctx)?;
+            let intid = req_u64(t, "intid", &ctx)? as u32;
+            let vm_idx = find_vm(vm_static, req_str(t, "vm", &ctx)?, &ctx)?;
+            let vcpu = opt_u64(t, "vcpu", &ctx, 0)? as u8;
+            let level = opt_bool(t, "level", false)?;
+            routes.push(IrqRoute {
+                intid,
+                vm: vm_idx,
+                vcpu,
+                pcpu: vm_static[vm_idx as usize].pcpu,
+                level,
+            });
+        }
+    }
+    let irq_static = leak_slice(routes);
+
+    // Virtio devices.
+    let mut virtio: Vec<VirtioDevice> = Vec::new();
+    if let Some(list) = root.get("virtio") {
+        let list = list
+            .as_array()
+            .ok_or_else(|| Error::parse("`virtio` must be an array of tables"))?;
+        for (i, value) in list.iter().enumerate() {
+            let ctx = format!("virtio[{}]", i);
+            let t = table(value, &ctx)?;
+            let vm_idx = find_vm(vm_static, req_str(t, "vm", &ctx)?, &ctx)?;
+            virtio.push(VirtioDevice {
+                vm: vm_idx,
+                name: Box::leak(req_str(t, "name", &ctx)?.to_string().into_boxed_str()),
+                reg_base: req_u64(t, "reg_base", &ctx)?,
+                reg_size: req_u64(t, "reg_size", &ctx)?,
+                queue_base: req_u64(t, "queue_base", &ctx)?,
+                queue_size: req_u64(t, "queue_size", &ctx)?,
+                doorbell: req_u64(t, "doorbell", &ctx)?,
+                irq: req_u64(t, "irq", &ctx)? as u32,
+            });
+        }
+    }
+    let virtio_static = leak_slice(virtio);
+
+    // Passthrough MMIO.
+    let mut mmio: Vec<MmioRange> = Vec::new();
+    if let Some(list) = root.get("mmio") {
+        let list = list
+            .as_array()
+            .ok_or_else(|| Error::parse("`mmio` must be an array of tables"))?;
+        for (i, value) in list.iter().enumerate() {
+            let ctx = format!("mmio[{}]", i);
+            let t = table(value, &ctx)?;
+            let vm_idx = find_vm(vm_static, req_str(t, "vm", &ctx)?, &ctx)?;
+            mmio.push(MmioRange {
+                vm: vm_idx,
+                base: req_u64(t, "base", &ctx)?,
+                size: req_u64(t, "size", &ctx)?,
+                device: opt_bool(t, "device", true)?,
+            });
+        }
+    }
+    let mmio_static = leak_slice(mmio);
+
+    // TDM.
+    let mut tdm: Vec<TdmPcpu> = Vec::new();
+    if let Some(list) = root.get("tdm") {
+        let list = list
+            .as_array()
+            .ok_or_else(|| Error::parse("`tdm` must be an array of tables"))?;
+        for (i, value) in list.iter().enumerate() {
+            let ctx = format!("tdm[{}]", i);
+            let t = table(value, &ctx)?;
+            let pcpu = req_u64(t, "pcpu", &ctx)? as u8;
+            let period_us = req_u64(t, "period_us", &ctx)? as u32;
+            let slot_vals = arr(t, "slots", &ctx)?;
+            let mut slots: Vec<TdmSlot> = Vec::with_capacity(slot_vals.len());
+            for (s, sv) in slot_vals.iter().enumerate() {
+                let sctx = format!("{}.slots[{}]", ctx, s);
+                let st = table(sv, &sctx)?;
+                let vm_idx = find_vm(vm_static, req_str(st, "vm", &sctx)?, &sctx)?;
+                slots.push(TdmSlot {
+                    vm: vm_idx,
+                    vcpu: opt_u64(st, "vcpu", &sctx, 0)? as u8,
+                    budget_us: req_u64(st, "budget_us", &sctx)? as u32,
+                });
+            }
+            tdm.push(TdmPcpu {
+                pcpu,
+                period_us,
+                slots: leak_slice(slots),
+            });
+        }
+    }
+    let tdm_static = leak_slice(tdm);
+
+    // Boot groups.
+    let mut groups: Vec<BootGroup> = Vec::new();
+    if let Some(list) = root.get("boot_group") {
+        let list = list
+            .as_array()
+            .ok_or_else(|| Error::parse("`boot_group` must be an array of tables"))?;
+        for (i, value) in list.iter().enumerate() {
+            let ctx = format!("boot_group[{}]", i);
+            let t = table(value, &ctx)?;
+            let id = req_u64(t, "id", &ctx)? as u8;
+            let member_vals = arr(t, "members", &ctx)?;
+            let mut members: Vec<u8> = Vec::with_capacity(member_vals.len());
+            for mv in member_vals {
+                let name = mv
+                    .as_str()
+                    .ok_or_else(|| Error::parse(format!("{}: member must be a string", ctx)))?;
+                members.push(find_vm(vm_static, name, &ctx)?);
+            }
+            groups.push(BootGroup {
+                id,
+                members: leak_slice(members),
+            });
+        }
+    }
+    let groups_static = leak_slice(groups);
+
+    let config = Config {
+        name,
+        version,
+        hash,
+        ram_base,
+        ram_size,
+        smp,
+        vms: vm_static,
+        irq_routes: irq_static,
+        virtio: virtio_static,
+        mmio: mmio_static,
+        tdm: tdm_static,
+        boot_groups: groups_static,
+    };
+    let static_config: &'static Config = Box::leak(Box::new(config));
+    if let Err(e) = config::validate(static_config) {
+        return Err(Error::validation(
+            e.code,
+            e.index,
+            format!(
+                "configuration `{}` failed validation (code 0x{:03X})",
+                static_config.name,
+                e.code.as_u16()
+            ),
+        ));
+    }
+    Ok(Loaded {
+        config: static_config,
+        hash,
+        inputs,
+    })
+}
+
+/// Loads, validates, wraps images, and writes `murus_config.rs` plus one image
+/// file per VM into `out_dir`.
+///
+/// # Behavior
+///
+/// Reads the images named by [`load`] so outputs can be written without
+/// re-reading the TOML; `images/<index>.mimg` is created for each VM in config
+/// order (the image bytes are those validated by [`load`]). The generated Rust
+/// module defines `MURUS_CONFIG` and one `MURUS_IMAGE_<i>` static per VM.
+///
+/// # Errors
+///
+/// Returns [`Error`] on parse, validation, or I/O failure.
+///
+/// # Panics
+///
+/// Does not panic for valid inputs.
+///
+/// # Examples
+///
+/// No runnable example in documentation; covered by the crate's unit tests.
+pub fn generate(config_path: &Path, stub: &Path, out_dir: &Path) -> Result<Summary, Error> {
+    let loaded = load(config_path, Some(stub))?;
+    fs::create_dir_all(out_dir)
+        .map_err(|e| Error::io(format!("cannot create {}: {}", out_dir.display(), e)))?;
+    let config = loaded.config;
+    let mut image_files: Vec<PathBuf> = Vec::with_capacity(config.vms.len());
+    for (i, vm) in config.vms.iter().enumerate() {
+        let path = out_dir.join(format!("vm{}_{}.mimg", i, vm.name));
+        fs::write(&path, vm.image)
+            .map_err(|e| Error::io(format!("cannot write {}: {}", path.display(), e)))?;
+        image_files.push(path);
+    }
+    let code = generate_code(config, &image_files);
+    let cfg_path = out_dir.join("murus_config.rs");
+    fs::write(&cfg_path, code)
+        .map_err(|e| Error::io(format!("cannot write {}: {}", cfg_path.display(), e)))?;
+    Ok(Summary {
+        vms: config.vms.len(),
+        hash: loaded.hash,
+        inputs: loaded.inputs,
+    })
+}
+
+/// Renders the generated `murus_config.rs` source.
+///
+/// # Examples
+///
+/// No runnable example: code generation is covered by the crate's unit tests
+/// (which compile the generated text through `cargo build`).
+pub fn generate_code(config: &Config, image_files: &[PathBuf]) -> String {
+    let mut s = String::new();
+    s.push_str("// @generated by murus-config -- do not edit.\n");
+    for (i, path) in image_files.iter().enumerate() {
+        s.push_str(&format!(
+            "pub static MURUS_IMAGE_{i}: &[u8] = include_bytes!({:?});\n",
+            path.display().to_string()
+        ));
+    }
+    s.push_str(&format!(
+        "pub static MURUS_VMS: [murus_hv_core::config::VmConfig; {}] = [\n",
+        config.vms.len()
+    ));
+    for (i, vm) in config.vms.iter().enumerate() {
+        let kind = match vm.kind {
+            VmKind::BareMetal => "murus_hv_core::config::VmKind::BareMetal",
+            VmKind::Linux => "murus_hv_core::config::VmKind::Linux",
+        };
+        s.push_str(&format!(
+            "    murus_hv_core::config::VmConfig {{ name: {:?}, kind: {}, vcpus: {}, pcpu: {}, safety: {}, ram_base: {:#x}, ram_size: {:#x}, image: MURUS_IMAGE_{i}, entry_offset: {:#x}, load_offset: {:#x}, uart_base: {:#x}, uart_irq: {}, descriptor_base: {:#x}, boot_group: {}, executable: {} }},\n",
+            vm.name, kind, vm.vcpus, vm.pcpu, vm.safety, vm.ram_base, vm.ram_size,
+            vm.entry_offset, vm.load_offset, vm.uart_base, vm.uart_irq, vm.descriptor_base,
+            vm.boot_group, vm.executable
+        ));
+    }
+    s.push_str("];\n");
+
+    s.push_str(&format!(
+        "pub static MURUS_IRQ_ROUTES: [murus_hv_core::config::IrqRoute; {}] = [\n",
+        config.irq_routes.len()
+    ));
+    for r in config.irq_routes {
+        s.push_str(&format!(
+            "    murus_hv_core::config::IrqRoute {{ intid: {}, vm: {}, vcpu: {}, pcpu: {}, level: {} }},\n",
+            r.intid, r.vm, r.vcpu, r.pcpu, r.level
+        ));
+    }
+    s.push_str("];\n");
+
+    s.push_str(&format!(
+        "pub static MURUS_VIRTIO: [murus_hv_core::config::VirtioDevice; {}] = [\n",
+        config.virtio.len()
+    ));
+    for d in config.virtio {
+        s.push_str(&format!(
+            "    murus_hv_core::config::VirtioDevice {{ vm: {}, name: {:?}, reg_base: {:#x}, reg_size: {:#x}, queue_base: {:#x}, queue_size: {:#x}, doorbell: {:#x}, irq: {} }},\n",
+            d.vm, d.name, d.reg_base, d.reg_size, d.queue_base, d.queue_size, d.doorbell, d.irq
+        ));
+    }
+    s.push_str("];\n");
+
+    s.push_str(&format!(
+        "pub static MURUS_MMIO: [murus_hv_core::config::MmioRange; {}] = [\n",
+        config.mmio.len()
+    ));
+    for m in config.mmio {
+        s.push_str(&format!(
+            "    murus_hv_core::config::MmioRange {{ vm: {}, base: {:#x}, size: {:#x}, device: {} }},\n",
+            m.vm, m.base, m.size, m.device
+        ));
+    }
+    s.push_str("];\n");
+
+    // TDM slots need static arrays.
+    for (i, t) in config.tdm.iter().enumerate() {
+        s.push_str(&format!(
+            "static MURUS_TDM_{i}_SLOTS: [murus_hv_core::config::TdmSlot; {}] = [\n",
+            t.slots.len()
+        ));
+        for slot in t.slots {
+            s.push_str(&format!(
+                "    murus_hv_core::config::TdmSlot {{ vm: {}, vcpu: {}, budget_us: {} }},\n",
+                slot.vm, slot.vcpu, slot.budget_us
+            ));
+        }
+        s.push_str("];\n");
+    }
+    s.push_str(&format!(
+        "pub static MURUS_TDM: [murus_hv_core::config::TdmPcpu; {}] = [\n",
+        config.tdm.len()
+    ));
+    for (i, t) in config.tdm.iter().enumerate() {
+        s.push_str(&format!(
+            "    murus_hv_core::config::TdmPcpu {{ pcpu: {}, period_us: {}, slots: &MURUS_TDM_{}_SLOTS }},\n",
+            t.pcpu, t.period_us, i
+        ));
+    }
+    s.push_str("];\n");
+
+    // Boot groups.
+    for (i, g) in config.boot_groups.iter().enumerate() {
+        s.push_str(&format!(
+            "static MURUS_BOOT_GROUP_{i}_MEMBERS: [u8; {}] = [{}];\n",
+            g.members.len(),
+            g.members
+                .iter()
+                .map(|m| m.to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    s.push_str(&format!(
+        "pub static MURUS_BOOT_GROUPS: [murus_hv_core::config::BootGroup; {}] = [\n",
+        config.boot_groups.len()
+    ));
+    for (i, g) in config.boot_groups.iter().enumerate() {
+        s.push_str(&format!(
+            "    murus_hv_core::config::BootGroup {{ id: {}, members: &MURUS_BOOT_GROUP_{}_MEMBERS }},\n",
+            g.id, i
+        ));
+    }
+    s.push_str("];\n");
+
+    s.push_str(&format!(
+        "pub static MURUS_CONFIG: murus_hv_core::config::Config = murus_hv_core::config::Config {{\n    name: {:?},\n    version: {},\n    hash: {:#x},\n    ram_base: {:#x},\n    ram_size: {:#x},\n    smp: {},\n    vms: &MURUS_VMS,\n    irq_routes: &MURUS_IRQ_ROUTES,\n    virtio: &MURUS_VIRTIO,\n    mmio: &MURUS_MMIO,\n    tdm: &MURUS_TDM,\n    boot_groups: &MURUS_BOOT_GROUPS,\n}};\n",
+        config.name, config.version, config.hash, config.ram_base, config.ram_size, config.smp
+    ));
+
+    // Suppress unused warnings for empty generated arrays and imports.
+    s.push_str("#[allow(dead_code)]\nfn _murus_generated_use() { let _ = &MURUS_CONFIG; }\n");
+    let _ = Access::ReadWrite;
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    static COUNTER: AtomicU32 = AtomicU32::new(0);
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "murus-config-test-{}-{}-{}",
+            std::process::id(),
+            tag,
+            n
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write_payload(dir: &Path, name: &str, bytes: &[u8]) -> PathBuf {
+        let p = dir.join(name);
+        fs::write(&p, bytes).unwrap();
+        p
+    }
+
+    /// Base TOML for three VMs; `extra` replaces nothing and is appended
+    /// verbatim before the TDM/boot group section if provided.
+    fn base_toml(dir: &Path) -> String {
+        let stub = write_payload(dir, "stub.bin", b"guest-payload");
+        format!(
+            r#"
+[hypervisor]
+name = "test"
+version = 1
+smp = false
+
+[memory]
+base = 0x40000000
+size = 0x80000000
+
+[[vm]]
+name = "instrument"
+kind = "stub"
+vcpus = 1
+pcpu = 0
+safety = true
+ram_base = 0x50000000
+ram_size = 0x00800000
+image = "{}"
+entry_offset = 0
+load_offset = 0
+uart_base = 0x0a000000
+uart_irq = 32
+descriptor_base = 0x50006000
+boot_group = 0
+executable = true
+
+[[vm]]
+name = "adas"
+kind = "stub"
+vcpus = 1
+pcpu = 1
+safety = false
+ram_base = 0x51000000
+ram_size = 0x00800000
+image = "{}"
+entry_offset = 0
+load_offset = 0
+uart_base = 0x0a001000
+uart_irq = 33
+descriptor_base = 0x51006000
+boot_group = 0
+executable = true
+
+[[vm]]
+name = "service"
+kind = "stub"
+vcpus = 1
+pcpu = 2
+safety = false
+ram_base = 0x52000000
+ram_size = 0x00800000
+image = "{}"
+entry_offset = 0
+load_offset = 0
+uart_base = 0x0a002000
+uart_irq = 34
+descriptor_base = 0x52006000
+boot_group = 0
+executable = true
+
+[[irq]]
+intid = 32
+vm = "instrument"
+vcpu = 0
+
+[[boot_group]]
+id = 0
+members = ["instrument", "adas", "service"]
+"#,
+            stub.display(),
+            stub.display(),
+            stub.display()
+        )
+    }
+
+    fn write_config(dir: &Path, text: &str) -> PathBuf {
+        let p = dir.join("config.toml");
+        fs::write(&p, text).unwrap();
+        p
+    }
+
+    #[test]
+    fn accepts_valid_config() {
+        let dir = temp_dir("ok");
+        let cfg = write_config(&dir, &base_toml(&dir));
+        let loaded = load(&cfg, None).unwrap();
+        assert_eq!(loaded.config.vms.len(), 3);
+        assert_eq!(loaded.config.vms[0].name, "instrument");
+        assert!(loaded.config.vms.len() == 3);
+        assert_ne!(loaded.hash, 0);
+        // Deterministic hash of the same text.
+        let loaded2 = load(&cfg, None).unwrap();
+        assert_eq!(loaded.hash, loaded2.hash);
+    }
+
+    #[test]
+    fn rejects_duplicate_name() {
+        let dir = temp_dir("dup");
+        let text = base_toml(&dir)
+            .replace("name = \"adas\"", "name = \"instrument\"")
+            .replace(
+                "members = [\"instrument\", \"adas\", \"service\"]",
+                "members = [\"instrument\", \"instrument\", \"service\"]",
+            );
+        let cfg = write_config(&dir, &text);
+        let err = load(&cfg, None).unwrap_err();
+        assert_eq!(err.numeric, Some(ErrorCode::DuplicateName.as_u16()));
+    }
+
+    #[test]
+    fn rejects_safety_vm_in_tdm_and_unknown_vm() {
+        let dir = temp_dir("tdm");
+        let mut text = base_toml(&dir);
+        text.push_str(
+            r#"
+[[tdm]]
+pcpu = 2
+period_us = 10000
+slots = [{ vm = "service", vcpu = 0, budget_us = 5000 }]
+"#,
+        );
+        let cfg = write_config(&dir, &text);
+        assert!(load(&cfg, None).is_ok());
+
+        let bad = text.replace("vm = \"service\"", "vm = \"instrument\"");
+        let cfg = write_config(&dir, &bad);
+        let err = load(&cfg, None).unwrap_err();
+        assert_eq!(err.numeric, Some(ErrorCode::TdmSafety.as_u16()));
+
+        let bad = text.replace("vm = \"service\"", "vm = \"nope\"");
+        let cfg = write_config(&dir, &bad);
+        assert_eq!(load(&cfg, None).unwrap_err().code, "PARSE");
+    }
+
+    #[test]
+    fn rejects_bad_image_crc() {
+        let dir = temp_dir("crc");
+        let text = base_toml(&dir);
+        let cfg = write_config(&dir, &text);
+        let loaded = load(&cfg, None).unwrap();
+        // Regenerate with a corrupted image file.
+        let stub = write_payload(&dir, "stub.bin", b"guest-payloadX");
+        let _ = stub;
+        let mut img = loaded.config.vms[0].image.to_vec();
+        *img.last_mut().unwrap() ^= 1;
+        let img_path = write_payload(&dir, "bad.mimg", &img);
+        // A pre-wrapped image is validated by wrap_payload.
+        let bad_text = text.replace(
+            &dir.join("stub.bin").display().to_string(),
+            &img_path.display().to_string(),
+        );
+        let cfg = write_config(&dir, &bad_text);
+        assert_eq!(
+            load(&cfg, None).unwrap_err().numeric,
+            Some(ErrorCode::ImageInvalid.as_u16())
+        );
+    }
+
+    #[test]
+    fn generates_code_and_images() {
+        let dir = temp_dir("gen");
+        let text = base_toml(&dir);
+        let cfg = write_config(&dir, &text);
+        let stub = dir.join("stub.bin");
+        let out = dir.join("out");
+        let summary = generate(&cfg, &stub, &out).unwrap();
+        assert_eq!(summary.vms, 3);
+        let code = fs::read_to_string(out.join("murus_config.rs")).unwrap();
+        assert!(code.contains("MURUS_CONFIG"));
+        assert!(code.contains("MURUS_IMAGE_0"));
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 4);
+    }
+
+    #[test]
+    fn hash_normalizes_crlf() {
+        let a = normalize("a\r\nb\rc\n");
+        let b = normalize("a\nb\nc\n");
+        assert_eq!(fnv1a64(a.as_bytes()), fnv1a64(b.as_bytes()));
+    }
+}

@@ -2,86 +2,130 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Boot orchestration and trap handling (aarch64-only, the `unsafe` core).
 //!
-//! [`run`] is the hypervisor's "main program": it installs the vector table,
-//! configures EL2, builds the stage-2 tables, loads the guest stubs, initializes
-//! the VM contexts, and finally ERETs into VM0. After that, all control flow is
-//! driven by traps (`hvc` / CNTHP timer) via [`hv_sync_handler`] /
-//! [`hv_irq_handler`], which rotate between the guests.
+//! [`run`] installs the vector table, configures EL2, builds one stage-2 table
+//! and boots every VM described by the embedded configuration. Control flow is
+//! trap-driven afterwards via [`hv_sync_handler`] / [`hv_irq_handler`].
 //!
-//! # Hypercall ABI (ADR-008)
+//! # Guest ABI
 //!
-//! The Phase 0 guest talks to the hypervisor through two `hvc` calls:
+//! At entry `x0` points to a 64-byte descriptor page (`BOOT_INFO`):
+//! magic (offset 0), VM index (8), counter (16), IPC region (24), virtual UART
+//! base (32), guest stack top (40). Each VM has a private PL011 at its
+//! configured `uart_base`; EL2 emulates the data/status registers and forwards
+//! bytes to the platform's shared backend with a VM tag.
 //!
-//! * **Capability** — `hvc #0` = `YIELD` (switch to the next VM); `hvc #1` =
-//!   `LOG` (print `x0`, then return to the same guest).
-//! * **Caller** — an EL1 guest in AArch64 state (set by `HCR_EL2.RW`).
-//! * **Failure semantics** — any other `imm` is an *unknown hypercall*: the
-//!   hypervisor prints a diagnostic, writes `x0 = u64::MAX` and resumes the same
-//!   guest. A guest can never halt the whole machine (A3).
-//! * **EVID** — exercised by `make test-run` (`LOG` at first entry, `YIELD`
-//!   implicitly via timer-driven preemption and the switch sequence).
+//! # Hypercalls
+//!
+//! * `hvc #0` = YIELD (switch to the next VM);
+//! * `hvc #1` = LOG (print `x0`, then return to the same guest).
 
 use crate::arch;
-use crate::partition::{Access, Partition};
+use crate::config::{self, ConfigError};
+use crate::image;
+use crate::partition::Access;
 use crate::platform::Platform;
 use crate::scheduler::Scheduler;
-use crate::stage2::{Stage2Builder, STAGE2_SIZE};
+use crate::stage2::{Stage2Builder, Stage2Region, MAX_REGIONS, STAGE2_SIZE};
 use crate::vm::{GuestContext, Vm, VmId};
 use core::mem::MaybeUninit;
 
-/// Global hypervisor state (initialized once in [`run`], read-only afterwards).
+/// Magic written at the start of every guest boot descriptor.
+pub const BOOT_INFO_MAGIC: u64 = 0x4D55_5255_535F_5631;
+/// Size of the descriptor page reserved by the configuration validator.
+pub const BOOT_INFO_SIZE: u64 = 64;
+/// Offset of the VM index field in the descriptor.
+pub const BOOT_INFO_VM_INDEX: u64 = 8;
+/// Offset of the counter address field in the descriptor.
+pub const BOOT_INFO_COUNTER: u64 = 16;
+/// Offset of the shared IPC region address field in the descriptor.
+pub const BOOT_INFO_IPC: u64 = 24;
+/// Offset of the virtual PL011 base address in the descriptor.
+pub const BOOT_INFO_UART: u64 = 32;
+/// Offset of the guest stack top in the descriptor.
+pub const BOOT_INFO_STACK: u64 = 40;
+/// 2 MiB block/window size used to map trapped device windows.
+const BLOCK_2M: u64 = 0x20_0000;
+/// Number of simultaneously supported VMs.
+const MAX_VMS: usize = config::MAX_VMS;
+
+/// Global hypervisor state (initialized once in [`run`]).
 struct Hypervisor {
-    /// The two VMs.
-    vms: [Vm; 2],
+    /// Configured VMs, indexed by [`VmId::index`].
+    vms: [Option<Vm>; MAX_VMS],
     /// The round-robin scheduler.
     scheduler: Scheduler,
     /// The platform (injected by the platform crate, `'static`).
     platform: &'static dyn Platform,
-    /// `(before, after)` CNTPCT_EL0 samples of the most recent timer reload,
-    /// printed on the *next* switch line (N-20).
+    /// `(before, after)` CNTPCT_EL0 samples of the most recent timer reload.
     last_reload: (u64, u64),
+}
+
+impl Hypervisor {
+    /// Returns the live VM for `id`.
+    ///
+    /// # Panics
+    /// Panics only if the scheduler yields an index outside the configured set.
+    fn vm(&self, id: VmId) -> &Vm {
+        self.vms[id.index()]
+            .as_ref()
+            .expect("scheduler returned an uninitialized VM")
+    }
+
+    /// Returns the mutable live VM for `id`.
+    ///
+    /// # Panics
+    /// Panics only if the scheduler yields an index outside the configured set.
+    fn vm_mut(&mut self, id: VmId) -> &mut Vm {
+        self.vms[id.index()]
+            .as_mut()
+            .expect("scheduler returned an uninitialized VM")
+    }
 }
 
 static mut HV: MaybeUninit<Hypervisor> = MaybeUninit::uninit();
 
-/// 4 KiB-aligned stage-2 table (Level-1 root table + Level-2 block table,
-/// [`STAGE2_SIZE`] bytes total; VTTBR_EL2 requires a 4 KiB-aligned root).
+/// 4 KiB-aligned stage-2 table pool.
 #[repr(align(4096))]
+#[derive(Clone, Copy)]
 struct Stage2Table([u8; STAGE2_SIZE]);
 
-static mut VM0_STAGE2: Stage2Table = Stage2Table([0; STAGE2_SIZE]);
-static mut VM1_STAGE2: Stage2Table = Stage2Table([0; STAGE2_SIZE]);
+/// Per-VM stage-2 table pools, indexed by VM index.
+static mut VM_STAGE2: [Stage2Table; MAX_VMS] = [Stage2Table([0; STAGE2_SIZE]); MAX_VMS];
 
 /// Returns a mutable reference to the global hypervisor state.
 ///
 /// # Safety
-/// [`run`] must complete `HV` initialization before any trap handler runs (this
-/// crate guarantees: handlers can only fire after ERET into a guest, which is
-/// after `run` writes `HV`). Callers must not hold two such references at once.
+/// [`run`] must complete `HV` initialization before any trap handler runs.
 unsafe fn hv() -> &'static mut Hypervisor {
-    // SAFETY: see the function contract; `addr_of_mut!` takes an address without
-    // forming a reference, avoiding a `static mut` reference (`static_mut_refs`).
+    // SAFETY: see the function contract; `addr_of_mut!` avoids a `static mut` ref.
     unsafe { &mut *core::ptr::addr_of_mut!(HV).cast::<Hypervisor>() }
 }
 
-/// Boots the hypervisor: installs the vector table, configures EL2, builds the
-/// stage-2 tables, loads the guests, arms the timer, then enters VM0 (control
-/// flow is trap-driven afterwards and never returns).
+/// Reports a configuration validation failure and terminates deterministically.
+fn config_failure(platform: &dyn Platform, err: ConfigError) -> ! {
+    platform.puts("[Murus] config error code=");
+    put_hex(platform, err.code.as_u16() as u64);
+    platform.puts(" index=");
+    put_dec(platform, err.index as u64);
+    platform.putc(b'\n');
+    platform.exit(6)
+}
+
+/// Boots the hypervisor from the platform-provided configuration.
 ///
 /// # Safety
 /// Must run at EL2, exactly once (called by `murus_platform_run` after it has
 /// confirmed EL2).
 ///
 /// # Panics
-/// Panics (via `assert!`) if the platform memory layout fails validation or the
-/// stage-2 tables cannot be built.
+/// Panics only on an internal invariant violation.
 ///
 /// # Examples
 ///
 /// No runnable example (AArch64-only, never returns); exercised by
 /// `make test-run` under QEMU.
 pub unsafe fn run(platform: &'static dyn Platform) -> ! {
-    platform.puts("[Murus] Type-1 hypervisor booting (Phase 0)\n");
+    platform.puts("[Murus] Type-1 hypervisor booting\n");
     platform.puts("[Murus] running at EL2 on aarch64\n");
 
     // 1. Vector table + EL2 system registers.
@@ -90,119 +134,262 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
         arch::sysregs::configure_el2();
     }
 
-    let layout = platform.memory_layout();
-    assert!(
-        layout.validate(),
-        "invalid platform memory layout (AOU-005)"
-    );
-
-    let vm0_part = Partition {
-        base: layout.vm0_base,
-        size: layout.vm0_size,
-        access: Access::ReadWrite,
-        executable: true,
-        // Table D8-96 direct encoding: 0b1111 = Normal, Outer/Inner Write-Back
-        // Cacheable (RAM). MAIR_EL2 does not apply to stage-2 attributes.
-        memattr: 0b1111,
-    };
-    let vm1_part = Partition {
-        base: layout.vm1_base,
-        size: layout.vm1_size,
-        access: Access::ReadWrite,
-        executable: true,
-        memattr: 0b1111,
-    };
-
-    // 2. Build the stage-2 tables.
-    unsafe {
-        let vm0_root_pa = core::ptr::addr_of!(VM0_STAGE2.0) as u64;
-        let vm1_root_pa = core::ptr::addr_of!(VM1_STAGE2.0) as u64;
-        Stage2Builder::build(
-            &vm0_part,
-            &mut *core::ptr::addr_of_mut!(VM0_STAGE2.0),
-            vm0_root_pa,
-        )
-        .expect("vm0 stage2 build failed");
-        Stage2Builder::build(
-            &vm1_part,
-            &mut *core::ptr::addr_of_mut!(VM1_STAGE2.0),
-            vm1_root_pa,
-        )
-        .expect("vm1 stage2 build failed");
+    let config = platform.config();
+    if let Err(err) = config::validate(config) {
+        config_failure(platform, err);
+    }
+    if config.vms.is_empty() || config.vms.len() > MAX_VMS {
+        platform.puts("[Murus] config error: invalid vm count\n");
+        platform.exit(6);
     }
 
-    // 3. Copy the guest stub into both partitions (guest code at offset 0).
-    let stub = platform.guest_stub();
+    platform.puts("[Murus] config name=\"");
+    platform.puts(config.name);
+    platform.puts("\" hash=");
+    put_hex(platform, config.hash);
+    platform.puts(" vms=");
+    put_dec(platform, config.vms.len() as u64);
+    platform.putc(b'\n');
+
+    // Initialize the global state field-by-field with volatile writes. A
+    // `[None; MAX_VMS]` local makes LLVM lower the zeroing to NEON stores,
+    // which would fault at EL2 once CPTR_EL2.TFP traps FP/SIMD.
+    let hv_ptr = core::ptr::addr_of_mut!(HV).cast::<Hypervisor>();
     unsafe {
-        core::ptr::copy_nonoverlapping(stub.as_ptr(), layout.vm0_base as *mut u8, stub.len());
-        core::ptr::copy_nonoverlapping(stub.as_ptr(), layout.vm1_base as *mut u8, stub.len());
+        let vms = core::ptr::addr_of_mut!((*hv_ptr).vms).cast::<Option<Vm>>();
+        for i in 0..MAX_VMS {
+            core::ptr::write_volatile(vms.add(i), None);
+        }
+        (*hv_ptr).scheduler = Scheduler::new(config.vms.len());
+        (*hv_ptr).platform = platform;
+        (*hv_ptr).last_reload = (0, 0);
     }
 
-    // 4. Initialize both VM contexts.
-    let vm0 = Vm {
-        id: VmId::Vm0,
-        partition: vm0_part,
-        context: GuestContext::new_entry(
-            vm0_part.code_addr(),
-            vm0_part.counter_addr(),
-            vm0_part.guest_stack_addr(),
-        ),
-        halted: false,
-    };
-    let vm1 = Vm {
-        id: VmId::Vm1,
-        partition: vm1_part,
-        context: GuestContext::new_entry(
-            vm1_part.code_addr(),
-            vm1_part.counter_addr(),
-            vm1_part.guest_stack_addr(),
-        ),
-        halted: false,
-    };
+    for (index, vm_cfg) in config.vms.iter().enumerate() {
+        let id = VmId::from_index(index);
+        let partition = vm_cfg.partition();
 
-    unsafe {
-        // SAFETY: `addr_of_mut!` takes an address without forming a reference;
-        // `write` is equivalent to `MaybeUninit::write`.
-        core::ptr::addr_of_mut!(HV)
-            .cast::<Hypervisor>()
-            .write(Hypervisor {
-                vms: [vm0, vm1],
-                scheduler: Scheduler::new(),
-                platform,
-                last_reload: (0, 0),
-            });
+        let info = match image::validate(vm_cfg.image) {
+            Ok(info) => info,
+            Err(_) => {
+                platform.puts("[Murus] config error: invalid image\n");
+                platform.exit(6);
+            }
+        };
+
+        // Load the payload into the VM's partition at the configured offset.
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                info.payload.as_ptr(),
+                (partition.base + vm_cfg.load_offset) as *mut u8,
+                info.payload.len(),
+            );
+        }
+
+        // Populate the boot descriptor page.
+        unsafe {
+            let desc = vm_cfg.descriptor_base as *mut u64;
+            core::ptr::write_volatile(desc.add(0), BOOT_INFO_MAGIC);
+            core::ptr::write_volatile(desc.add(1), index as u64);
+            core::ptr::write_volatile(desc.add(2), partition.counter_addr());
+            core::ptr::write_volatile(desc.add(3), partition.ipc_addr());
+            core::ptr::write_volatile(desc.add(4), vm_cfg.uart_base);
+            core::ptr::write_volatile(desc.add(5), partition.guest_stack_addr());
+        }
+
+        // Build this VM's stage-2 table: RAM, trapped 2 MiB UART window,
+        // passthrough MMIO, and trapped virtio register windows.
+        // Uninitialized storage: zeroing a `[Stage2Region; MAX_REGIONS]` local
+        // makes LLVM emit NEON stores, which fault at EL2 with CPTR_EL2.TFP set.
+        let mut regions = core::mem::MaybeUninit::<[Stage2Region; MAX_REGIONS]>::uninit();
+        let regions_ptr = regions.as_mut_ptr().cast::<Stage2Region>();
+        let mut count = 0usize;
+        let mut overflow = false;
+        let mut push = |region: Stage2Region| {
+            if count < MAX_REGIONS {
+                // SAFETY: `regions_ptr` has room for MAX_REGIONS elements and
+                // this slot has not been initialized yet.
+                unsafe { core::ptr::write(regions_ptr.add(count), region) };
+                count += 1;
+            } else {
+                overflow = true;
+            }
+        };
+        push(Stage2Region::new(
+            partition.base,
+            partition.base,
+            partition.size,
+            0b1111,
+            Access::ReadWrite,
+            partition.executable,
+        ));
+        push(Stage2Region::new(
+            vm_cfg.uart_base & !(BLOCK_2M - 1),
+            vm_cfg.uart_base & !(BLOCK_2M - 1),
+            BLOCK_2M,
+            0b0000,
+            Access::None,
+            false,
+        ));
+        for mmio in config.mmio {
+            if mmio.vm as usize == index {
+                push(Stage2Region::new(
+                    mmio.base,
+                    mmio.base,
+                    mmio.size,
+                    if mmio.device { 0b0000 } else { 0b1111 },
+                    Access::ReadWrite,
+                    false,
+                ));
+            }
+        }
+        for dev in config.virtio {
+            if dev.vm as usize == index {
+                push(Stage2Region::new(
+                    dev.reg_base,
+                    dev.reg_base,
+                    dev.reg_size,
+                    0b0000,
+                    Access::None,
+                    false,
+                ));
+            }
+        }
+
+        if overflow {
+            platform.puts("[Murus] config error: too many stage2 regions vm=");
+            put_dec(platform, index as u64);
+            platform.putc(b'\n');
+            platform.exit(6);
+        }
+        let table_ptr = unsafe { core::ptr::addr_of_mut!(VM_STAGE2[index].0) };
+        let root_pa = table_ptr as u64;
+        let table_slice = unsafe { &mut *table_ptr };
+        let region_slice = unsafe { core::slice::from_raw_parts(regions_ptr, count) };
+        if Stage2Builder::build(region_slice, table_slice, root_pa).is_err() {
+            platform.puts("[Murus] config error: stage2 build failed vm=");
+            put_dec(platform, index as u64);
+            platform.putc(b'\n');
+            platform.exit(6);
+        }
+
+        let entry = partition.base + vm_cfg.entry_offset;
+        let vm = Vm {
+            id,
+            partition,
+            context: GuestContext::new_entry(
+                entry,
+                vm_cfg.descriptor_base,
+                partition.guest_stack_addr(),
+            ),
+            halted: false,
+        };
+        unsafe {
+            let vms = core::ptr::addr_of_mut!((*hv_ptr).vms).cast::<Option<Vm>>();
+            core::ptr::write_volatile(vms.add(index), Some(vm));
+        }
+
+        platform.puts("[Murus] vm");
+        put_dec(platform, index as u64);
+        platform.puts(" name=\"");
+        platform.puts(vm_cfg.name);
+        platform.puts("\" entry=");
+        put_hex(platform, entry);
+        platform.puts(" uart=");
+        put_hex(platform, vm_cfg.uart_base);
+        platform.putc(b'\n');
     }
 
     platform.puts("[Murus] entering VM0 (timer-driven preemption every 1ms)\n");
 
-    // 5. Arm the timer as the very last step before the first ERET, so the
-    //    first 1 ms quantum is measured from now and is not consumed by
-    //    EL2-side printing (C1). The UART print above is polled at 115200 baud
-    //    and takes longer than one 1 ms quantum, so it must precede arming.
     platform.init_interrupts();
 
-    // 6. Switch to VM0: VTTBR_EL2 + CURRENT_CONTEXT + ERET.
+    let first = VmId::from_index(0);
     unsafe {
-        arch::sysregs::set_vttbr(VmId::Vm0.vmid(), core::ptr::addr_of!(VM0_STAGE2.0) as u64);
-        let ctx = core::ptr::addr_of_mut!(hv().vms[0].context);
+        let root = core::ptr::addr_of!(VM_STAGE2[0].0) as u64;
+        arch::sysregs::set_vttbr(first.vmid(), root);
+        let ctx = core::ptr::addr_of_mut!(hv().vm_mut(first).context);
         arch::vectors::CURRENT_CONTEXT = ctx;
         arch::context::restore_sysregs(&*ctx);
         arch::context::restore_and_eret(ctx);
     }
 }
 
-/// EL2 synchronous trap (an `hvc` from EL1) entry point, `bl`-called by the trap
-/// assembly.
+/// Emulates a trapped access to the current VM's virtual PL011.
 ///
-/// Decodes `ESR_EL2.imm16`: `hvc #0` = YIELD (switch), `hvc #1` = LOG (print and
-/// return to the same guest). Any other synchronous trap (e.g. an unhandled data
-/// abort) records evidence, terminates the faulting VM, and continues scheduling
-/// the remaining VM(s) — it never halts the whole machine (A3).
+/// Returns `true` when the abort was handled (PC advanced and, for a load, the
+/// destination register updated) and `false` for any other data abort.
 ///
-/// # Examples
-/// Trap entry: entered from the synchronous exception vector with a live guest
-/// context and never returns. Exercised end-to-end by `make test-run` and
-/// `make test-inject`; no host-side doctest is possible.
+/// # Safety
+/// `ctx` must be the saved context of the current VM at EL2.
+unsafe fn emulate_uart(ctx: *mut GuestContext, esr: u64) -> bool {
+    unsafe {
+        let hv_ref = hv();
+        let current = hv_ref.scheduler.current();
+        let cfg = &hv_ref.platform.config().vms[current.index()];
+        let far = arch::sysregs::read_far_el2();
+        let hpfar = arch::sysregs::read_hpfar_el2();
+        let ipa = ((hpfar & 0x0000_0FFF_FFFF_FFF0) << 8) | (far & 0xFFF);
+        if ipa < cfg.uart_base || ipa >= cfg.uart_base + crate::config::PAGE_SIZE {
+            return false;
+        }
+        // Syndrome valid for a single load/store; needed to identify WnR/Rt.
+        if (esr >> 24) & 1 == 0 {
+            return false;
+        }
+        let offset = ipa - cfg.uart_base;
+        let is_write = (esr >> 6) & 1 == 1;
+        let srt = ((esr >> 16) & 0x1F) as usize;
+        let value = if srt == 31 { 0 } else { (*ctx).x[srt] };
+        if is_write {
+            if offset == 0 {
+                hv_ref
+                    .platform
+                    .vm_uart_putc(current.index(), (value & 0xFF) as u8);
+            }
+        } else if srt < 31 {
+            let loaded = if offset == 0x18 { 0x90 } else { 0 };
+            (*ctx).x[srt] = loaded;
+        }
+        (*ctx).pc = (*ctx).pc.wrapping_add(4);
+        true
+    }
+}
+
+/// Emulates a trapped `MRS` of an ID register (TID3 trap): PFR0 is sanitized to
+/// hide FP/SIMD, other trapped ID registers read as zero for now.
+///
+/// Returns `true` when the trap was an MRS handled here.
+///
+/// # Safety
+/// `ctx` must be the saved context of the current VM at EL2.
+unsafe fn emulate_id_read(ctx: *mut GuestContext, esr: u64) -> bool {
+    unsafe {
+        // SYS64 ISS: Op1[19:17], CRn[16:13], CRm[12:9], Op2[7:5], Rt[4:0].
+        let op1 = (esr >> 17) & 0x7;
+        let crn = (esr >> 13) & 0xF;
+        let crm = (esr >> 9) & 0xF;
+        let op2 = (esr >> 5) & 0x7;
+        let rt = (esr & 0x1F) as usize;
+        let value = if op1 == 0 && crn == 0 && crm == 4 && op2 == 0 {
+            arch::sysregs::guest_id_aa64pfr0_el1()
+        } else {
+            0
+        };
+        if rt < 31 {
+            (*ctx).x[rt] = value;
+        }
+        (*ctx).pc = (*ctx).pc.wrapping_add(4);
+        true
+    }
+}
+
+/// EL2 synchronous trap entry point, called by the vector assembly.
+///
+/// Decodes `ESR_EL2.EC`: HVCs implement YIELD/LOG, data aborts on the virtual
+/// PL011 are emulated, ID-register traps return sanitized values, and any other
+/// synchronous exception records evidence and terminates the faulting VM while
+/// the remaining VMs keep running.
 ///
 /// # Safety
 /// Called by the vector-table assembly with `x0 = GuestContext pointer` and the
@@ -216,10 +403,19 @@ pub unsafe extern "C" fn hv_sync_handler(ctx: *mut GuestContext) -> ! {
         let ec = (esr >> 26) & 0x3F;
         let imm = (esr & 0xFFFF) as u16;
 
+        if ec == 0x24 && emulate_uart(ctx, esr) {
+            arch::context::restore_sysregs(&*ctx);
+            arch::context::restore_and_eret(ctx);
+        }
+        if ec == 0x18 && emulate_id_read(ctx, esr) {
+            arch::context::restore_sysregs(&*ctx);
+            arch::context::restore_and_eret(ctx);
+        }
+
         if ec != 0x16 {
-            // Not an hvc: a guest fault. Record evidence, terminate the faulting
-            // VM (A3), and continue scheduling the other VM instead of halting
-            // the whole machine.
+            // Not an hvc: a guest fault (including FP/SIMD trap or an
+            // unhandled data abort). Record evidence, terminate the faulting
+            // VM (A3), and continue scheduling the other VMs.
             let hv = hv();
             let current = hv.scheduler.current();
             hv.platform.puts("[Murus] guest fault vm");
@@ -235,7 +431,7 @@ pub unsafe extern "C" fn hv_sync_handler(ctx: *mut GuestContext) -> ! {
             hv.platform.puts(" hpfar=");
             put_hex(hv.platform, arch::sysregs::read_hpfar_el2());
             hv.platform.putc(b'\n');
-            hv.vms[current.index()].halted = true;
+            hv.vm_mut(current).halted = true;
             switch_next();
         }
 
@@ -255,8 +451,7 @@ pub unsafe extern "C" fn hv_sync_handler(ctx: *mut GuestContext) -> ! {
                 arch::context::restore_sysregs(&*ctx);
                 arch::context::restore_and_eret(ctx);
             }
-            // Unknown hypercall: report, return -1 (u64::MAX), resume the same
-            // guest. Never halts the machine (A3).
+            // Unknown hypercall: report, return -1, resume the same guest.
             _ => {
                 let hv = hv();
                 hv.platform.puts("[Murus] unknown hypercall imm=");
@@ -270,15 +465,7 @@ pub unsafe extern "C" fn hv_sync_handler(ctx: *mut GuestContext) -> ! {
     }
 }
 
-/// EL2 IRQ trap (a physical IRQ from EL1 = the CNTHP timer) entry point.
-///
-/// Acknowledges the interrupt and, if it is the CNTHP timer, switches to the
-/// next VM; a spurious or unexpected INTID resumes the same guest.
-///
-/// # Examples
-/// Trap entry: entered from the IRQ exception vector with a live guest context
-/// and never returns. Exercised end-to-end by `make test-run`; no host-side
-/// doctest is possible.
+/// EL2 IRQ trap entry point (the CNTHP timer).
 ///
 /// # Safety
 /// Called by the vector-table assembly with `x0 = GuestContext pointer` and the
@@ -290,37 +477,21 @@ pub unsafe extern "C" fn hv_irq_handler(ctx: *mut GuestContext) -> ! {
         if hv().platform.on_el2_timer_irq() {
             switch_next();
         }
-        // Spurious or unexpected INTID: resume the same guest (RC-17).
         arch::context::restore_sysregs(&*ctx);
         arch::context::restore_and_eret(ctx);
     }
 }
 
-/// Handler for unexpected exceptions taken at EL2 (the hypervisor's own faults).
-///
-/// These indicate a hypervisor bug and must never occur in Phase 0. The handler
-/// cannot safely print (the `HV` global may not be initialized yet), so it halts
-/// the core in a low-power state.
-///
-/// # Examples
-/// Trap entry: an unexpected exception taken from the EL2 vector table, never
-/// returning. Defensive path: no test triggers it; the vector-table wiring
-/// itself is covered by `make test-run`; no host-side doctest is possible.
+/// Handler for unexpected exceptions taken at EL2 (hypervisor bug).
 ///
 /// # Safety
-/// Called from the EL2 vector table (no guest GPRs to save; the GPRs belong to
-/// the hypervisor).
+/// Called from the EL2 vector table; never returns.
 #[no_mangle]
 pub unsafe extern "C" fn el2_unexpected_handler() -> ! {
     halt();
 }
 
 /// Handler for unexpected lower-EL exceptions (FIQ / SError from the guest).
-///
-/// # Examples
-/// Trap entry: wired into the lower-EL FIQ/SError vector. This is a defensive
-/// path: no test triggers it, so it has never run end-to-end; exercised only on
-/// hardware; no host-side doctest is possible.
 ///
 /// # Safety
 /// Called by the vector-table assembly with `x0 = GuestContext pointer` and the
@@ -339,11 +510,7 @@ pub unsafe extern "C" fn lower_unexpected_handler(ctx: *mut GuestContext) -> ! {
     }
 }
 
-/// Halts the core in a low-power loop (`wfi`, not a hot spin).
-///
-/// # Safety
-/// `wfi` is architecturally safe in any privileged state; the wrapping `unsafe`
-/// block imposes no caller preconditions.
+/// Halts the core in a low-power loop.
 fn halt() -> ! {
     loop {
         // SAFETY: `wfi` is always safe and puts the core in a low-power state.
@@ -353,43 +520,32 @@ fn halt() -> ! {
     }
 }
 
-/// Returns a bitmask of halted VMs: bit `i` is set iff VM `i` is halted.
-///
-/// Only used in `test-run` mode to decide TEST PASS vs TEST FAIL (N-6).
+/// Returns a bitmask of halted VMs: bit `i` sets iff VM `i` is halted.
 #[cfg(feature = "test-run")]
 fn halted_bitmap(hv: &Hypervisor) -> u64 {
     let mut bitmap = 0u64;
     for (i, vm) in hv.vms.iter().enumerate() {
-        if vm.halted {
-            bitmap |= 1u64 << i;
+        if let Some(vm) = vm {
+            if vm.halted {
+                bitmap |= 1u64 << i;
+            }
         }
     }
     bitmap
 }
 
-/// Switches to the next VM: prints the switch line, selects the next live VM
-/// (skipping halted ones), records the switch, (optionally) performs the
-/// deterministic exit, reloads the timer for a fresh quantum, switches the
-/// stage-2 table and VTTBR_EL2, updates CURRENT_CONTEXT, then restores and ERETs
-/// into the next guest.
-///
-/// The timer is reloaded on **every** switch — timer-driven, hypercall yield, or
-/// fault isolation — as the last step before ERET (N-7), so each VM always
-/// receives a full 1 ms quantum.
+/// Switches to the next live VM and ERETs into it.
 ///
 /// # Safety
-/// Must only be called from a trap handler while at EL2 with a valid, fully
-/// initialized `HV`; never returns.
+/// Must only be called from a trap handler while at EL2 with initialized `HV`.
 unsafe fn switch_next() -> ! {
     unsafe {
         let hv = hv();
 
-        // 1. Read the current VM's counter + the physical counter (observability,
-        //    N-7), plus the previous switch's timer-reload samples (N-20), and
-        //    print the switch line.
+        // 1. Print the switch line with the current counter and timer samples.
         let from = hv.scheduler.current();
         let from_counter =
-            core::ptr::read_volatile(hv.vms[from.index()].partition.counter_addr() as *const u64);
+            core::ptr::read_volatile(hv.vm(from).partition.counter_addr() as *const u64);
         let cntpct = hv.platform.read_cntpct();
         let (reload_before, reload_after) = hv.last_reload;
         hv.platform.puts("[switch ");
@@ -406,25 +562,17 @@ unsafe fn switch_next() -> ! {
         put_hex(hv.platform, reload_after);
         hv.platform.putc(b'\n');
 
-        // 2. Select the next live VM, skipping halted ones (N-8). A skip is a
-        //    pure selection and does not consume a switch count.
-        let to = hv.scheduler.pick_next_live(|id| hv.vms[id.index()].halted);
+        // 2. Select the next live VM, skipping halted ones.
+        let to = hv.scheduler.pick_next_live(|id| hv.vm(id).halted);
         let Some(to) = to else {
-            // Every VM is halted: nothing left to schedule. Exit with a
-            // deterministic status (N-6) instead of spinning in `halt()`.
             hv.platform.puts("[Murus] all VMs halted\n");
             hv.platform.exit(5);
         };
 
-        // 3. Record the actual switch (N-8: only real switches count).
+        // 3. Record the actual switch.
         hv.scheduler.record_switch(to);
 
-        // 4. Deterministic exit — test mode only (B5). When a VM has been
-        //    terminated, report TEST FAIL (N-6) instead of TEST PASS so the gate
-        //    can observe fatal events. A self-switch (`to == from`) while a VM is
-        //    halted means only the current VM remains live; N-17 keeps the switch
-        //    counter from advancing on self-switches, so terminate deterministically
-        //    here instead of spinning forever (N-17 + N-6).
+        // 4. Deterministic test exit.
         #[cfg(feature = "test-run")]
         {
             let bitmap = halted_bitmap(hv);
@@ -453,17 +601,10 @@ unsafe fn switch_next() -> ! {
         }
 
         let to_vmid = to.vmid();
-        let to_table = match to {
-            VmId::Vm0 => core::ptr::addr_of!(VM0_STAGE2.0) as u64,
-            VmId::Vm1 => core::ptr::addr_of!(VM1_STAGE2.0) as u64,
-        };
-        let to_ctx = core::ptr::addr_of_mut!(hv.vms[to.index()].context);
+        let to_table = core::ptr::addr_of!(VM_STAGE2[to.index()].0) as u64;
+        let to_ctx = core::ptr::addr_of_mut!(hv.vm_mut(to).context);
 
-        // 5. Reload the timer as the last step before ERET (N-7): every switch
-        //    arms a fresh 1 ms quantum measured from now, so the EL2-side switch
-        //    printing above never shortens the next guest's quantum. Stash the
-        //    (before, after) CNTPCT_EL0 samples so the NEXT switch line reports
-        //    them (N-20).
+        // 5. Reload the timer as the last step before ERET.
         let (before, after) = hv.platform.timer_reload();
         hv.last_reload = (before, after);
 
@@ -477,7 +618,7 @@ unsafe fn switch_next() -> ! {
     }
 }
 
-/// Prints a `u64` in decimal (no leading zeros; `0` prints `"0"`).
+/// Prints a `u64` in decimal.
 fn put_dec(platform: &dyn Platform, mut v: u64) {
     if v == 0 {
         platform.putc(b'0');
@@ -495,7 +636,7 @@ fn put_dec(platform: &dyn Platform, mut v: u64) {
     }
 }
 
-/// Prints a `u64` in lowercase hex with a `0x` prefix (at least one digit).
+/// Prints a `u64` in lowercase hex with a `0x` prefix.
 fn put_hex(platform: &dyn Platform, v: u64) {
     platform.puts("0x");
     let mut started = false;

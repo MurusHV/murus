@@ -1,10 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Murus contributors
 // SPDX-License-Identifier: Apache-2.0
-//! Round-robin scheduler: fixed order VM0 → VM1 → VM0 … with a switch counter.
+//! Round-robin scheduler: fixed configured order with a switch counter.
 //!
-//! The scheduler only holds **pure state** (current VM, switch count) and the
-//! decision logic; the actual context switch, stage-2/VTTBR_EL2 switch and ERET
-//! are done by [`crate::arch`] and [`crate::boot`].
+//! The scheduler only holds **pure state** (current VM, configured VM count,
+//! switch count) and the decision logic; the actual context switch, stage-2/
+//! VTTBR_EL2 switch and ERET are done by [`crate::arch`] and [`crate::boot`].
 
 use crate::vm::VmId;
 
@@ -16,23 +16,26 @@ pub const TEST_SWITCHES: u64 = 12;
 pub struct Scheduler {
     /// The currently running VM.
     current: VmId,
+    /// Number of configured VMs.
+    count: usize,
     /// The number of switches performed so far.
     switches: u64,
 }
 
 impl Scheduler {
-    /// Creates a scheduler starting at [`VmId::Vm0`].
+    /// Creates a scheduler for `count` VMs starting at VM index 0.
     ///
     /// # Examples
     /// ```
     /// use murus_hv_core::{scheduler::Scheduler, VmId};
-    /// let s = Scheduler::new();
-    /// assert_eq!(s.current(), VmId::Vm0);
+    /// let s = Scheduler::new(3);
+    /// assert_eq!(s.current(), VmId::from_index(0));
     /// assert_eq!(s.switches(), 0);
     /// ```
-    pub const fn new() -> Self {
+    pub const fn new(count: usize) -> Self {
         Scheduler {
-            current: VmId::Vm0,
+            current: VmId::from_index(0),
+            count,
             switches: 0,
         }
     }
@@ -42,7 +45,7 @@ impl Scheduler {
     /// # Examples
     /// ```
     /// use murus_hv_core::{scheduler::Scheduler, VmId};
-    /// assert_eq!(Scheduler::new().current(), VmId::Vm0);
+    /// assert_eq!(Scheduler::new(2).current(), VmId::from_index(0));
     /// ```
     pub const fn current(&self) -> VmId {
         self.current
@@ -53,7 +56,7 @@ impl Scheduler {
     /// # Examples
     /// ```
     /// use murus_hv_core::scheduler::Scheduler;
-    /// assert_eq!(Scheduler::new().switches(), 0);
+    /// assert_eq!(Scheduler::new(2).switches(), 0);
     /// ```
     pub const fn switches(&self) -> u64 {
         self.switches
@@ -72,15 +75,18 @@ impl Scheduler {
     /// # Examples
     /// ```
     /// use murus_hv_core::{scheduler::Scheduler, VmId};
-    /// let s = Scheduler::new();
-    /// assert_eq!(s.pick_next_live(|_| false), Some(VmId::Vm1));
-    /// assert_eq!(s.pick_next_live(|id| id == VmId::Vm1), Some(VmId::Vm0));
+    /// let s = Scheduler::new(2);
+    /// assert_eq!(s.pick_next_live(|_| false), Some(VmId::from_index(1)));
+    /// assert_eq!(
+    ///     s.pick_next_live(|id| id == VmId::from_index(1)),
+    ///     Some(VmId::from_index(0))
+    /// );
     /// assert_eq!(s.pick_next_live(|_| true), None);
     /// ```
     pub fn pick_next_live(&self, mut is_halted: impl FnMut(VmId) -> bool) -> Option<VmId> {
         let mut candidate = self.current;
-        for _ in 0..VmId::COUNT {
-            candidate = candidate.next();
+        for _ in 0..self.count {
+            candidate = candidate.next(self.count);
             if !is_halted(candidate) {
                 return Some(candidate);
             }
@@ -90,18 +96,18 @@ impl Scheduler {
 
     /// Records an actual context switch to `to`: advances the current VM and
     /// increments the switch counter. A switch back to the *same* VM (a
-    /// self-switch, possible when the other VM is halted) does not advance the
-    /// counter — only real VM-to-VM transitions count (N-17).
+    /// self-switch, possible when the other VMs are halted) does not advance
+    /// the counter — only real VM-to-VM transitions count (N-17).
     ///
     /// # Examples
     /// ```
     /// use murus_hv_core::{scheduler::Scheduler, VmId};
-    /// let mut s = Scheduler::new();
-    /// s.record_switch(VmId::Vm1);
-    /// assert_eq!(s.current(), VmId::Vm1);
+    /// let mut s = Scheduler::new(2);
+    /// s.record_switch(VmId::from_index(1));
+    /// assert_eq!(s.current(), VmId::from_index(1));
     /// assert_eq!(s.switches(), 1);
     /// // A self-switch does not advance the counter (N-17).
-    /// s.record_switch(VmId::Vm1);
+    /// s.record_switch(VmId::from_index(1));
     /// assert_eq!(s.switches(), 1);
     /// ```
     pub fn record_switch(&mut self, to: VmId) {
@@ -116,7 +122,7 @@ impl Scheduler {
     /// # Examples
     /// ```
     /// use murus_hv_core::scheduler::{Scheduler, TEST_SWITCHES};
-    /// let mut s = Scheduler::new();
+    /// let mut s = Scheduler::new(2);
     /// assert!(!s.should_exit());
     /// for _ in 0..TEST_SWITCHES {
     ///     let to = s.pick_next_live(|_| false).unwrap();
@@ -129,64 +135,55 @@ impl Scheduler {
     }
 }
 
-impl Default for Scheduler {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn v(i: usize) -> VmId {
+        VmId::from_index(i)
+    }
+
     #[test]
-    fn alternates_vm0_vm1() {
-        let mut s = Scheduler::new();
-        assert_eq!(s.current(), VmId::Vm0);
-        let to = s.pick_next_live(|_| false).unwrap();
-        assert_eq!(to, VmId::Vm1);
-        s.record_switch(to);
-        assert_eq!(s.current(), VmId::Vm1);
-        let to = s.pick_next_live(|_| false).unwrap();
-        assert_eq!(to, VmId::Vm0);
-        s.record_switch(to);
-        assert_eq!(s.current(), VmId::Vm0);
-        assert_eq!(s.switches(), 2);
+    fn round_robin_over_three_vms() {
+        let mut s = Scheduler::new(3);
+        assert_eq!(s.current(), v(0));
+        for expected in [1, 2, 0] {
+            let to = s.pick_next_live(|_| false).unwrap();
+            assert_eq!(to, v(expected));
+            s.record_switch(to);
+        }
+        assert_eq!(s.switches(), 3);
     }
 
     #[test]
     fn skips_halted_vms() {
-        let mut s = Scheduler::new();
-        // VM1 is halted: pick_next_live from VM0 must still yield VM0 (only live VM).
-        assert_eq!(s.pick_next_live(|id| id == VmId::Vm1), Some(VmId::Vm0));
-        // From VM1's perspective, the only live VM is VM0.
-        s.record_switch(VmId::Vm1);
-        assert_eq!(s.pick_next_live(|id| id == VmId::Vm1), Some(VmId::Vm0));
-        // A skip does not count as a switch.
+        let mut s = Scheduler::new(3);
+        // VM1 halted: from VM0 the next live VM is VM2.
+        assert_eq!(s.pick_next_live(|id| id == v(1)), Some(v(2)));
+        s.record_switch(v(1));
+        assert_eq!(s.pick_next_live(|id| id == v(1)), Some(v(2)));
         assert_eq!(s.switches(), 1);
     }
 
     #[test]
     fn none_when_all_halted() {
-        let s = Scheduler::new();
+        let s = Scheduler::new(3);
         assert_eq!(s.pick_next_live(|_| true), None);
     }
 
     #[test]
     fn self_switch_does_not_count() {
-        let mut s = Scheduler::new();
-        // With VM1 halted, pick_next_live from VM0 yields VM0 (self-switch).
-        let to = s.pick_next_live(|id| id == VmId::Vm1).unwrap();
-        assert_eq!(to, VmId::Vm0);
+        let mut s = Scheduler::new(2);
+        let to = s.pick_next_live(|id| id == v(1)).unwrap();
+        assert_eq!(to, v(0));
         s.record_switch(to);
-        // A self-switch must not advance the counter (N-17).
         assert_eq!(s.switches(), 0);
-        assert_eq!(s.current(), VmId::Vm0);
+        assert_eq!(s.current(), v(0));
     }
 
     #[test]
     fn exits_after_threshold() {
-        let mut s = Scheduler::new();
+        let mut s = Scheduler::new(2);
         for _ in 0..TEST_SWITCHES {
             let to = s.pick_next_live(|_| false).unwrap();
             s.record_switch(to);

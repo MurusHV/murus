@@ -1,0 +1,41 @@
+<!--
+SPDX-FileCopyrightText: 2026 Murus contributors
+SPDX-License-Identifier: Apache-2.0
+-->
+
+# Config validator fixtures (M1)
+
+Each TOML file here is a complete configuration loaded through
+`murus_config::load(path, Some(stub))` by
+`crates/config-tool/tests/negative_fixtures.rs`. Fixtures use
+`image = "guest-stub"` so the test supplies the raw guest payload.
+
+Every invalid fixture documents the violated invariant and its expected stable
+error code in its header comment. `CONFIG` errors carry a numeric validator
+code (`murus_hv_core::config::ErrorCode::as_u16`); `PARSE` marks failures
+during TOML parsing or symbolic name resolution, before the validator runs.
+
+## Invalid fixtures
+
+| Fixture | Expected code | Violated invariant |
+| --- | --- | --- |
+| `duplicate_vm_name.toml` | `CONFIG` 0x005 | Two VMs share the name `instrument` |
+| `vcpus_over_limit.toml` | `CONFIG` 0x006 | `vcpus = 5` exceeds `MAX_VCPUS_PER_VM` (4) |
+| `ram_overlap.toml` | `CONFIG` 0x00B | `adas` and `instrument` partitions overlap |
+| `image_outside_ram.toml` | `CONFIG` 0x00D | Image load offset extends past the VM partition |
+| `tdm_budget_over_period.toml` | `CONFIG` 0x01C | Slot budgets sum to 12000 us > 10000 us period |
+| `tdm_safety_vm.toml` | `CONFIG` 0x01F | Safety VM `instrument` appears in a TDM slot |
+| `tdm_unknown_vm.toml` | `PARSE` | TDM slot references unknown VM `ghost` |
+| `tdm_duplicate_vcpu.toml` | `CONFIG` 0x01E | `service` vCPU 0 is scheduled in two slots |
+| `tdm_bad_period.toml` | `CONFIG` 0x01B | TDM period is zero |
+| `mmio_bad_align.toml` | `CONFIG` 0x013 | MMIO region base is not 4 KiB aligned |
+| `mmio_bad_size.toml` | `CONFIG` 0x013 | MMIO region size is not a 4 KiB multiple |
+| `virtio_duplicate_region.toml` | `CONFIG` 0x014 | Two virtio devices share a register region |
+| `virtio_unknown_vm.toml` | `PARSE` | Virtio device references unknown VM `ghost` |
+| `virtio_irq_unrouted.toml` | `CONFIG` 0x019 | Virtio INTID 36 is not routed to its VM |
+
+## Positive fixture
+
+| Fixture | Expected result |
+| --- | --- |
+| `valid_three_vm.toml` | Accepted; matches the 3-VM `base_toml` configuration from the crate's unit tests |

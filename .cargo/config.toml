@@ -15,4 +15,12 @@
 [target.aarch64-unknown-none]
 rustflags = [
   "-C", "relocation-model=static",
+  # The hypervisor guarantees it executes no FP/SIMD instructions so guest
+  # V-registers are never clobbered and CPTR_EL2.TFP can stay enabled. LLVM
+  # otherwise vectorizes aggregate zeroing/copies into NEON (e.g. `movi v0.2d`
+  # for `[None; MAX_VMS]`), which traps on the first such instruction at EL2.
+  # Disable the loop/SLP vectorizers instead of disabling the target feature
+  # (disabling `neon` is rejected by rustc on aarch64-unknown-none).
+  "-C", "no-vectorize-loops",
+  "-C", "no-vectorize-slp",
 ]

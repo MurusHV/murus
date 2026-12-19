@@ -7,68 +7,66 @@ use crate::partition::Partition;
 
 /// VM identity.
 ///
-/// Phase 0 supports two VMs. `VmId` is used for both:
-/// * the scheduler round-robin order;
-/// * the 16-bit VMID in VTTBR_EL2: VM0 → 1, VM1 → 2 (VMID 0 is reserved).
+/// `VmId` is a compact index in the configured VM array (`0..vm_count`). It is
+/// used for the scheduler round-robin order, the per-VM stage-2/AArch64 context
+/// selection, and the 16-bit VMID written to `VTTBR_EL2` (VMID 0 is reserved,
+/// so index `i` maps to VMID `i + 1`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum VmId {
-    /// The first VM (VMID = 1).
-    Vm0,
-    /// The second VM (VMID = 2).
-    Vm1,
-}
+pub struct VmId(u8);
 
 impl VmId {
-    /// The number of VMs in the Phase 0 round-robin set (single source of truth
-    /// for iterating the whole set).
-    pub const COUNT: usize = 2;
-
-    /// All VM IDs in round-robin order.
-    pub const ALL: [VmId; 2] = [VmId::Vm0, VmId::Vm1];
-
-    /// Returns the VMID used in VTTBR_EL2 (0 reserved, so start at 1).
+    /// Creates a VM identity from a zero-based configuration index.
     ///
     /// # Examples
     /// ```
     /// use murus_hv_core::VmId;
-    /// assert_eq!(VmId::Vm0.vmid(), 1);
-    /// assert_eq!(VmId::Vm1.vmid(), 2);
+    /// assert_eq!(VmId::from_index(0).vmid(), 1);
+    /// assert_eq!(VmId::from_index(1).vmid(), 2);
     /// ```
-    pub const fn vmid(self) -> u16 {
-        match self {
-            VmId::Vm0 => 1,
-            VmId::Vm1 => 2,
-        }
+    pub const fn from_index(index: usize) -> Self {
+        VmId(index as u8)
     }
 
-    /// Returns the next VM in round-robin order.
+    /// Returns the zero-based index into the configured VM array.
     ///
     /// # Examples
     /// ```
     /// use murus_hv_core::VmId;
-    /// assert_eq!(VmId::Vm0.next(), VmId::Vm1);
-    /// assert_eq!(VmId::Vm1.next(), VmId::Vm0);
-    /// ```
-    pub const fn next(self) -> VmId {
-        match self {
-            VmId::Vm0 => VmId::Vm1,
-            VmId::Vm1 => VmId::Vm0,
-        }
-    }
-
-    /// Returns a debug index (0 or 1).
-    ///
-    /// # Examples
-    /// ```
-    /// use murus_hv_core::VmId;
-    /// assert_eq!(VmId::Vm0.index(), 0);
-    /// assert_eq!(VmId::Vm1.index(), 1);
+    /// assert_eq!(VmId::from_index(0).index(), 0);
+    /// assert_eq!(VmId::from_index(2).index(), 2);
     /// ```
     pub const fn index(self) -> usize {
-        match self {
-            VmId::Vm0 => 0,
-            VmId::Vm1 => 1,
-        }
+        self.0 as usize
+    }
+
+    /// Returns the VMID used in `VTTBR_EL2` (0 is reserved, so start at 1).
+    ///
+    /// # Examples
+    /// ```
+    /// use murus_hv_core::VmId;
+    /// assert_eq!(VmId::from_index(0).vmid(), 1);
+    /// assert_eq!(VmId::from_index(1).vmid(), 2);
+    /// ```
+    pub const fn vmid(self) -> u16 {
+        self.0 as u16 + 1
+    }
+
+    /// Returns the next VM in round-robin order for a set of `count` VMs.
+    ///
+    /// # Examples
+    /// ```
+    /// use murus_hv_core::VmId;
+    /// let a = VmId::from_index(0);
+    /// let b = VmId::from_index(1);
+    /// assert_eq!(a.next(2), b);
+    /// assert_eq!(b.next(2), a);
+    /// ```
+    pub const fn next(self, count: usize) -> VmId {
+        VmId(if (self.0 as usize + 1) >= count {
+            0
+        } else {
+            self.0 + 1
+        })
     }
 }
 
@@ -159,7 +157,7 @@ impl GuestContext {
     /// Builds a guest's "first entry" context.
     ///
     /// * `entry_pc` — guest code entry address (partition base + code offset).
-    /// * `counter_addr` — counter address, passed to the guest as `x0`.
+    /// * `info_addr` — boot descriptor address, passed to the guest as `x0`.
     /// * `sp_el1` — the guest's EL1 stack pointer.
     ///
     /// All other EL1 system registers are set to their reset values (MMU off,
@@ -168,16 +166,16 @@ impl GuestContext {
     /// # Examples
     /// ```
     /// use murus_hv_core::GuestContext;
-    /// let ctx = GuestContext::new_entry(0x50000000, 0x50001000, 0x50008000);
+    /// let ctx = GuestContext::new_entry(0x50000000, 0x50000000, 0x50008000);
     /// assert_eq!(ctx.pc, 0x50000000);
-    /// assert_eq!(ctx.x[0], 0x50001000);
+    /// assert_eq!(ctx.x[0], 0x50000000);
     /// assert_eq!(ctx.sp_el1, 0x50008000);
     /// ```
     ///
     /// # Panics
     ///
     /// This function does not panic.
-    pub fn new_entry(entry_pc: u64, counter_addr: u64, sp_el1: u64) -> Self {
+    pub fn new_entry(entry_pc: u64, info_addr: u64, sp_el1: u64) -> Self {
         let mut ctx = GuestContext {
             x: [0; 31],
             pc: entry_pc,
@@ -202,12 +200,13 @@ impl GuestContext {
             cntv_tval_el0: 0,
             cntkctl_el1: 0,
         };
-        ctx.x[0] = counter_addr;
+        ctx.x[0] = info_addr;
         ctx
     }
 }
 
 /// A VM's runtime state.
+#[derive(Clone, Copy)]
 pub struct Vm {
     /// VM identity.
     pub id: VmId,
@@ -228,20 +227,24 @@ mod tests {
 
     #[test]
     fn vmid_is_never_zero() {
-        assert_eq!(VmId::Vm0.vmid(), 1);
-        assert_eq!(VmId::Vm1.vmid(), 2);
+        assert_eq!(VmId::from_index(0).vmid(), 1);
+        assert_eq!(VmId::from_index(5).vmid(), 6);
     }
 
     #[test]
-    fn round_robin_alternates() {
-        assert_eq!(VmId::Vm0.next(), VmId::Vm1);
-        assert_eq!(VmId::Vm1.next(), VmId::Vm0);
+    fn round_robin_wraps_for_configured_count() {
+        let a = VmId::from_index(0);
+        let b = VmId::from_index(1);
+        let c = VmId::from_index(2);
+        assert_eq!(a.next(3), b);
+        assert_eq!(b.next(3), c);
+        assert_eq!(c.next(3), a);
     }
 
     #[test]
     fn entry_context_sets_x0_pc_and_el1h() {
-        let ctx = GuestContext::new_entry(0x50000000, 0x50001000, 0x50008000);
-        assert_eq!(ctx.x[0], 0x50001000);
+        let ctx = GuestContext::new_entry(0x50000000, 0x50000000, 0x50008000);
+        assert_eq!(ctx.x[0], 0x50000000);
         assert_eq!(ctx.pc, 0x50000000);
         assert_eq!(ctx.sp_el1, 0x50008000);
         // EL1h (M=0b0101), IRQ unmasked (bit 7 = 0).

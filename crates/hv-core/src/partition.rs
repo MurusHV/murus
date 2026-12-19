@@ -30,6 +30,8 @@ pub enum Access {
     ReadWrite,
     /// Read-only.
     ReadOnly,
+    /// No access: any guest access traps to EL2 (virtual device emulation).
+    None,
 }
 
 impl Access {
@@ -40,11 +42,13 @@ impl Access {
     /// use murus_hv_core::partition::Access;
     /// assert_eq!(Access::ReadWrite.s2ap_bits(), 0b11);
     /// assert_eq!(Access::ReadOnly.s2ap_bits(), 0b01);
+    /// assert_eq!(Access::None.s2ap_bits(), 0b00);
     /// ```
     pub const fn s2ap_bits(self) -> u64 {
         match self {
             Access::ReadWrite => 0b11,
             Access::ReadOnly => 0b01,
+            Access::None => 0b00,
         }
     }
 }

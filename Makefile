@@ -1,12 +1,12 @@
 # SPDX-FileCopyrightText: 2026 Murus contributors
 # SPDX-License-Identifier: Apache-2.0
-# Murus Phase 0 — top-level Makefile.
+# Murus Phase 1 — top-level Makefile.
 #
 # Targets:
 #   make build      build the hypervisor (release, aarch64-unknown-none)
-#   make run        run interactively in QEMU (prints the EL2 banner and switch
-#                   lines forever; quit with Ctrl-A x)
-#   make test       run host-side unit tests (cargo test -p murus-hv-core)
+#   make run        run in QEMU (prints the EL2 banner and switch lines to
+#                   stdout, VM output to target/murus-vm-uart.log)
+#   make test       run host-side tests (murus-hv-core + murus-config fixtures)
 #   make debug      suspend QEMU and start a GDB stub (localhost:1234)
 #   make test-run   deterministic run: exit via semihosting after N switches
 #                   and assert TEST PASS
@@ -42,26 +42,33 @@ $(error failed to derive RAM_MIB from crates/platform-qemu-virt/src/memory.rs)
 endif
 
 KERNEL        := target/$(TARGET)/release/murus
+# VM virtual-UART output is routed to the second PL011 (UART1) through its own
+# shared chardev; hypervisor logs stay on UART0/stdio.
+VM_UART_LOG   := $(CURDIR)/target/murus-vm-uart.log
 QEMU_ARGS     := -M virt,virtualization=on,gic-version=3 \
                  -cpu cortex-a72 \
                  -m $(RAM_MIB) \
                  -kernel $(KERNEL) \
-                 -nographic
+                 -display none -monitor none \
+                 -serial stdio -serial file:$(VM_UART_LOG)
 
 .PHONY: all build run test debug test-run test-inject clean
 
 all: build
 
 build:
-	$(CARGO) build --release --target $(TARGET)
+	$(CARGO) build --release --target $(TARGET) -p murus-platform-qemu-virt
 
 # Interactive run: prints switch lines until the user quits QEMU with Ctrl-A x.
 run: build
+	rm -f $(VM_UART_LOG)
 	$(QEMU) $(QEMU_ARGS)
 
-# Host-side unit tests (stage-2 builder, partition, VM, scheduler, IPC).
+# Host-side unit tests (stage-2 builder, partition, VM, scheduler, IPC,
+# configuration parser/validator and negative fixtures).
 test:
 	$(CARGO) test -p murus-hv-core
+	$(CARGO) test -p murus-config
 
 # GDB debugging: QEMU suspends and listens on localhost:1234; connect with
 # `gdb-multiarch` from another terminal.
@@ -75,6 +82,7 @@ debug: build
 test-run:
 	$(CARGO) build --release --target $(TARGET) \
 		-p murus-platform-qemu-virt --features test-run
+	rm -f $(VM_UART_LOG)
 	$(QEMU) $(QEMU_ARGS) \
 		-semihosting-config enable=on,target=native
 

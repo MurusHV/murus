@@ -2,381 +2,455 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Stage-2 page-table builder (pure function, host-testable).
 //!
-//! # Translation scheme (Phase 0)
+//! # Translation scheme (Phase 1)
 //!
-//! * Translation granule: 4 KB (`VTCR_EL2.TG0 = 0b00`).
-//! * Input (IPA) size: 32 bits (`VTCR_EL2.T0SZ = 32`, covering 4 GB).
-//! * Start level: Level 1 (`VTCR_EL2.SL0 = 0b01`), i.e. a 2-level walk
-//!   (Level-1 table -> Level-2 block).
-//! * Page size: **2 MB block** mappings (Level-2 block). A 256 MB partition needs
-//!   128 block descriptors, occupying a single 4 KB Level-2 table; the Level-1
-//!   table uses only one entry to point at it. 4 KB pages (Level-3) are deferred
-//!   to Phase 1 when MMIO / fine-grained mappings are needed.
+//! * 4 KiB granule, 32-bit IPA (`VTCR_EL2.T0SZ = 32`, `SL0 = 0b01`), start at
+//!   Level 1 (4 entries covering 4 GiB).
+//! * Large RAM ranges use 2 MiB Level-2 blocks; any range that is not 2 MiB
+//!   aligned, or any 4 KiB device page, uses a Level-3 table of 4 KiB pages.
+//! * Each region carries its own `MemAttr`, access permission and execute
+//!   permission, so RAM (Normal WB, RW, executable), virtual PL011 pages
+//!   (Device-nGnRnE, read-only, XN) and passthrough MMIO can coexist in one
+//!   stage-2 table.
+//! * The builder is an identity mapper unless `pa` differs from `ipa`; the
+//!   loader currently maps sequentially.
 //!
-//! Why we cannot start at Level 2: with a 32-bit IPA the Level-2 index is
-//! `IPA[29:21]`, which only covers the low 1 GB (`IPA[31:30]` must be 0). The
-//! partitions live at `0x50000000` / `0x60000000` (`IPA[30] = 1`), so a Level-1
-//! table (index `IPA[31:30]`) is required to first locate the 1 GB region.
+//! Descriptor encoding is the same as Phase 0: `MemAttr[5:2]` direct encoding
+//! (`0b1111` Normal WB, `0b0000` Device-nGnRnE), `S2AP[7:6]`, `SH[9:8] = 0b11`,
+//! `AF[10] = 1`, `XN[54]`, block PA `[47:21]`, page/table PA `[47:12]`.
 //!
-//! The output is an **identity mapping**: IPA == PA. The partition base must be
-//! 2 MB aligned and the size an integer multiple of 2 MB.
+//! # Behavior
 //!
-//! # Stage-2 descriptor bit definitions (4 KB granule)
-//!
-//! * `[1:0]`   Descriptor type: `0b11` = table (Level-1 -> Level-2), `0b01` = block (Level-2)
-//! * `[5:2]`   MemAttr: 4-bit Table D8-96 **direct encoding** (`0b1111` = Normal
-//!   Outer/Inner Write-Back Cacheable, `0b0000` = Device-nGnRnE).
-//!   It is **not** a `MAIR_EL2` index — `MAIR_EL2` only supplies
-//!   attributes for EL2 stage-1 translations, and EL2 has no stage-1
-//!   (`HCR_EL2.E2H = 0`, `SCTLR_EL2.M = 0`).
-//! * `[6]`     S2AP[0] (stage-2 access permission, read; `0b11` = read-write, `0b01` = read-only)
-//! * `[7]`     S2AP[1] (stage-2 access permission, write)
-//! * `[9:8]`   SH (`0b11` = Inner Shareable)
-//! * `[10]`    AF (access flag, software sets it to 1; `VTCR_EL2.HA = 0`)
-//! * `[47:21]` Output physical address (block PA base, identity mapping)
-//! * `[47:12]` Next-level table address (Level-1 table descriptor)
-//! * `[53]`    RES0 (must be 0; FEAT_XNX is not implemented on Cortex-A72)
-//! * `[54]`    XN (execute-never)
+//! [`Stage2Builder::build`] zeroes the output pool, allocates tables
+//! sequentially (root table first), rejects overlapping regions, and returns
+//! the number of pool bytes used. Unmapped IPAs fault.
 
-use crate::partition::Partition;
+use crate::partition::Access;
 
-/// Number of bytes covered by a single 2 MB block mapping.
+/// Size of one translation table (512 entries x 8 bytes).
+pub const TABLE_SIZE: usize = 4096;
+/// Number of entries in one table.
+pub const TABLE_ENTRIES: usize = 512;
+/// Number of 4 KiB tables available in one VM's static pool.
+pub const STAGE2_MAX_TABLES: usize = 16;
+/// Size of the per-VM stage-2 pool in bytes.
+pub const STAGE2_SIZE: usize = TABLE_SIZE * STAGE2_MAX_TABLES;
+/// Maximum number of regions accepted by one build.
+pub const MAX_REGIONS: usize = 48;
+/// 2 MiB block size.
 const BLOCK_SIZE: u64 = 2 * 1024 * 1024;
-/// Number of entries in a single translation table (512 entries x 8 bytes = 4096 bytes).
-const TABLE_ENTRIES: usize = 512;
-/// Size of a single translation table in bytes.
-const TABLE_SIZE: usize = TABLE_ENTRIES * 8;
-/// Offset of the Level-1 table within the output buffer (bytes).
-const LEVEL1_OFFSET: usize = 0;
-/// Offset of the Level-2 table within the output buffer (bytes).
-const LEVEL2_OFFSET: usize = TABLE_SIZE;
-/// Total size of the stage-2 structure (Level-1 table + Level-2 table).
-pub const STAGE2_SIZE: usize = TABLE_SIZE * 2;
+/// 4 KiB page size.
+const PAGE_SIZE: u64 = 4096;
 
 /// Stage-2 build error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage2Error {
-    /// Output buffer is too small (fewer than two tables).
+    /// Output pool has fewer than [`STAGE2_SIZE`] bytes.
     BufferTooSmall,
-    /// Partition base is not 2 MB aligned.
-    UnalignedBase,
-    /// Partition size is zero or not an integer multiple of 2 MB.
-    UnalignedSize,
-    /// Partition exceeds the 32-bit IPA space (4 GB).
+    /// One region has a misaligned or zero base/size.
+    Unaligned,
+    /// A region extends past the 32-bit IPA space.
     IpaOverflow,
-    /// Partition crosses a 1 GiB boundary (the Level-1 index of its first and
-    /// last byte differ), which this single-entry builder does not support.
-    CrossesOneGiB,
+    /// A region's output address extends past the 48-bit PA space.
+    PaOverflow,
+    /// More than [`MAX_REGIONS`] regions were supplied.
+    TooManyRegions,
+    /// The static table pool ran out (more than [`STAGE2_MAX_TABLES`]).
+    TooManyTables,
+    /// Two regions overlap in IPA, or a descriptor conflicts with an existing
+    /// mapping.
+    Overlap,
+    /// `memattr` is not one of the two supported direct encodings.
+    InvalidAttr,
 }
 
-/// Stage-2 page-table builder.
-///
-/// Pure function: given a [`Partition`] and the root-table physical address, it
-/// writes the two generated tables (Level-1 + Level-2) into `out` and returns the
-/// number of bytes written. It has no side effects and can be unit-tested on the
-/// host directly.
-pub struct Stage2Builder;
+/// One stage-2 mapping request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stage2Region {
+    /// Input IPA base (4 KiB aligned).
+    pub ipa: u64,
+    /// Output PA base (4 KiB aligned).
+    pub pa: u64,
+    /// Size in bytes (non-zero, 4 KiB multiple).
+    pub size: u64,
+    /// Stage-2 `MemAttr[3:0]` direct encoding (`0b1111` Normal WB,
+    /// `0b0000` Device-nGnRnE).
+    pub memattr: u8,
+    /// Access permission.
+    pub access: Access,
+    /// Whether execution is permitted.
+    pub executable: bool,
+}
 
-impl Stage2Builder {
-    /// Builds a stage-2 page table that identity-maps `partition` onto itself
-    /// (IPA == PA).
-    ///
-    /// Produces a two-level contiguous structure (a total of [`STAGE2_SIZE`] bytes):
-    ///
-    /// * `out[LEVEL1_OFFSET..LEVEL2_OFFSET]` — Level-1 table (the root table that
-    ///   `VTTBR_EL2` points at).
-    /// * `out[LEVEL2_OFFSET..STAGE2_SIZE]` — Level-2 table (2 MB block descriptors).
-    ///
-    /// # Arguments
-    ///
-    /// * `partition` — partition descriptor (must be 2 MB aligned and a 2 MB
-    ///   multiple in size).
-    /// * `out` — output buffer, at least [`STAGE2_SIZE`] bytes.
-    /// * `root_pa` — the physical address at which `out` is placed (i.e. the
-    ///   Level-1 root-table address); used to write the Level-2 table's physical
-    ///   address into the Level-1 table descriptor.
-    ///
-    /// # Returns
-    ///
-    /// On success the number of bytes written (always [`STAGE2_SIZE`]).
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`Stage2Error`] variant describing the first invalid argument.
-    ///
-    /// # Panics
-    ///
-    /// Does not panic; all invalid inputs are reported through `Err`.
+impl Stage2Region {
+    /// Builds a region descriptor.
     ///
     /// # Examples
     ///
-    /// ```
-    /// use murus_hv_core::{Partition, partition::Access};
-    /// use murus_hv_core::stage2::{Stage2Builder, STAGE2_SIZE};
+    /// No runnable example: the struct is a plain data carrier constructed by
+    /// the boot loader and stage-2 unit tests.
+    pub const fn new(
+        ipa: u64,
+        pa: u64,
+        size: u64,
+        memattr: u8,
+        access: Access,
+        executable: bool,
+    ) -> Self {
+        Self {
+            ipa,
+            pa,
+            size,
+            memattr,
+            access,
+            executable,
+        }
+    }
+}
+
+/// Stage-2 page-table builder.
+pub struct Stage2Builder;
+
+impl Stage2Builder {
+    /// Builds stage-2 tables for a list of regions into `out`.
     ///
-    /// let partition = Partition {
-    ///     base: 0x50000000,
-    ///     size: 0x10000000, // 256 MiB
-    ///     access: Access::ReadWrite,
-    ///     executable: true,
-    ///     memattr: 0b1111, // Normal Outer/Inner Write-Back Cacheable
-    /// };
+    /// # Behavior
     ///
-    /// let mut table = [0u8; STAGE2_SIZE];
-    /// let written = Stage2Builder::build(&partition, &mut table, 0x40000000).unwrap();
-    /// assert_eq!(written, STAGE2_SIZE);
-    /// ```
+    /// * Zeroes `out[..STAGE2_SIZE]` and places the root (Level-1) table at
+    ///   offset 0.
+    /// * Allocates Level-2 tables (one per touched 1 GiB region) and Level-3
+    ///   tables (one per touched 2 MiB slot needing 4 KiB pages) from the same
+    ///   pool.
+    /// * Maps 2 MiB-aligned chunks as blocks and the rest as 4 KiB pages.
+    /// * Rejects overlapping regions before emitting any descriptor.
+    ///
+    /// # Arguments
+    ///
+    /// * `regions` — mapping list; order only affects table allocation.
+    /// * `out` — pool of at least [`STAGE2_SIZE`] bytes, 4 KiB aligned in memory.
+    /// * `root_pa` — physical address of `out[0]` (written into descriptors).
+    ///
+    /// # Returns
+    ///
+    /// Number of pool bytes used (a multiple of [`TABLE_SIZE`]), or an error.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first [`Stage2Error`] encountered.
+    ///
+    /// # Panics
+    ///
+    /// Does not panic; all invalid input is reported through `Err`.
+    ///
+    /// # Examples
+    ///
+    /// No runnable example: building tables needs a 4 KiB-aligned pool and a
+    /// known root physical address; covered by the host unit tests in this
+    /// module and by the QEMU boot test.
     pub fn build(
-        partition: &Partition,
+        regions: &[Stage2Region],
         out: &mut [u8],
         root_pa: u64,
     ) -> Result<usize, Stage2Error> {
         if out.len() < STAGE2_SIZE {
             return Err(Stage2Error::BufferTooSmall);
         }
-        if !partition.base.is_multiple_of(BLOCK_SIZE) {
-            return Err(Stage2Error::UnalignedBase);
+        if regions.len() > MAX_REGIONS {
+            return Err(Stage2Error::TooManyRegions);
         }
-        if partition.size == 0 || !partition.size.is_multiple_of(BLOCK_SIZE) {
-            return Err(Stage2Error::UnalignedSize);
-        }
-        let end = partition
-            .base
-            .checked_add(partition.size)
-            .ok_or(Stage2Error::IpaOverflow)?;
-        if end > (1u64 << 32) {
-            return Err(Stage2Error::IpaOverflow);
-        }
-        // This builder emits a single Level-1 entry and a single Level-2 table. A
-        // partition that crosses a 1 GiB boundary would need a second Level-1 entry
-        // and table; reject it instead of silently aliasing the second region onto
-        // the first (the Level-2 index would wrap via `& 0x1FF`).
-        if (end - 1) >> 30 != partition.base >> 30 {
-            return Err(Stage2Error::CrossesOneGiB);
-        }
-
-        // Unmapped regions fault (all-zero entries). Zero both tables first.
+        let mut used: usize = TABLE_SIZE; // root table at offset 0
         out[..STAGE2_SIZE].fill(0);
 
-        // Level-1 table: with a 32-bit IPA the index is IPA[31:30] (the 1 GiB region
-        // number).
-        let l1_idx = (partition.base >> 30) as usize;
-        let level2_pa = root_pa + LEVEL2_OFFSET as u64;
-        // Table descriptor: points at the Level-2 table.
-        let l1_desc = (level2_pa & 0x0000_FFFF_FFFF_F000) | 0b11;
-        out[LEVEL1_OFFSET + l1_idx * 8..LEVEL1_OFFSET + l1_idx * 8 + 8]
-            .copy_from_slice(&l1_desc.to_le_bytes());
-
-        // Level-2 table: 2 MB block descriptors (identity mapping).
-        let blocks = partition.size / BLOCK_SIZE;
-        for i in 0..blocks {
-            let ipa = partition.base + i * BLOCK_SIZE;
-            let idx = ((ipa >> 21) & (TABLE_ENTRIES as u64 - 1)) as usize;
-            let desc = Self::block_descriptor(ipa, partition);
-            // Little-endian write, avoiding any alignment assumption on the output
-            // buffer (aarch64 is little-endian).
-            out[LEVEL2_OFFSET + idx * 8..LEVEL2_OFFSET + idx * 8 + 8]
-                .copy_from_slice(&desc.to_le_bytes());
+        for (i, r) in regions.iter().enumerate() {
+            if r.memattr != 0b1111 && r.memattr != 0b0000 {
+                return Err(Stage2Error::InvalidAttr);
+            }
+            if r.ipa % PAGE_SIZE != 0
+                || r.pa % PAGE_SIZE != 0
+                || r.size == 0
+                || r.size % PAGE_SIZE != 0
+            {
+                return Err(Stage2Error::Unaligned);
+            }
+            if r.ipa.checked_add(r.size).is_none_or(|e| e > (1u64 << 32)) {
+                return Err(Stage2Error::IpaOverflow);
+            }
+            if r.pa.checked_add(r.size).is_none_or(|e| e > (1u64 << 48)) {
+                return Err(Stage2Error::PaOverflow);
+            }
+            for other in &regions[..i] {
+                if overlaps(r.ipa, r.size, other.ipa, other.size) {
+                    return Err(Stage2Error::Overlap);
+                }
+            }
         }
-
-        Ok(STAGE2_SIZE)
-    }
-
-    /// Reads the `idx`-th descriptor (little-endian) from the table bytes.
-    #[cfg(test)]
-    pub(crate) fn read_entry(out: &[u8], table_offset: usize, idx: usize) -> u64 {
-        u64::from_le_bytes(
-            out[table_offset + idx * 8..table_offset + idx * 8 + 8]
-                .try_into()
-                .unwrap(),
-        )
-    }
-
-    /// Constructs a single 2 MB block descriptor (identity mapping).
-    fn block_descriptor(ipa: u64, partition: &Partition) -> u64 {
-        let mut desc = 0u64;
-        // [1:0] = block
-        desc |= 0b01;
-        // [5:2] = MemAttr (4-bit Table D8-96 direct encoding; not a MAIR index)
-        desc |= ((partition.memattr & 0xF) as u64) << 2;
-        // [6] = S2AP[0], [7] = S2AP[1]
-        desc |= (partition.access.s2ap_bits() & 0b01) << 6;
-        desc |= (partition.access.s2ap_bits() & 0b10) << 6;
-        // [9:8] = SH = Inner Shareable
-        desc |= 0b11 << 8;
-        // [10] = AF = 1
-        desc |= 1 << 10;
-        // [47:21] = output PA (identity mapping)
-        desc |= ipa & 0x0000_FFFF_FFE0_0000;
-        // [54] = XN (execute-never); [53] is RES0 without FEAT_XNX.
-        if !partition.executable {
-            desc |= 1 << 54;
+        // Second pass: emit descriptors (all validation done).
+        for r in regions {
+            let mut offset: u64 = 0;
+            while offset < r.size {
+                let ipa = r.ipa + offset;
+                let pa = r.pa + offset;
+                let remaining = r.size - offset;
+                let block_ok = ipa.is_multiple_of(BLOCK_SIZE)
+                    && pa.is_multiple_of(BLOCK_SIZE)
+                    && remaining >= BLOCK_SIZE;
+                if block_ok {
+                    let l2 = ensure_l2(out, root_pa, &mut used, ipa)?;
+                    let idx = ((ipa >> 21) & 0x1FF) as usize;
+                    if read_entry(out, l2, idx) != 0 {
+                        return Err(Stage2Error::Overlap);
+                    }
+                    write_entry(out, l2, idx, block_descriptor(ipa, pa, r));
+                    offset += BLOCK_SIZE;
+                } else {
+                    let l2 = ensure_l2(out, root_pa, &mut used, ipa)?;
+                    let l2_idx = ((ipa >> 21) & 0x1FF) as usize;
+                    let l3 = ensure_l3(out, root_pa, &mut used, l2, l2_idx)?;
+                    let l3_idx = ((ipa >> 12) & 0x1FF) as usize;
+                    if read_entry(out, l3, l3_idx) != 0 {
+                        return Err(Stage2Error::Overlap);
+                    }
+                    write_entry(out, l3, l3_idx, page_descriptor(ipa, pa, r));
+                    offset += PAGE_SIZE;
+                }
+            }
         }
-        desc
+        Ok(used)
     }
+}
+
+/// Checks whether `[a, a+sa)` overlaps `[b, b+sb)`.
+const fn overlaps(a: u64, sa: u64, b: u64, sb: u64) -> bool {
+    a < b + sb && b < a + sa
+}
+
+/// Reads an entry from the table at pool offset `table_off`.
+fn read_entry(out: &[u8], table_off: usize, idx: usize) -> u64 {
+    let off = table_off + idx * 8;
+    u64::from_le_bytes(out[off..off + 8].try_into().unwrap())
+}
+
+/// Writes an entry into the table at pool offset `table_off`.
+fn write_entry(out: &mut [u8], table_off: usize, idx: usize, value: u64) {
+    let off = table_off + idx * 8;
+    out[off..off + 8].copy_from_slice(&value.to_le_bytes());
+}
+
+/// Allocates a new 4 KiB table from the pool and returns its pool offset.
+fn alloc_table(out: &mut [u8], used: &mut usize) -> Result<usize, Stage2Error> {
+    if *used + TABLE_SIZE > STAGE2_SIZE {
+        return Err(Stage2Error::TooManyTables);
+    }
+    let off = *used;
+    *used += TABLE_SIZE;
+    out[off..off + TABLE_SIZE].fill(0);
+    Ok(off)
+}
+
+/// Returns the pool offset of the Level-2 table for `ipa`, allocating it if
+/// the Level-1 entry is empty.
+fn ensure_l2(
+    out: &mut [u8],
+    root_pa: u64,
+    used: &mut usize,
+    ipa: u64,
+) -> Result<usize, Stage2Error> {
+    let l1_idx = ((ipa >> 30) & 0x3) as usize;
+    let desc = read_entry(out, 0, l1_idx);
+    if desc == 0 {
+        let off = alloc_table(out, used)?;
+        let pa = root_pa + off as u64;
+        write_entry(out, 0, l1_idx, (pa & 0x0000_FFFF_FFFF_F000) | 0b11);
+        Ok(off)
+    } else if desc & 0b11 == 0b11 {
+        let pa = desc & 0x0000_FFFF_FFFF_F000;
+        Ok((pa - root_pa) as usize)
+    } else {
+        Err(Stage2Error::Overlap)
+    }
+}
+
+/// Returns the pool offset of the Level-3 table for the Level-2 entry `l2_idx`,
+/// allocating it if that entry is empty.
+fn ensure_l3(
+    out: &mut [u8],
+    root_pa: u64,
+    used: &mut usize,
+    l2_off: usize,
+    l2_idx: usize,
+) -> Result<usize, Stage2Error> {
+    let desc = read_entry(out, l2_off, l2_idx);
+    if desc == 0 {
+        let off = alloc_table(out, used)?;
+        let pa = root_pa + off as u64;
+        write_entry(out, l2_off, l2_idx, (pa & 0x0000_FFFF_FFFF_F000) | 0b11);
+        Ok(off)
+    } else if desc & 0b11 == 0b11 {
+        let pa = desc & 0x0000_FFFF_FFFF_F000;
+        Ok((pa - root_pa) as usize)
+    } else {
+        Err(Stage2Error::Overlap)
+    }
+}
+
+/// Common descriptor attribute bits (MemAttr, S2AP, SH, AF, XN).
+fn attr_bits(r: &Stage2Region) -> u64 {
+    let mut desc = 0u64;
+    desc |= ((r.memattr & 0xF) as u64) << 2;
+    let s2ap = r.access.s2ap_bits();
+    desc |= (s2ap & 0b01) << 6;
+    desc |= (s2ap & 0b10) << 6;
+    desc |= 0b11 << 8;
+    desc |= 1 << 10;
+    if !r.executable {
+        desc |= 1 << 54;
+    }
+    desc
+}
+
+/// Level-2 2 MiB block descriptor.
+fn block_descriptor(ipa: u64, pa: u64, r: &Stage2Region) -> u64 {
+    let _ = ipa;
+    (pa & 0x0000_FFFF_FFE0_0000) | attr_bits(r) | 0b01
+}
+
+/// Level-3 4 KiB page descriptor.
+fn page_descriptor(ipa: u64, pa: u64, r: &Stage2Region) -> u64 {
+    let _ = ipa;
+    (pa & 0x0000_FFFF_FFFF_F000) | attr_bits(r) | 0b11
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::partition::Access;
 
-    /// Arbitrary root-table physical address (used only to compute the Level-2
-    /// table pointer).
     const ROOT_PA: u64 = 0x4008_0000;
 
-    fn ram_partition() -> Partition {
-        Partition {
-            base: 0x50000000,
-            size: 0x10000000, // 256 MiB
-            access: Access::ReadWrite,
-            executable: true,
-            memattr: 0b1111, // Normal Outer/Inner Write-Back Cacheable
-        }
+    fn ram(base: u64, size: u64) -> Stage2Region {
+        Stage2Region::new(base, base, size, 0b1111, Access::ReadWrite, true)
     }
 
-    #[test]
-    fn builds_identity_mapping() {
-        let mut buf = [0u8; STAGE2_SIZE];
-        let n = Stage2Builder::build(&ram_partition(), &mut buf, ROOT_PA).unwrap();
-        assert_eq!(n, STAGE2_SIZE);
-
-        // Level-1 table: 0x50000000 >> 30 = 1, so entry 1 is a table descriptor
-        // pointing at the Level-2 table.
-        let l1 = Stage2Builder::read_entry(&buf, LEVEL1_OFFSET, 1);
-        assert_eq!(l1 & 0b11, 0b11); // table descriptor
-        assert_eq!(l1 & 0x0000_FFFF_FFFF_F000, ROOT_PA + LEVEL2_OFFSET as u64);
-        // All other Level-1 entries must fault (0).
-        for i in 0..TABLE_ENTRIES {
-            if i != 1 {
-                assert_eq!(Stage2Builder::read_entry(&buf, LEVEL1_OFFSET, i), 0);
-            }
-        }
-
-        // Level-2 table: 256 MiB = 128 2 MB blocks, first index = (0x50000000 >> 21) & 0x1FF.
-        let first_idx = ((0x50000000u64 >> 21) & 0x1FF) as usize;
-        assert_eq!(first_idx, 0x80);
-
-        for i in 0..128usize {
-            let desc = Stage2Builder::read_entry(&buf, LEVEL2_OFFSET, first_idx + i);
-            // block type
-            assert_eq!(desc & 0b11, 0b01);
-            // identity mapping: output PA == input IPA
-            let out_pa = desc & 0x0000_FFFF_FFE0_0000;
-            let ipa = 0x50000000u64 + (i as u64) * BLOCK_SIZE;
-            assert_eq!(out_pa, ipa);
-            // RW: S2AP = 11
-            assert_eq!((desc >> 6) & 0b11, 0b11);
-            // executable: XN = 0
-            assert_eq!((desc >> 54) & 1, 0);
-            // AF = 1
-            assert_eq!((desc >> 10) & 1, 1);
-            // MemAttr = 0b1111 (Normal Outer/Inner Write-Back Cacheable)
-            assert_eq!((desc >> 2) & 0xF, 0b1111);
-        }
-
-        // The rest of the Level-2 table (unmapped) must fault (0).
-        for i in 0..first_idx {
-            assert_eq!(Stage2Builder::read_entry(&buf, LEVEL2_OFFSET, i), 0);
-        }
-        for i in (first_idx + 128)..TABLE_ENTRIES {
-            assert_eq!(Stage2Builder::read_entry(&buf, LEVEL2_OFFSET, i), 0);
-        }
+    fn uart(base: u64) -> Stage2Region {
+        Stage2Region::new(base, base, PAGE_SIZE, 0b0000, Access::ReadOnly, false)
     }
 
-    #[test]
-    fn vm1_maps_later_partition() {
-        let p = Partition {
-            base: 0x60000000,
-            ..ram_partition()
-        };
-        let mut buf = [0u8; STAGE2_SIZE];
-        Stage2Builder::build(&p, &mut buf, ROOT_PA).unwrap();
-
-        // 0x60000000 is still within the 1 GiB region [0x40000000, 0x80000000),
-        // so its Level-1 index is 1.
-        let l1 = Stage2Builder::read_entry(&buf, LEVEL1_OFFSET, 1);
+    /// Walks to the entry mapping `ipa`, returning the descriptor.
+    fn lookup(buf: &[u8], root_pa: u64, ipa: u64) -> u64 {
+        let l1 = read_entry(buf, 0, ((ipa >> 30) & 3) as usize);
+        if l1 == 0 {
+            return 0;
+        }
         assert_eq!(l1 & 0b11, 0b11);
-
-        let first_idx = ((0x60000000u64 >> 21) & 0x1FF) as usize;
-        assert_eq!(first_idx, 0x100);
-        let desc = Stage2Builder::read_entry(&buf, LEVEL2_OFFSET, first_idx);
-        assert_eq!(desc & 0x0000_FFFF_FFE0_0000, 0x60000000);
+        let l2_off = ((l1 & 0x0000_FFFF_FFFF_F000) - root_pa) as usize;
+        let l2 = read_entry(buf, l2_off, ((ipa >> 21) & 0x1FF) as usize);
+        if l2 == 0 {
+            return 0;
+        }
+        if l2 & 0b11 == 0b01 {
+            return l2;
+        }
+        assert_eq!(l2 & 0b11, 0b11);
+        let l3_off = ((l2 & 0x0000_FFFF_FFFF_F000) - root_pa) as usize;
+        read_entry(buf, l3_off, ((ipa >> 12) & 0x1FF) as usize)
     }
 
     #[test]
-    fn read_only_partition_sets_s2ap() {
-        let p = Partition {
-            access: Access::ReadOnly,
-            ..ram_partition()
-        };
+    fn maps_ram_with_blocks_and_device_with_pages() {
+        let regions = [ram(0x5000_0000, 0x1000_0000), uart(0x0A00_0000)];
         let mut buf = [0u8; STAGE2_SIZE];
-        Stage2Builder::build(&p, &mut buf, ROOT_PA).unwrap();
-        let desc = Stage2Builder::read_entry(&buf, LEVEL2_OFFSET, 0x80);
-        assert_eq!((desc >> 6) & 0b11, 0b01); // S2AP = 01 = read-only
+        let used = Stage2Builder::build(&regions, &mut buf, ROOT_PA).unwrap();
+        assert!(used.is_multiple_of(TABLE_SIZE));
+
+        let d = lookup(&buf, ROOT_PA, 0x5000_0000);
+        assert_eq!(d & 0b11, 0b01);
+        assert_eq!((d >> 2) & 0xF, 0b1111);
+        assert_eq!((d >> 6) & 0b11, 0b11);
+        assert_eq!((d >> 54) & 1, 0);
+        assert_eq!((d >> 10) & 1, 1);
+
+        let u = lookup(&buf, ROOT_PA, 0x0A00_0000);
+        assert_eq!(u & 0b11, 0b11);
+        assert_eq!((u >> 2) & 0xF, 0b0000);
+        assert_eq!((u >> 6) & 0b11, 0b01); // read-only
+        assert_eq!((u >> 54) & 1, 1); // XN
+        assert_eq!(u & 0x0000_FFFF_FFFF_F000, 0x0A00_0000);
+
+        // Unmapped IPA faults.
+        assert_eq!(lookup(&buf, ROOT_PA, 0x6000_0000), 0);
     }
 
     #[test]
-    fn non_executable_partition_sets_xn() {
-        let p = Partition {
-            executable: false,
-            ..ram_partition()
-        };
+    fn supports_partition_crossing_one_gib() {
+        let regions = [ram(0x7000_0000, 0x4000_0000)]; // 1 GiB spanning 0x8000_0000
         let mut buf = [0u8; STAGE2_SIZE];
-        Stage2Builder::build(&p, &mut buf, ROOT_PA).unwrap();
-        let desc = Stage2Builder::read_entry(&buf, LEVEL2_OFFSET, 0x80);
-        assert_eq!((desc >> 54) & 1, 1); // XN = 1 at bit[54]
+        Stage2Builder::build(&regions, &mut buf, ROOT_PA).unwrap();
+        assert_eq!((lookup(&buf, ROOT_PA, 0x7000_0000) >> 2) & 0xF, 0b1111);
+        assert_eq!((lookup(&buf, ROOT_PA, 0xAFFF_F000) >> 2) & 0xF, 0b1111);
+        assert_eq!(lookup(&buf, ROOT_PA, 0xB000_0000), 0);
     }
 
     #[test]
-    fn rejects_small_buffer() {
-        let mut buf = [0u8; STAGE2_SIZE - 1];
+    fn maps_small_unaligned_size_as_pages() {
+        let regions = [ram(0x5000_0000, 0x3000)];
+        let mut buf = [0u8; STAGE2_SIZE];
+        Stage2Builder::build(&regions, &mut buf, ROOT_PA).unwrap();
+        let d = lookup(&buf, ROOT_PA, 0x5000_0000);
+        assert_eq!(d & 0b11, 0b11);
         assert_eq!(
-            Stage2Builder::build(&ram_partition(), &mut buf, ROOT_PA),
+            lookup(&buf, ROOT_PA, 0x5000_2000) & 0x0000_FFFF_FFFF_F000,
+            0x5000_2000
+        );
+        assert_eq!(lookup(&buf, ROOT_PA, 0x5000_3000), 0);
+    }
+
+    #[test]
+    fn rejects_overlap_small_buffer_and_bad_attr() {
+        let regions = [ram(0x5000_0000, 0x200000), ram(0x5000_1000, 0x1000)];
+        let mut buf = [0u8; STAGE2_SIZE];
+        assert_eq!(
+            Stage2Builder::build(&regions, &mut buf, ROOT_PA),
+            Err(Stage2Error::Overlap)
+        );
+        let regions = [ram(0x5000_0000, 0x200000)];
+        let mut small = [0u8; STAGE2_SIZE - 1];
+        assert_eq!(
+            Stage2Builder::build(&regions, &mut small, ROOT_PA),
             Err(Stage2Error::BufferTooSmall)
         );
-    }
-
-    #[test]
-    fn rejects_unaligned_base() {
-        let p = Partition {
-            base: 0x50001000,
-            ..ram_partition()
-        };
+        let regions = [Stage2Region::new(
+            0x5000_0000,
+            0x5000_0000,
+            PAGE_SIZE,
+            0b0011,
+            Access::ReadWrite,
+            true,
+        )];
         let mut buf = [0u8; STAGE2_SIZE];
         assert_eq!(
-            Stage2Builder::build(&p, &mut buf, ROOT_PA),
-            Err(Stage2Error::UnalignedBase)
+            Stage2Builder::build(&regions, &mut buf, ROOT_PA),
+            Err(Stage2Error::InvalidAttr)
         );
     }
 
     #[test]
-    fn rejects_ipa_overflow() {
-        let p = Partition {
-            base: 0xFFFFE00000,
-            size: BLOCK_SIZE * 16,
-            ..ram_partition()
-        };
+    fn rejects_ipa_overflow_and_misalignment() {
+        let regions = [ram(0xFFFF_F000, 0x2000)];
         let mut buf = [0u8; STAGE2_SIZE];
         assert_eq!(
-            Stage2Builder::build(&p, &mut buf, ROOT_PA),
+            Stage2Builder::build(&regions, &mut buf, ROOT_PA),
             Err(Stage2Error::IpaOverflow)
         );
-    }
-
-    #[test]
-    fn rejects_crosses_1gib_boundary() {
-        // Base sits in the 1 GiB region [0x40000000, 0x80000000), but the tail
-        // extends past 0x80000000 into the next region.
-        let p = Partition {
-            base: 0x70000000,
-            size: 0x20000000, // 512 MiB -> crosses 0x80000000
-            ..ram_partition()
-        };
-        let mut buf = [0u8; STAGE2_SIZE];
+        let regions = [Stage2Region::new(
+            0x5000_0100,
+            0x5000_0000,
+            PAGE_SIZE,
+            0b1111,
+            Access::ReadWrite,
+            true,
+        )];
         assert_eq!(
-            Stage2Builder::build(&p, &mut buf, ROOT_PA),
-            Err(Stage2Error::CrossesOneGiB)
+            Stage2Builder::build(&regions, &mut buf, ROOT_PA),
+            Err(Stage2Error::Unaligned)
         );
     }
 }

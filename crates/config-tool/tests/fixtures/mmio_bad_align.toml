@@ -1,0 +1,81 @@
+# SPDX-FileCopyrightText: 2026 Murus contributors
+# SPDX-License-Identifier: Apache-2.0
+#
+# Invalid: the passthrough MMIO region for "adas" is not 4 KiB aligned
+# (base = 0x0a010100).
+# Expected: CONFIG error 0x013 (ErrorCode::Device).
+
+[hypervisor]
+name = "test"
+version = 1
+smp = false
+
+[memory]
+base = 0x40000000
+size = 0x80000000
+
+[[vm]]
+name = "instrument"
+kind = "stub"
+vcpus = 1
+pcpu = 0
+safety = true
+ram_base = 0x50000000
+ram_size = 0x00800000
+image = "guest-stub"
+entry_offset = 0
+load_offset = 0
+uart_base = 0x0a000000
+uart_irq = 32
+descriptor_base = 0x50006000
+boot_group = 0
+executable = true
+
+[[vm]]
+name = "adas"
+kind = "stub"
+vcpus = 1
+pcpu = 1
+safety = false
+ram_base = 0x51000000
+ram_size = 0x00800000
+image = "guest-stub"
+entry_offset = 0
+load_offset = 0
+uart_base = 0x0a001000
+uart_irq = 33
+descriptor_base = 0x51006000
+boot_group = 0
+executable = true
+
+[[vm]]
+name = "service"
+kind = "stub"
+vcpus = 1
+pcpu = 2
+safety = false
+ram_base = 0x52000000
+ram_size = 0x00800000
+image = "guest-stub"
+entry_offset = 0
+load_offset = 0
+uart_base = 0x0a002000
+uart_irq = 34
+descriptor_base = 0x52006000
+boot_group = 0
+executable = true
+
+[[mmio]]
+vm = "adas"
+base = 0x0a010100
+size = 0x1000
+device = true
+
+[[irq]]
+intid = 32
+vm = "instrument"
+vcpu = 0
+
+[[boot_group]]
+id = 0
+members = ["instrument", "adas", "service"]

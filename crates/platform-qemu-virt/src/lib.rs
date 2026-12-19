@@ -26,13 +26,18 @@ pub mod gic;
 #[cfg(target_arch = "aarch64")]
 pub mod timer;
 
-use murus_hv_core::{MemoryLayout, Platform};
+use murus_hv_core::Platform;
 
-pub use memory::QEMU_VIRT_MEMORY_LAYOUT;
-
-/// The flattened guest stub, produced by `build.rs` and embedded into the image.
+/// Generated per-VM configuration, images, and guest stub (aarch64 builds).
 #[cfg(target_arch = "aarch64")]
-static GUEST_STUB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/guest-stub.bin"));
+mod generated {
+    include!(concat!(env!("OUT_DIR"), "/generated/murus_config.rs"));
+}
+
+/// Per-VM line-start tracking for the shared UART backend.
+#[cfg(target_arch = "aarch64")]
+static mut LINE_START: [bool; murus_hv_core::config::MAX_VMS] =
+    [true; murus_hv_core::config::MAX_VMS];
 
 /// QEMU `virt` platform implementation (a zero-sized marker struct).
 pub struct QemuVirt;
@@ -49,18 +54,39 @@ impl Platform for QemuVirt {
         uart::putc(b);
     }
 
-    fn memory_layout(&self) -> &'static MemoryLayout {
-        &QEMU_VIRT_MEMORY_LAYOUT
-    }
-
-    fn guest_stub(&self) -> &'static [u8] {
+    fn config(&self) -> &'static murus_hv_core::config::Config {
         #[cfg(target_arch = "aarch64")]
         {
-            GUEST_STUB
+            &generated::MURUS_CONFIG
         }
         #[cfg(not(target_arch = "aarch64"))]
         {
-            &[]
+            panic!("configuration is only generated for aarch64 builds")
+        }
+    }
+
+    fn vm_uart_putc(&self, vm_index: usize, byte: u8) {
+        #[cfg(target_arch = "aarch64")]
+        {
+            // SAFETY: single-core EL2 code; each VM has its own line-start slot.
+            unsafe {
+                let idx = vm_index.min(murus_hv_core::config::MAX_VMS - 1);
+                if LINE_START[idx] {
+                    uart::vm_putc(b'[');
+                    uart::vm_puts(generated::MURUS_CONFIG.vms[idx].name);
+                    uart::vm_puts("] ");
+                    LINE_START[idx] = false;
+                }
+                if byte == b'\n' {
+                    uart::vm_putc(b'\r');
+                    LINE_START[idx] = true;
+                }
+                uart::vm_putc(byte);
+            }
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            let _ = (vm_index, byte);
         }
     }
 
@@ -73,6 +99,7 @@ impl Platform for QemuVirt {
         // SAFETY: `hv-core::boot::run` calls this exactly once, at EL2, before
         // any guest executes.
         unsafe {
+            uart::vm_init();
             gic::init();
             timer::init();
         }
@@ -145,15 +172,64 @@ impl Platform for QemuVirt {
     }
 
     fn exit(&self, status: u64) -> ! {
-        #[cfg(target_arch = "aarch64")]
-        {
-            semihosting_exit(status)
+        platform_exit(status)
+    }
+}
+
+/// Terminates the machine: semihosting in CI test runs (deterministic exit
+/// status), otherwise the real PSCI `SYSTEM_OFF` (status 0) or `SYSTEM_RESET`
+/// (any other status) path.
+///
+/// # Safety
+/// Must be called at EL2.
+pub fn platform_exit(status: u64) -> ! {
+    #[cfg(all(target_arch = "aarch64", feature = "test-run"))]
+    {
+        semihosting_exit(status)
+    }
+    #[cfg(all(target_arch = "aarch64", not(feature = "test-run")))]
+    {
+        uart::puts("[Murus] platform exit status=");
+        uart::putc(b'0' + (status % 10) as u8);
+        uart::putc(b'\n');
+        // SAFETY: at EL2 with a valid PSCI function ID; these calls do not
+        // return on success.
+        if status == 0 {
+            unsafe { psci_call(0x8400_0008) };
+        } else {
+            unsafe { psci_call(0x8400_0009) };
         }
-        #[cfg(not(target_arch = "aarch64"))]
-        {
-            let _ = status;
-            panic!("Platform::exit is aarch64-only");
+        loop {
+            // SAFETY: wfi is always safe at EL2.
+            unsafe {
+                core::arch::asm!("wfi", options(nomem, nostack, preserves_flags));
+            }
         }
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        let _ = status;
+        panic!("platform_exit is aarch64-only");
+    }
+}
+
+/// Issues an SMC32 PSCI call (QEMU virt uses the SMC conduit when
+/// virtualization is enabled).
+///
+/// # Safety
+/// Called at EL2 with a valid PSCI function ID.
+#[cfg(target_arch = "aarch64")]
+#[allow(dead_code)]
+unsafe fn psci_call(function: u64) {
+    unsafe {
+        core::arch::asm!(
+            "smc #0",
+            inout("x0") function => _,
+            in("x1") 0u64,
+            in("x2") 0u64,
+            in("x3") 0u64,
+            options(nomem, nostack),
+        );
     }
 }
 
