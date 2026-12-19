@@ -182,6 +182,13 @@ jobs:
           set -o pipefail
           timeout 60s make test-inject 2>&1 | tee /tmp/test-inject.log
 
+      # Nested-EL2 regression (N-25/N-26): inject a fault from inside the vGIC
+      # maintenance handler and assert the deterministic nested-EL2 exit path.
+      - name: Nested-EL2 fault-injection regression (make test-inject-nested)
+        run: |
+          set -o pipefail
+          timeout 60s make test-inject-nested 2>&1 | tee /tmp/test-inject-nested.log
+
       # License gate (F1): cargo-deny with a deny.toml allowing only
       # Apache-2.0 / MIT.
       - name: cargo deny (license check)

@@ -13,6 +13,8 @@
 #   make test-inject build with test-run and assert an injected stage-2 fault
 #                   surfaces as TEST FAIL (needs an aarch64-capable gdb;
 #                   auto-detected, or pass GDB=/path/to/gdb)
+#   make test-inject-nested inject a fault while the vGIC maintenance handler
+#                   runs and assert the nested EL2 path exits 5 deterministically
 #   make clean      remove build artifacts
 #
 # Environment: `cargo`/`rustc` live in `~/.cargo/bin` (not on the default PATH).
@@ -52,7 +54,7 @@ QEMU_ARGS     := -M virt,virtualization=on,gic-version=3 \
                  -display none -monitor none \
                  -serial stdio -serial file:$(VM_UART_LOG)
 
-.PHONY: all build run test debug test-run test-inject clean
+.PHONY: all build run test debug test-run test-inject test-inject-nested clean
 
 all: build
 
@@ -91,6 +93,11 @@ test-run:
 # exit code 4 (and not `TEST PASS`). Requires gdb-multiarch (CI installs it).
 test-inject:
 	tools/inject-stage2-fault.sh
+
+# Nested-EL2 regression (N-25/N-26): inject an EL2 fault from inside the vGIC
+# maintenance interrupt handler and assert the nested path logs and exits 5.
+test-inject-nested:
+	tools/inject-el2-nested.sh
 
 clean:
 	$(CARGO) clean

@@ -62,7 +62,7 @@ b.ne not_el2       // 非 EL2 → 打印错误 + 停机
 2. **vGIC / vTimer**（M2 已处理，见 §6）：guest 虚拟中断投递（`ICH_*` 寄存器、LR 注入、维护中断）、`CNTVOFF` 虚拟定时器模型已接入；SPI/SGI 注入与抢占优先级仍未完整。
 3. **stage-2 细粒度映射（M1 处理）**：Stage2Builder 已支持 4KB Level-3（非 2MB 对齐区间与 4KB 设备页）和每区间独立 MemAttr/Access/XN；默认配置把每个 VM 的虚拟 PL011 映射为 Device-nGnRnE 只读 XN 页。
 4. **多核 SMP**（M2 已处理，见 §6）：逐核 redistributor/定时器/vGIC 与每核调度器已接入；默认三 VM 静态绑定 pCPU 0/1/2。
-5. **EL2 栈重入**：trap 入口每次重置 EL2 栈到当前核栈顶（防止 Rust frame 泄漏累积）。M2 明确采用**非重入/禁止嵌套**策略（AOU-017）：EL2 处理路径保持 IRQ mask，未加重入保护，嵌套 trap 视为致命错误；**无故障注入用例，属已知缺口**。
+5. **EL2 栈重入**（M2 已处理，见 §6）：lower-EL 入口仍每次重置到当前核 EL2 栈顶；EL2 自身异常向量不再重置 SP，改为每核显式嵌套深度计数（`EL2_NESTING`）。在 EL2 处理路径中再次取异常时，嵌套路径只打印 `nested EL2 exception`（或非嵌套的 `unexpected EL2 exception`）、ESR/ELR 并以退出码 5 终止，不返回、不取日志锁；维护中断路径的故障注入用例 `make test-inject-nested` 覆盖该路径（AOU-017 已闭环）。
 6. **中断控制器 trap**（M2 部分处理，见 §6）：guest 通过 ICC_SRE_EL1/ICC_PMR_EL1/ICC_IGRPEN1_EL1 使用虚拟 CPU 接口，EL2 配置 ICH_HCR_EL2/ICH_VMCR_EL2；ICC_* 陷入策略与多 vCPU 仍不完整。
 7. **定时器虚拟化模型**（M2 已处理，见 §6）：采用每 VM `CNTVOFF` 偏移模型；guest `CNTV_CTL/CVAL` 保存/恢复，EL2 检查到期并向 vGIC 注入 INTID 27。
 8. **semihosting 退出（M1 处理）**：hypervisor 级退出已走真实 `PSCI SYSTEM_OFF`（正常）或 `SYSTEM_RESET`（异常）路径；semihosting 仅在 `test-run` feature 下保留，用于 CI 的确定性 `TEST PASS`/退出码。guest 级 PSCI 子集属 M2（见 §6）。
@@ -86,6 +86,7 @@ b.ne not_el2       // 非 EL2 → 打印错误 + 停机
 * **vTimer**：每 VM `CNTVOFF_EL2 = 装载时 CNTPCT`；切换时恢复 `CNTV_CTL/CVAL` 与 `CNTVOFF`；EL2 按 guest 虚拟计数器比较 CVAL，到期注入虚拟定时器 INTID 27。stub 以约 2ms TVAL 自测并打印 `vtimer`。
 * **vGICv3**：`ICH_HCR_EL2` 开 En + Group1 deactivation maintenance；LR 带 **EOI 位（bit 41）**，否则 guest EOI 不产生维护中断；维护 PPI 25 为 level，处理程序读 MISR/EISR 并清除 State=Invalid 且 EOI=1 的 LR（不清理会风暴）。QEMU cortex-a72 有 4 个 LR；每个 VM 另有 8 项软件待注入队列（`crates/hv-core/src/vgic.rs`，去重、FIFO、满丢弃）。当前只注入 INTID 27。
 * **guest stub**：向量表仅保留 Current-EL SPx IRQ 槽；IRQ 处理先 EOI/disarm 再打印；`stub_print` 期间屏蔽 IRQ 保证输出行原子性；镜像保持 < `0x1000`，避免覆盖分区 `+0x1000` 的计数器。
-* **验证**：`make test-run` PASS（出现 `[vgic maint]`、三核 `[switch]` 行、每 VM `psci`/`smc`/`guest`/`vtimer`）；`make test-inject` PASS；host `murus-hv-core` 与 `murus-config` 测试、21 doctest、交叉/主机 clippy、`tools/fp-audit.sh`（0 命中）、`python3 tools/unsafe_check.py`（157 处集合相等）。
-* **已知缺口**：嵌套 trap 策略只文档化未加保护/无故障注入（AOU-017）；vGIC 优先级/抢占、SPI/SGI 注入、多 vCPU/CPU_ON 次级 vCPU 未实现；虚拟 UART 中断未接；M3 Linux/DTB/virtio 未开始。
+* **嵌套 trap 与故障注入**：EL2 向量表不再为 EL2 自身异常重置 SP；每核维护 `EL2_NESTING` 深度，handler 进入/退出时增减；`el2_unexpected_handler` 区分 `nested`/`unexpected` 并确定性退出 5。`vgic_handle_maintenance` 标记 `#[inline(never)]` 提供符号；`tools/inject-el2-nested.sh` 在该符号处断下并把 PC 改写为 0，验证维护中断路径中的嵌套 EL2 异常被识别（`make test-inject-nested`，QEMU 退出 5，日志含 `nested EL2 exception`）。
+* **验证**：`make test-run` PASS（出现 `[vgic maint]`、三核 `[switch]` 行、每 VM `psci`/`smc`/`guest`/`vtimer`）；`make test-inject` 与 `make test-inject-nested` PASS；host `murus-hv-core` 与 `murus-config` 测试、21 doctest、交叉/主机 clippy、`tools/fp-audit.sh`（0 命中）、`python3 tools/unsafe_check.py`（160 处集合相等）。
+* **已知缺口**：vGIC 优先级/抢占、SPI/SGI 注入、多 vCPU/CPU_ON 次级 vCPU 未实现；虚拟 UART 中断未接；M3 Linux/DTB/virtio 未开始。
 

@@ -436,6 +436,7 @@ pub unsafe fn vgic_inject_virtual(intid: u32, priority: u8) -> bool {
 ///
 /// No runnable example (AArch64 inline assembly, host-incompatible); exercised
 /// by `make test-run` under QEMU.
+#[inline(never)]
 pub unsafe fn vgic_handle_maintenance() {
     // Reading the syndromes acknowledges the maintenance source. Completed
     // LRs (State=Invalid, EOI=1) keep EOI maintenance asserted until the

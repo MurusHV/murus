@@ -101,6 +101,42 @@ unsafe fn pending_ptr(index: usize) -> *mut crate::vgic::PendingQueue {
 /// Set once any guest fault is observed; test runs turn this into exit code 4.
 static FAULTED: AtomicBool = AtomicBool::new(false);
 
+/// Per-core EL2 trap nesting depth.
+///
+/// A depth of 1 means a lower-EL trap handler is active; a deeper value means
+/// an unexpected exception was taken while already at EL2 (nested trap). The
+/// vector table does not reset SP_EL2 on EL2 exceptions, so the outer frame is
+/// preserved; the nested handler only reports and exits, never returning.
+static EL2_NESTING: [AtomicU32; config::MAX_PCPUS] =
+    [const { AtomicU32::new(0) }; config::MAX_PCPUS];
+
+/// Marks entry into an EL2 trap handler on the current core.
+fn el2_nesting_enter() {
+    // SAFETY: MPIDR_EL1 is readable at EL2; the QEMU virt topology uses
+    // Aff0 < MAX_PCPUS.
+    let core = unsafe { arch::sysregs::current_core() };
+    if let Some(cell) = EL2_NESTING.get(core) {
+        cell.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+/// Marks exit from an EL2 trap handler on the current core (saturating at 0).
+fn el2_nesting_leave() {
+    // SAFETY: MPIDR_EL1 is readable at EL2; Aff0 < MAX_PCPUS on QEMU virt.
+    let core = unsafe { arch::sysregs::current_core() };
+    let Some(cell) = EL2_NESTING.get(core) else {
+        return;
+    };
+    let mut current = cell.load(Ordering::Acquire);
+    while current > 0 {
+        match cell.compare_exchange_weak(current, current - 1, Ordering::AcqRel, Ordering::Acquire)
+        {
+            Ok(_) => break,
+            Err(next) => current = next,
+        }
+    }
+}
+
 /// Bitmask of cores that have at least one bound VM (set before secondaries run).
 static TEST_ACTIVE: AtomicU32 = AtomicU32::new(0);
 /// Bitmask of cores that reached the deterministic test round threshold.
@@ -762,6 +798,7 @@ unsafe fn inject_vtimer_if_needed(id: VmId) {
 #[no_mangle]
 pub unsafe extern "C" fn hv_sync_handler(ctx: *mut GuestContext) -> ! {
     unsafe {
+        el2_nesting_enter();
         arch::context::save_sysregs(&mut *ctx);
 
         let esr = arch::sysregs::read_esr();
@@ -770,10 +807,12 @@ pub unsafe extern "C" fn hv_sync_handler(ctx: *mut GuestContext) -> ! {
         let core = arch::sysregs::current_core();
 
         if ec == 0x24 && emulate_uart(ctx, esr) {
+            el2_nesting_leave();
             arch::context::restore_sysregs(&*ctx);
             arch::context::restore_and_eret(ctx);
         }
         if ec == 0x18 && emulate_id_read(ctx, esr) {
+            el2_nesting_leave();
             arch::context::restore_sysregs(&*ctx);
             arch::context::restore_and_eret(ctx);
         }
@@ -790,6 +829,7 @@ pub unsafe extern "C" fn hv_sync_handler(ctx: *mut GuestContext) -> ! {
             if ec == 0x17 {
                 (*ctx).pc = (*ctx).pc.wrapping_add(4);
             }
+            el2_nesting_leave();
             arch::context::restore_sysregs(&*ctx);
             arch::context::restore_and_eret(ctx);
         }
@@ -808,6 +848,7 @@ pub unsafe extern "C" fn hv_sync_handler(ctx: *mut GuestContext) -> ! {
                     p.puts(" LOG ");
                     put_hex(p, arg);
                     p.putc(b'\n');
+                    el2_nesting_leave();
                     arch::context::restore_sysregs(&*ctx);
                     arch::context::restore_and_eret(ctx);
                 }
@@ -817,6 +858,7 @@ pub unsafe extern "C" fn hv_sync_handler(ctx: *mut GuestContext) -> ! {
                     put_dec(p, imm as u64);
                     p.putc(b'\n');
                     (*ctx).x[0] = u64::MAX;
+                    el2_nesting_leave();
                     arch::context::restore_sysregs(&*ctx);
                     arch::context::restore_and_eret(ctx);
                 }
@@ -847,6 +889,7 @@ pub unsafe extern "C" fn hv_sync_handler(ctx: *mut GuestContext) -> ! {
         p.putc(b'\n');
         log_unlock();
         (*vm_ptr(current.index())).halted = true;
+        el2_nesting_leave();
         switch_next(core);
     }
 }
@@ -859,11 +902,15 @@ pub unsafe extern "C" fn hv_sync_handler(ctx: *mut GuestContext) -> ! {
 #[no_mangle]
 pub unsafe extern "C" fn hv_irq_handler(ctx: *mut GuestContext) -> ! {
     unsafe {
+        el2_nesting_enter();
         arch::context::save_sysregs(&mut *ctx);
         let p = platform();
         let core = arch::sysregs::current_core();
         match p.on_el2_irq() {
-            El2Irq::Timer => switch_next(core),
+            El2Irq::Timer => {
+                el2_nesting_leave();
+                switch_next(core)
+            }
             El2Irq::Maintenance => {
                 arch::sysregs::vgic_handle_maintenance();
                 #[cfg(feature = "test-run")]
@@ -882,6 +929,7 @@ pub unsafe extern "C" fn hv_irq_handler(ctx: *mut GuestContext) -> ! {
             El2Irq::Spurious => {}
         }
         let current = sched_ref(core).current();
+        el2_nesting_leave();
         arch::context::restore_sysregs(&*ctx);
         inject_vtimer_if_needed(current);
         arch::context::restore_and_eret(ctx);
@@ -894,7 +942,29 @@ pub unsafe extern "C" fn hv_irq_handler(ctx: *mut GuestContext) -> ! {
 /// Called from the EL2 vector table; never returns.
 #[no_mangle]
 pub unsafe extern "C" fn el2_unexpected_handler() -> ! {
-    halt();
+    unsafe {
+        let core = arch::sysregs::current_core();
+        let nested = EL2_NESTING
+            .get(core)
+            .is_some_and(|cell| cell.load(Ordering::Acquire) > 0);
+        let p = platform();
+        // Do not take the log lock here: the fault may have happened while the
+        // outer handler holds it. The machine is about to exit anyway.
+        if nested {
+            p.puts("[Murus] nested EL2 exception at core=");
+        } else {
+            p.puts("[Murus] unexpected EL2 exception at core=");
+        }
+        put_dec(p, core as u64);
+        p.puts(" esr=");
+        put_hex(p, arch::sysregs::read_esr());
+        p.puts(" elr=");
+        put_hex(p, arch::sysregs::read_elr_el2());
+        p.putc(b'\n');
+        // Deterministic fatal exit (test-run semihosting code 5; production
+        // reset through the platform exit policy).
+        p.exit(5);
+    }
 }
 
 /// Handler for unexpected lower-EL exceptions (FIQ / SError from the guest).
@@ -905,6 +975,7 @@ pub unsafe extern "C" fn el2_unexpected_handler() -> ! {
 #[no_mangle]
 pub unsafe extern "C" fn lower_unexpected_handler(ctx: *mut GuestContext) -> ! {
     unsafe {
+        el2_nesting_enter();
         arch::context::save_sysregs(&mut *ctx);
         let esr = arch::sysregs::read_esr();
         let p = platform();

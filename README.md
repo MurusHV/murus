@@ -126,13 +126,14 @@ tools/
   fp-audit.sh              # FP/SIMD 反汇编硬门禁
   ferrocene-check.sh       # Ferrocene 订阅者自检脚本（非本项目 CI 硬性验收）
   inject-stage2-fault.sh   # 故障注入回归（gdb 破坏 guest 计数器基址）
+  inject-el2-nested.sh     # 嵌套 EL2 trap 故障注入（维护中断处理路径）
   ram_mib.sh               # 从 RAM_SIZE_MIB 派生 QEMU -m 值（单一真值）
   unsafe_sites.py          # unsafe 落点扫描探针（--sites / --density）
   unsafe-inventory.tsv     # unsafe 落点清单（分类 + 论证指针）
   unsafe_check.py          # 探针与清单的集合相等校验（CI 硬门）
 ```
 
-## Phase 1 M1 范围声明
+## Phase 1 范围声明
 
 **M1 已实现：**
 
@@ -145,9 +146,16 @@ tools/
 * FP/SIMD 策略（AOU-013 deny-and-hide，理由见 AoU；fp-audit 0 命中）；hypervisor 级真实 `PSCI SYSTEM_OFF/RESET` 退出路径，semihosting 仅用于 `test-run` 的确定性 `TEST PASS`；
 * 故障隔离、切换计数、`test-inject` 回归与全部既有质量门禁继续通过。
 
+**M2 已实现：**
+
+* SMP：`-smp 4`，逐核 GICR/EL2 定时器/vGIC/调度器初始化，主核经 PSCI `CPU_ON` 启动次核；默认三 VM 绑定 pCPU 0/1/2；
+* guest PSCI 子集与 vGICv3（ICH L/R 注入、EOI 位、维护中断与已完成 LR 清理、每 VM 溢出队列）、每 VM `CNTVOFF` vTimer 与 guest stub 虚拟定时器测试；
+* 嵌套 EL2 trap：每核嵌套深度检测、确定性报告与退出 5，维护中断路径故障注入 `make test-inject-nested`；
+* CI 增加 M2 断言（`[vgic maint]`、核 0/1/2、`psci`/`smc`/`vtimer`），负向配置夹具纳入 `make test`/CI。
+
 **尚未实施（后续里程碑，配置 schema 已预留）：**
 
-* M2：SMP（每核初始化/调度器/SPI 路由/PSCI 模拟）、vGICv3（MMIO 模拟 + ICH LR 注入/维护中断）、vTimer；
+* M2 剩余缺口：vGIC 优先级/抢占、SPI/SGI 注入、多 vCPU/CPU_ON 次级 vCPU、虚拟 UART 中断；
 * M3：Linux/Android/busybox 镜像、guest DTB 生成、virtio-mmio 转发链与服务 VM；
 * M4：服务 VM 宿主 PCIe 设备与 SMMU program-then-lock；
 * M5：4-VM 参考配置与 TDM 边缘超配测量（TDM 预算表与验证器已按最小格式实现）。

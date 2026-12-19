@@ -182,13 +182,13 @@
 
 ---
 
-## AOU-017 EL2 非重入与嵌套 trap 策略（M2，已知缺口）
+## AOU-017 EL2 嵌套 trap 策略（M2，已闭环）
 
-**假设**：EL2 入口（同步/IRQ trap）每次都把 SP 重置到当前核的 EL2 栈顶；EL2 处理路径不主动开中断，guest 不能触发 EL2 内部的 stage-1 trap（EL2 自身使用恒等映射且不访问 guest 映射），因此**嵌套 trap 被视为编程错误/致命路径**，不实现重入保护。若 EL2 处理中再次发生同步异常，当前会重置栈并破坏外层帧；没有专门的 fault-injection 用例覆盖此场景。
+**假设**：lower-EL 向量入口仍把 SP 重置到当前核 EL2 栈顶；EL2 自身异常向量不重置 SP，并在每个 trap handler 上用每核 `EL2_NESTING` 深度计数显式跟踪嵌套。EL2 处理路径保持 IRQ mask，因此正常不会嵌套；一旦在 EL2 处理中再次取异常（含维护中断路径中将来可能出现的嵌套），`el2_unexpected_handler` 读取深度：嵌套时打印 `[Murus] nested EL2 exception at core=... esr=... elr=...`，非嵌套时打印 `unexpected EL2 exception`，随后不返回、不取日志锁，以确定性退出码 5 终止（`test-run` 为 semihosting，生产为平台复位路径）。外层帧不被覆盖/破坏，因为 EL2 异常向量不入栈重置、嵌套路径只退出。
 
-**为什么选择**：M2 的维护中断/定时器路径在 EL2 保持 IRQ mask，正常不会嵌套；为真正的嵌套 trap 设计保存/恢复栈与状态需要额外栈空间与契约，超出 M2 最小验收。该缺口在 NOTES §6 与 TODO 中明确记录，后续里程碑（或评审要求）再补重入保护与故障注入。
+**为什么选择**：完整可恢复嵌套需要保存/恢复嵌套 EL2 状态与额外栈空间，超出 M2 最小验收；确定性识别并终止是安全且可验证的策略。`vgic_handle_maintenance` 标记 `#[inline(never)]` 以提供稳定符号，`tools/inject-el2-nested.sh` 在维护中断处理入口断下并改写 PC 到未映射地址，验证 `make test-inject-nested` 得到退出码 5 与 `nested EL2 exception` 日志且无 `TEST PASS`。
 
-**证据 ID**：`EVID-NO-NESTED-EL2`（M2：策略记录；**无**故障注入证据，属于未闭环项）
+**证据 ID**：`EVID-NESTED-EL2`（M2：`make test-inject-nested` PASS，QEMU 退出 5，串口日志含 `nested EL2 exception`，无 `TEST PASS`；`make test-run` 正常路径仍 PASS）
 
 ---
 

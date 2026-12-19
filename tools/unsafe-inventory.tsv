@@ -158,3 +158,6 @@ hv-core	boot.rs	inject_vtimer_if_needed	unsafe-block	4	raw-ptr	self # Safety	-
 hv-core	boot.rs	inject_vtimer_if_needed	unsafe-block	5	raw-ptr	self # Safety	-
 hv-core	boot.rs	pending_ptr	unsafe-block	1	raw-ptr	self # Safety	-
 hv-core	boot.rs	pending_ptr	unsafe-decl	1	raw-ptr	self # Safety	-
+hv-core	boot.rs	el2_nesting_enter	unsafe-block	1	call	self // SAFETY	-
+hv-core	boot.rs	el2_nesting_leave	unsafe-block	1	call	self // SAFETY	-
+hv-core	boot.rs	el2_unexpected_handler	unsafe-block	1	raw-ptr	self # Safety	-
