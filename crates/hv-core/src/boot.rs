@@ -629,6 +629,37 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
             }
         }
 
+        // M1/M5: map the EL1 FP helper code and this VM's state/scratch
+        // pages. The helper executes entirely at EL1; EL2 only ERETs into it
+        // and never contains FP/SIMD instructions. SMMU/static configs keep
+        // the M4 direct-FP path because they do not multiplex vCPUs.
+        if arch::fp::enabled(config.smmu.is_some()) {
+            push(Stage2Region::new(
+                arch::fp::HELPER_CODE_IPA,
+                arch::fp::helper_code_pa(),
+                4096,
+                0b1111,
+                Access::ReadOnly,
+                true,
+            ));
+            push(Stage2Region::new(
+                arch::fp::STATE_IPA,
+                unsafe { arch::fp::state_page_pa(index) },
+                4096,
+                0b1111,
+                Access::ReadWrite,
+                false,
+            ));
+            push(Stage2Region::new(
+                arch::fp::SCRATCH_IPA,
+                unsafe { arch::fp::scratch_page_pa(index) },
+                4096,
+                0b1111,
+                Access::ReadWrite,
+                false,
+            ));
+        }
+
         // M4: the shim's table maps only the SMMUv3 MMIO window (RW) — no
         // PCIe. The locked table used after the audit adds the host PCIe
         // windows and revokes the SMMU window (Access::None).
@@ -884,6 +915,19 @@ unsafe fn enter_core(core: usize) -> ! {
 /// # Safety
 /// `HV` and `core`'s scheduler must be initialized; `id` must be a live VM.
 unsafe fn enter_vm(core: usize, id: VmId, vcpu: u8) -> ! {
+    unsafe {
+        let p = platform();
+        let (before, after) = p.timer_reload();
+        *last_reload_ptr(core) = (before, after);
+        enter_selected(core, id, vcpu);
+    }
+}
+
+/// Programs the stage-2/system state for `id` and enters it.
+///
+/// # Safety
+/// `id` must be a live VM and the timer must already be armed.
+unsafe fn enter_guest_raw(core: usize, id: VmId, vcpu: u8) -> ! {
     let p = unsafe { platform() };
     let vm = unsafe { &mut *vm_ptr(id.index()) };
     let ctx = &mut vm.contexts[vcpu as usize] as *mut GuestContext;
@@ -910,15 +954,47 @@ unsafe fn enter_vm(core: usize, id: VmId, vcpu: u8) -> ! {
             p.gic_enable_spi(route.intid, core);
         }
     }
-    let (before, after) = p.timer_reload();
-    unsafe {
-        *last_reload_ptr(core) = (before, after);
-    }
     unsafe {
         arch::context::restore_sysregs(&*ctx);
         inject_vtimer_if_needed(id);
         arch::context::restore_and_eret(ctx);
     }
+}
+
+/// Enters `id`/`vcpu`, using the EL1 FP helper when the outgoing FP state is
+/// not the incoming vCPU's state.
+///
+/// # Safety
+/// Must be called from a trap or boot path with valid `HV`, and the timer must
+/// already be armed.
+unsafe fn enter_selected(core: usize, id: VmId, vcpu: u8) -> ! {
+    let p = unsafe { platform() };
+    if arch::fp::enabled(p.config().smmu.is_some()) {
+        let target = (id.index(), vcpu);
+        let active = unsafe { arch::fp::active(core) };
+        if active != Some(target) {
+            if let Some((from, from_vcpu)) = active {
+                unsafe {
+                    arch::fp::copy_state_to_scratch(from, id.index(), vcpu, true);
+                    arch::fp::set_pending(core, id.index(), vcpu, from, true);
+                    let x0 = arch::fp::state_slot_ipa(from, from_vcpu);
+                    let x1 = arch::fp::scratch_ipa(from);
+                    arch::sysregs::set_current_context(arch::fp::helper_ctx(core) as u64);
+                    arch::fp::enter_helper(core, arch::fp::ENTRY_SAVE, x0, x1);
+                }
+            } else {
+                unsafe {
+                    arch::sysregs::set_vttbr(id.vmid(), vm_stage2_root(id.index()));
+                    arch::fp::copy_state_to_scratch(id.index(), id.index(), vcpu, false);
+                    arch::fp::set_pending(core, id.index(), vcpu, id.index(), false);
+                    let x1 = arch::fp::scratch_ipa(id.index());
+                    arch::sysregs::set_current_context(arch::fp::helper_ctx(core) as u64);
+                    arch::fp::enter_helper(core, arch::fp::ENTRY_RESTORE, 0, x1);
+                }
+            }
+        }
+    }
+    unsafe { enter_guest_raw(core, id, vcpu) }
 }
 
 /// Low-power idle loop for a core with no runnable VM.
@@ -1244,6 +1320,8 @@ unsafe fn reset_vm(index: usize) {
         vm.halted = false;
         vm.cntvoff = p.read_cntpct();
         (*gic_state_ptr(index)).reset_with_vcpus(vm_cfg.vcpus);
+        arch::fp::zero_state(index);
+        arch::fp::invalidate(arch::sysregs::current_core());
     }
 }
 
@@ -1630,6 +1708,23 @@ pub unsafe extern "C" fn hv_sync_handler(ctx: *mut GuestContext) -> ! {
         let imm = (esr & 0xFFFF) as u16;
         let core = arch::sysregs::current_core();
 
+        // HVC #5 is the return from the EL1 FP/SIMD context helper. The helper
+        // has already saved the outgoing state and restored the incoming one;
+        // switch stage-2 and enter the selected guest.
+        if ec == 0x16 && imm == 5 {
+            if let Some((to, to_vcpu, scratch_vm, save)) = arch::fp::take_pending(core) {
+                if save {
+                    arch::fp::clear_scratch(scratch_vm);
+                }
+                arch::fp::set_active(core, to, to_vcpu);
+                el2_nesting_leave();
+                enter_guest_raw(core, VmId::from_index(to), to_vcpu)
+            }
+            let p = platform();
+            p.puts("[Murus] internal error: unexpected HVC #5\n");
+            p.exit(5);
+        }
+
         // M4: post-lock SMMU write probe (SA-003-3). Must precede generic
         // device emulation because the SMMU window is not an emulated device.
         if ec == 0x24 && smmu_handle_probe_fault(core, esr) {
@@ -1695,14 +1790,14 @@ pub unsafe extern "C" fn hv_sync_handler(ctx: *mut GuestContext) -> ! {
                     arch::context::restore_and_eret(ctx);
                 }
                 // hvc #2 = SMMU_SYNC (M4): audit + lock, return to the shim.
-                2 if platform().config().smmu.is_some() => {
+                2 if platform().config().smmu.is_some_and(|s| s.owner_vm as usize == current.index()) => {
                     smmu_config_done(core, ctx);
                     el2_nesting_leave();
                     arch::context::restore_sysregs(&*ctx);
                     arch::context::restore_and_eret(ctx);
                 }
                 // hvc #3 = SHIM_FAILURE (M4): report and terminate.
-                3 if platform().config().smmu.is_some() => {
+                3 if platform().config().smmu.is_some_and(|s| s.owner_vm as usize == current.index()) => {
                     let p = platform();
                     let arg = (*ctx).x[0];
                     p.puts("[smmu] shim failure x0=");
@@ -2065,25 +2160,7 @@ unsafe fn switch_next(core: usize) -> ! {
         };
         *last_reload_ptr(core) = (before, after);
 
-        // Enter the selected VM with this core's context pointer and vTimer
-        // offset, then restore the guest context.
-        let vm = &mut *vm_ptr(to.index());
-        let ctx = &mut vm.contexts[to_vcpu as usize] as *mut GuestContext;
-        let table = vm_stage2_root(to.index());
-        if !SMMU_LOCKED.load(Ordering::SeqCst)
-            && p.config()
-                .shim
-                .is_some_and(|shim| shim.vm == to.index() as u8)
-        {
-            SMMU_WINDOW_START.store(p.read_cntpct(), Ordering::SeqCst);
-        }
-        arch::sysregs::set_vttbr(to.vmid(), table);
-        arch::sysregs::set_current_context(ctx as u64);
-        arch::sysregs::set_cntvoff(vm.cntvoff);
-        arch::sysregs::set_vmpidr(to_vcpu as u64);
-        arch::context::restore_sysregs(&*ctx);
-        inject_vtimer_if_needed(to);
-        arch::context::restore_and_eret(ctx);
+        enter_selected(core, to, to_vcpu);
     }
 }
 

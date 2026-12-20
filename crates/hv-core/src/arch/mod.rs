@@ -9,6 +9,7 @@
 
 pub mod boot;
 pub mod context;
+pub mod fp;
 pub mod mem;
 pub mod sysregs;
 pub mod vectors;
