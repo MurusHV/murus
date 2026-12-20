@@ -349,7 +349,12 @@ jobs:
       - name: Build guest artifacts (kernel, BusyBox, initramfs, rootfs)
         working-directory: ${{ github.workspace }}
         run: |
-          ./guests/scripts/build-all.sh
+          out=$(./guests/scripts/build-all.sh 2>&1) || {
+            printf '%s\n' "$out" | tail -40
+            printf '%s\n' "$out" | grep -E 'error:|fatal error|Error|No such file|not found|failed' | tail -10 | while IFS= read -r line; do echo "::error::$line"; done
+            exit 1
+          }
+          printf '%s\n' "$out"
 
       - name: Normal M3 end-to-end
         working-directory: ${{ github.workspace }}/murus
@@ -424,7 +429,12 @@ jobs:
       - name: Build guest artifacts (kernel, BusyBox, initramfs, rootfs)
         working-directory: ${{ github.workspace }}
         run: |
-          ./guests/scripts/build-all.sh
+          out=$(./guests/scripts/build-all.sh 2>&1) || {
+            printf '%s\n' "$out" | tail -40
+            printf '%s\n' "$out" | grep -E 'error:|fatal error|Error|No such file|not found|failed' | tail -10 | while IFS= read -r line; do echo "::error::$line"; done
+            exit 1
+          }
+          printf '%s\n' "$out"
 
       - name: Normal M4 SMMU end-to-end
         working-directory: ${{ github.workspace }}/murus

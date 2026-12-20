@@ -22,7 +22,7 @@
 - `python3 -m reuse lint`：通过。
 - 端到端：`test-run`、`test-ipc`、`test-m3`、`test-m3-sa004`、`test-m4`、`test-m4-sa003`、`test-m5` 均通过。
 - CI 固定 `runs-on: ubuntu-26.04`，安装后断言 QEMU 上游版本为 10.2.1（`QEMU_UPSTREAM_VERSION`，apt 解析当前发行版包修订号）；nightly `schedule` 事件同时覆盖 M3/M4/M5 端到端作业（`.github/workflows/ci.yml`）。
-- CI 通过 `guests/scripts/install-musl-toolchain.sh` 从 Alpine v3.20 安装 musl 1.2.5 sysroot，并生成 `aarch64-linux-musl-gcc` 包装器；M3/M4 作业据此构建静态 BusyBox、服务 daemon 和 guest 测试二进制。
+- CI 通过 `guests/scripts/install-musl-toolchain.sh` 从 Alpine v3.20 安装 musl 1.2.5 sysroot，并生成 `aarch64-linux-musl-gcc` 及 musl 前缀 binutils 包装器；M3/M4 作业据此构建静态 BusyBox、服务 daemon 和 guest 测试二进制。
 - 本地开发环境的 QEMU 为 11.1.3；CI 固定为 10.2.1，两者均支持 M4 所需的 SMMUv3 stage-2 翻译。
 - 六个仓库均配置 `origin` 多 pushurl（Gitee fetch + Gitee/GitHub push），同时保留命名 remote；各 `develop` 已推送 Gitee 与 GitHub。
 - `murus`、`guests`、`service-vm`、`manifest` 的当前改动均在 `develop` 提交并推送。
