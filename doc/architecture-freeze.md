@@ -10,6 +10,7 @@
 - **SMP 与固定绑定**：pCPU 固定绑定；pCPU0–2 上仪表/ADAS/服务 VM 独占；pCPU3 上 Android 2 vCPU 按静态 TDM 预算轮转；安全 vCPU 不进入 TDM。
 - **vGICv3/vTimer**：`ICH_LR` 虚拟中断注入、维护中断 PPI 25、溢出 `PendingQueue`、`CNTVOFF` 偏移模型与虚拟定时器 PPI 27；guest CPU 接口寄存器模拟。
 - **Linux guest 平台**：host 构建期生成 DTB（const 数据）；GICD/GICR MMIO 模拟；PL011、PSCI、定时器；Linux 6.18.68 占位镜像。
+- **通用 IPC**：`[[ipc]]` 静态单向共享通道（8 KiB）+ `HVC #4` doorbell；EL2 只校验 sender capability/目标状态并合并 pending 虚拟 IRQ，不解析 payload；见 AOU-030、ADR-013、`make test-ipc`。
 - **virtio-mmio 转发边界**：核心只做寄存器页写陷阱转发、原始写应用与服务 mailbox 通知，不解析 feature/queue 语义；virtqueue 共享内存直通；blk/net/vsock 设备子集；共享页 owner 只读、服务 VM 可写 canonical、alias 只读；越权/停机 drop 语义经 SA-004 验证。
 - **SMMU program-then-lock（Phase 1 QEMU 级）**：五步在 QEMU SMMUv3 模型上执行，服务 VM 两阶段（无中断 EL1 shim → 核心审计/锁定 → Linux）；不声称真板攻击面结论。
 - **TDM**：M1 最小格式与 M5 测量共用；静态预算、`CNTPCT_EL0` 记录、报告脚本；M5 报告见 [m5-tdm-report.md](./m5-tdm-report.md)。

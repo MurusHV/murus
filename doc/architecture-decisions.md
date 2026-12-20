@@ -279,3 +279,14 @@
   4. 需求追踪工具 `tools/traceability.py` 作为 M5 交付，生成 `doc/traceability-report.md`；当前覆盖 89 个 `# Examples` 公共项（25 doctest + 64 书面豁免），未覆盖即 CI 失败。
 - **后果**：M5 验收以 QEMU 机制与报告证据为准；真实 guest/真板时延与性能留 Phase 2 复核。EL2 对 owner virtio 页只做原始写转发与服务 mailbox 通知（owner 读为只读直接映射）；feature/queue 语义由服务 VM 维护（ADR-004 的 M3 实现偏差已消除）。M5 的 vCPU 分时复用由 EL1 FP helper 保存/恢复 guest FP 上下文（AOU-029）。
 - **证据**：`doc/m5-tdm-report.md`、`doc/platform-trait-freeze.md`、`doc/architecture-freeze.md`、`doc/phase2-preflight.md`、`tools/test-m5.py`、`.github/workflows/ci.yml`。
+
+## ADR-013：通用 IPC——静态共享通道 + HVC #4 doorbell（2026-12）
+
+- **背景**：Phase 0 的共享内存 IPC 桩只预留了每 VM 的 IPC 区域；Phase 1 要求升级为 doorbell/事件机制，同时不能把通用的、会随业务增长的解析逻辑放进 EL2 TCB。
+- **决定**：
+  1. 通用 IPC 采用配置期静态声明的单向通道（`[[ipc]]`：name/from/to/base/irq），每个通道 8 KiB，sender 与 receiver 映射 Normal ReadWrite，其它 VM 不映射。
+  2. 门铃使用 `HVC #4`，x0 为 channel index；EL2 仅做 capability 校验（调用者必须为配置的 sender）、禁止目标 halted 和 pending bit 合并，不解析共享区内容。接收方在下一次 EL2 进入时获得配置的虚拟 IRQ。
+  3. 共享区布局与环形读写协议由 guest 侧约定（`crates/hv-core/src/ipc.rs` 给出常量）；失败语义见 AOU-030；遵循 ADR-008 的 capability/调用者/失败语义/证据 ID 四要素。
+- **后果**：IPC 不扩大 EL2 的语义解析面，也不引入动态资源分配；代价是通道静态、每通道一个 sender、无端到端流控，sender 需遵守环形索引约定。IPC 是 M3 的代码骨架与独立验证路径，不替代 virtio 的寄存器页转发模型；vhost/virtio 仍由服务 VM 实现。
+- **备选**：SGI 中断直接通知（需要目标核绑定与 EL2 路由，扩展性差）；共享内存轮询（无事件、浪费预算）；virtio-vsock 作为唯一 IPC（把通用服务通信绑死在 virtio 语义上）。
+- **证据**：`crates/hv-core/src/ipc.rs`、`crates/hv-core/src/config.rs`（`IpcChannel`/验证）、`crates/guest-stub/src/entry.s`、`crates/platform-qemu-virt/config/ipc.toml`、`tools/test-ipc.py`、`make test-ipc`。

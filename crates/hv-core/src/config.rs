@@ -19,6 +19,7 @@
 //! starting any VM.
 
 use crate::image;
+use crate::ipc::{IPC_MAP_BYTES, MAX_IPC_CHANNELS};
 use crate::partition::Access;
 
 /// Maximum number of VMs.
@@ -178,6 +179,21 @@ pub struct VirtioDevice {
     pub irq: u32,
     /// Virtio-net MAC address (ignored for non-net devices).
     pub mac: [u8; 6],
+}
+
+/// Static one-way shared-memory IPC channel.
+#[derive(Debug, Clone, Copy)]
+pub struct IpcChannel {
+    /// Channel name (diagnostics and validation).
+    pub name: &'static str,
+    /// Sender VM index.
+    pub from: u8,
+    /// Receiver VM index.
+    pub to: u8,
+    /// Shared region base, `IPC_MAP_BYTES` aligned and inside platform RAM.
+    pub base: u64,
+    /// Virtual INTID delivered to the receiver when the sender rings.
+    pub irq: u32,
 }
 
 /// Default virtio-net MAC address.
@@ -379,6 +395,8 @@ pub struct Config {
     pub tdm: &'static [TdmPcpu],
     /// Boot groups.
     pub boot_groups: &'static [BootGroup],
+    /// Static shared-memory IPC channels.
+    pub ipc: &'static [IpcChannel],
     /// Host PCIe root complex (M4; `None` before M4 / when absent).
     pub pcie: Option<&'static PcieConfig>,
     /// SMMUv3 program-then-lock configuration (M4; `None` when absent).
@@ -525,6 +543,12 @@ pub enum ErrorCode {
     Smmu,
     /// EL1 shim configuration is invalid (image, placement, or owner).
     Shim,
+    /// Static IPC channel is invalid (endpoint, name, alignment, or range).
+    Ipc,
+    /// An IPC channel region overlaps RAM, a device, or another channel.
+    IpcOverlap,
+    /// An IPC channel interrupt is out of range or conflicts with the receiver.
+    IpcIrq,
 }
 
 impl ErrorCode {
@@ -576,6 +600,9 @@ impl ErrorCode {
             ErrorCode::PcieOverlap => 0x026,
             ErrorCode::Smmu => 0x027,
             ErrorCode::Shim => 0x028,
+            ErrorCode::Ipc => 0x029,
+            ErrorCode::IpcOverlap => 0x02A,
+            ErrorCode::IpcIrq => 0x02B,
         }
     }
 }
@@ -663,6 +690,9 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
     }
     if config.virtio.len() > MAX_VIRTIO_DEVICES {
         return Err(err(ErrorCode::Capacity, 1));
+    }
+    if config.ipc.len() > MAX_IPC_CHANNELS {
+        return Err(err(ErrorCode::Capacity, 4));
     }
     if config.mmio.len() > MAX_MMIO_REGIONS {
         return Err(err(ErrorCode::Capacity, 2));
@@ -823,6 +853,81 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
             return Err(err(ErrorCode::VirtioIrq, i));
         }
     }
+    // Static IPC channels: distinct endpoints, a page-aligned region in
+    // platform RAM outside every VM partition and device, and a virtual IRQ
+    // that cannot alias the receiver's UART or virtio interrupts.
+    for (i, ch) in config.ipc.iter().enumerate() {
+        if ch.name.is_empty()
+            || ch.from as usize >= vms.len()
+            || ch.to as usize >= vms.len()
+            || ch.from == ch.to
+        {
+            return Err(err(ErrorCode::Ipc, i));
+        }
+        let base_ok = ch.base % crate::config::PAGE_SIZE == 0;
+        let Some(end) = ch.base.checked_add(IPC_MAP_BYTES as u64) else {
+            return Err(err(ErrorCode::Ipc, i));
+        };
+        if !base_ok
+            || ch.base < config.ram_base
+            || end > ram_end
+            || ch.base % (IPC_MAP_BYTES as u64) != 0
+        {
+            return Err(err(ErrorCode::Ipc, i));
+        }
+        for vm in vms {
+            if overlaps(ch.base, IPC_MAP_BYTES as u64, vm.ram_base, vm.ram_size)
+                || overlaps(ch.base, IPC_MAP_BYTES as u64, vm.uart_base, PAGE_SIZE)
+            {
+                return Err(err(ErrorCode::IpcOverlap, i));
+            }
+        }
+        for dev in config.virtio {
+            if overlaps(ch.base, IPC_MAP_BYTES as u64, dev.reg_base, dev.reg_size)
+                || overlaps(
+                    ch.base,
+                    IPC_MAP_BYTES as u64,
+                    dev.queue_base,
+                    dev.queue_size,
+                )
+            {
+                return Err(err(ErrorCode::IpcOverlap, i));
+            }
+        }
+        for mmio in config.mmio {
+            if overlaps(ch.base, IPC_MAP_BYTES as u64, mmio.base, mmio.size) {
+                return Err(err(ErrorCode::IpcOverlap, i));
+            }
+        }
+        for other in &config.ipc[..i] {
+            if overlaps(
+                ch.base,
+                IPC_MAP_BYTES as u64,
+                other.base,
+                IPC_MAP_BYTES as u64,
+            ) {
+                return Err(err(ErrorCode::IpcOverlap, i));
+            }
+        }
+        if ch.irq < 32 || ch.irq > 1019 {
+            return Err(err(ErrorCode::IpcIrq, i));
+        }
+        let receiver = &vms[ch.to as usize];
+        if ch.irq == receiver.uart_irq {
+            return Err(err(ErrorCode::IpcIrq, i));
+        }
+        for dev in config.virtio {
+            if dev.vm == ch.to && dev.irq == ch.irq {
+                return Err(err(ErrorCode::IpcIrq, i));
+            }
+        }
+        for other in &config.ipc[..i] {
+            if other.to == ch.to && other.irq == ch.irq {
+                return Err(err(ErrorCode::IpcIrq, i));
+            }
+        }
+    }
+
     for (i, r) in config.mmio.iter().enumerate() {
         if r.vm as usize >= vms.len() {
             return Err(err(ErrorCode::Device, i));
@@ -1301,6 +1406,7 @@ mod tests {
             vms: &[],
             irq_routes: &[],
             virtio: &[],
+            ipc: &[],
             mmio: &[],
             tdm: &[],
             boot_groups: &[],
@@ -1831,5 +1937,99 @@ mod tests {
         });
         c.pcie = Some(pcie);
         assert_eq!(validate(&c).unwrap_err().code, ErrorCode::PcieOverlap);
+    }
+    fn ipc_base(channel: IpcChannel) -> Config {
+        let vms: &'static [VmConfig] =
+            leak([vm("ipc-tx", 0x5000_0000, 0), vm("ipc-rx", 0x5100_0000, 1)]);
+        Config {
+            vms,
+            boot_groups: leak([BootGroup {
+                id: 0,
+                members: &[0, 1],
+            }]),
+            ipc: leak([channel]),
+            ..base_config()
+        }
+    }
+
+    fn valid_ipc() -> IpcChannel {
+        IpcChannel {
+            name: "ping",
+            from: 0,
+            to: 1,
+            base: 0x5400_0000,
+            irq: 51,
+        }
+    }
+
+    #[test]
+    fn accepts_valid_ipc_channel() {
+        assert_eq!(validate(&ipc_base(valid_ipc())), Ok(()));
+    }
+
+    #[test]
+    fn rejects_ipc_self_channel_and_bad_owner() {
+        let mut c = valid_ipc();
+        c.to = 0;
+        assert_eq!(
+            validate(&ipc_base(c)),
+            Err(ConfigError {
+                code: ErrorCode::Ipc,
+                index: 0
+            })
+        );
+        let mut c = valid_ipc();
+        c.from = 2;
+        assert_eq!(
+            validate(&ipc_base(c)),
+            Err(ConfigError {
+                code: ErrorCode::Ipc,
+                index: 0
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_ipc_region_overlap() {
+        let mut c = valid_ipc();
+        c.base = 0x5100_0000;
+        assert_eq!(
+            validate(&ipc_base(c)),
+            Err(ConfigError {
+                code: ErrorCode::IpcOverlap,
+                index: 0
+            })
+        );
+        let mut c = valid_ipc();
+        c.base = 0x5400_0001;
+        assert_eq!(
+            validate(&ipc_base(c)),
+            Err(ConfigError {
+                code: ErrorCode::Ipc,
+                index: 0
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_ipc_irq_conflict() {
+        let mut c = valid_ipc();
+        c.irq = 33;
+        assert_eq!(
+            validate(&ipc_base(c)),
+            Err(ConfigError {
+                code: ErrorCode::IpcIrq,
+                index: 0
+            })
+        );
+        let mut c = valid_ipc();
+        c.irq = 31;
+        assert_eq!(
+            validate(&ipc_base(c)),
+            Err(ConfigError {
+                code: ErrorCode::IpcIrq,
+                index: 0
+            })
+        );
     }
 }

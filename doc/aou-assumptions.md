@@ -311,3 +311,11 @@
 **为什么选择**：EL2 禁止 FP 是项目硬门禁；把 FP 保存/恢复下沉到 EL1 helper 能在不引入 EL2 FP 指令的前提下满足 M5 的 vCPU 分时复用，同时保持 M4 的静态 1:1 路径。helper 的代码/状态页由 host 构建期静态链接，不解析 guest 数据。
 
 **证据 ID**：`EVID-M5-FP`（`arch/fp.rs`、`fp_helper.bin`、`fp-audit` 0 命中、`make test-m5` PASS）。
+
+## AOU-030 通用 IPC：静态共享通道与 HVC #4 doorbell（M3）
+
+**假设**：通用 IPC 是构建期静态声明的单向共享内存通道。每条 `[[ipc]]` 记录绑定 `from`→`to` 两个 VM、一个 8 KiB 对齐的共享区和一个虚拟 IRQ；验证器要求两端不同、通道数与端点合法、共享区不与其他分区/设备/virtio/通道重叠，且 IRQ 不与 UART、virtio、其它通道冲突。sender 与 receiver 的 stage-2 都映射该共享区为 Normal ReadWrite（其它 VM 不映射）；sender 写 payload 与 write index，然后执行 `HVC #4`（x0=channel index）；EL2 只校验调用者是 `from`、目标是该通道的 receiver 且未 halted，然后设置 per-VM pending bit，并在 receiver 下一次进入 EL2 时合并注入其配置 IRQ。EL2 不解析 payload、队列或业务协议；协议和环形索引布局由 guest 侧定义，布局常量见 `crates/hv-core/src/ipc.rs`。
+
+**ADR-008 四要素**：capability 是静态 channel index（仅 bound sender 可调用）；调用者是 guest EL1；失败语义为 `IPC_ERR_INVALID`（不存在/非 sender）与 `IPC_ERR_NOT_READY`（receiver halted），成功返回 `IPC_OK`，门铃可合并（coalesce）；证据 ID 为 `EVID-M3-IPC`。
+
+**证据 ID**：`EVID-M3-IPC`（`make test-ipc`：sender 的 `HVC #4` 与 receiver 收到 `ipc recv ping`；host 单测覆盖 pending 合并/清除与配置验证）。**失效后果**：静态配置错误会在构建期/启动校验失败；guest 不遵守索引协议或未及时 EOI 时按协议自行恢复，EL2 不介入 payload。

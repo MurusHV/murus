@@ -41,6 +41,7 @@ crate 边界原则：`murus-hv-core` **不包含任何 MMIO 地址与平台寄�
 | `make run` | QEMU 交互运行：打印 EL2 banner、配置哈希、3 个 VM 的 UART 标签行与调度行，Ctrl-A 后按 `x` 退出 |
 | `make test` | 主机侧单元测试（`murus-hv-core` + `murus-config` 负向配置夹具） |
 | `make debug` | QEMU 挂起并启动 GDB stub（`localhost:1234`） |
+| `make test-ipc` | 通用 IPC 端到端：两个 bare-metal VM 经 8 KiB 静态共享通道与 `HVC #4` doorbell，sender 发送 `ping`，receiver 输出 `ipc recv ping` |
 | `make test-run` | 确定性运行：每个活跃核完成 12 轮切换后 semihosting 退出并输出 `TEST PASS`，VM UART 输出写入 `target/murus-vm-uart.log`，启动日志含 `[vgic maint]`、三核 `[switch]` 与 VM 标签的 `psci`/`smc`/`guest`/`vtimer`（CI 用） |
 | `make test-inject` | 故障注入回归：用 gdb 破坏 VM0 的计数器基址，断言 stage-2 fault 被隔离并输出 `TEST FAIL (vm halted = 0x1, …)`、QEMU 以 guest 退出码 4 结束（需 aarch64 版 gdb，自动探测或 `GDB=/path/to/gdb` 指定） |
 | `make test-m3` | M3 端到端：三 VM 启动、ADAS Linux 挂载 virtio-blk rootfs、net/vsock 内部往返（需 sibling `guests`/`service-vm` 构建产物在 `../tarball/m3`） |
@@ -91,7 +92,7 @@ CI（[`.github/workflows/ci.yml`](./.github/workflows/ci.yml)）与本机命令�
 | 集成测试 | `make test-run` | `TEST PASS (switches = 12)`，3 个 VM 的日志标签均出现，QEMU 退出码 0 |
 | 故障注入回归 | `make test-inject` | `guest fault` + `TEST FAIL (vm halted = 0x1…)`，QEMU 退出码 4 |
 | 许可证/依赖策略 | `cargo deny check`（[`deny.toml`](./deny.toml)） | advisories/bans/licenses/sources 全 ok |
-| unsafe 落点清单 | `python3 tools/unsafe_check.py` | 源码扫描落点与 [`tools/unsafe-inventory.tsv`](./tools/unsafe-inventory.tsv) 集合相等（当前 265 处） |
+| unsafe 落点清单 | `python3 tools/unsafe_check.py` | 源码扫描落点与 [`tools/unsafe-inventory.tsv`](./tools/unsafe-inventory.tsv) 集合相等（当前 268 处） |
 | unsafe 圈禁 | `cargo geiger --manifest-path "$PWD/crates/guest-stub/Cargo.toml" --output-format Json` | 递归取全部 `forbids_unsafe` 均为 `true` |
 | 许可合规 | `python3 -m reuse lint` | 全部文件带 SPDX 头与版权信息，rc=0 |
 
@@ -167,7 +168,8 @@ tools/
 * 服务 VM 后端与服务 VM Linux：ADAS 以 virtio-blk ext2 rootfs 启动，net/vsock 走内部 loopback/echo 后端；服务 VM 停机时 owner 写被丢弃并计数（SA-004-2），非法 VM 写触发 fault（SA-004-3）；
 * guest 构建链位于 sibling repos `guests`/`service-vm`；`tools/test-m3.py normal`/`sa004` 与 CI `m3-end-to-end` 验收；SA-004 压测、drop 与越权写均有断言；
 * 服务 VM 用户态为 **musl 静态**（`busybox`、`murus-service`、`vsock-test`）；CI 安装 aarch64 musl 工具链，`guests/artifacts.lock` 记录 musl 工件哈希；
-* 文档：AOU-019..022、ADR-004 M3 实现备注、NOTES §7、E1 计数 83 段。
+* 通用 IPC：`[[ipc]]` 静态单向共享通道（8 KiB）、`HVC #4` doorbell、per-VM pending 合并与虚拟 IRQ 注入；bare-metal sender/receiver 测试与 host 验证；能力/失败语义见 AOU-030、ADR-013；
+* 文档：AOU-019..022、AOU-030、ADR-004/013、NOTES §7、E1 计数 89 段。
 
 **M5 已实现：**
 
@@ -185,7 +187,7 @@ tools/
 * PCIe FDT 节点仅在锁定后的 service Linux DT 中出现（3 个 ranges、7 cells/window）；guest DT 不含 SMMU 节点或 iommu-map；host PCIe legacy INTx 映射 SPI 35..38；
 * `tools/test-m4.py normal`（五步、锁定后写 fault、shim→Linux 顺序、service Linux PCIe 枚举/绑定、host virtio-blk 出 `[vda]`）与 `sa003`（注入越权流表项，审计捕获并拒绝锁定）；Makefile `test-m4`/`test-m4-sa003`、CI `m4-end-to-end` job；
 * 宿主数据面：`service-vm/daemon/murus-service.c` 通过 host ext2 块设备、socket netdev、Unix chardev（作为 vsock 宿主桥等价物）提供后端；`make test-m4` 验证 ADAS rootfs 挂载、net/vsock 端到端、host blk/net/serial 枚举；virtio feature 与控制队列（MAC、MTU、FLUSH/CONFIG_WCE/DISCARD/WRITE_ZEROS）已补齐最小需求。
-* 文档：AOU-023..026、ADR-003 M4 实现备注、NOTES §8、E1 计数 89 段（25 doctest + 64 降级）、unsafe 清单 265 处。
+* 文档：AOU-023..026、ADR-003 M4 实现备注、NOTES §8、E1 计数 89 段（25 doctest + 64 降级）、unsafe 清单 268 处。
 
 **M4 已知边界（如实记录）：**
 

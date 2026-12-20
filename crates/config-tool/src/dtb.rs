@@ -740,6 +740,7 @@ mod tests {
             vms,
             irq_routes: &[],
             virtio: &[],
+            ipc: &[],
             mmio: &[],
             tdm: &[],
             boot_groups: &[],

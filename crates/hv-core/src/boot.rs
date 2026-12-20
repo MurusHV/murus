@@ -225,6 +225,27 @@ unsafe fn vm_ref(index: usize) -> &'static Vm {
     unsafe { &*vm_ptr(index) }
 }
 
+/// Resolve the IPC descriptor fields for a bare-metal VM.
+///
+/// Without a channel the legacy per-VM IPC page is advertised and the channel
+/// word is zero (role 0). With a channel, the shared region becomes `ipc` and
+/// the channel word carries the channel index and the VM's role.
+fn ipc_descriptor_fields(
+    config: &crate::config::Config,
+    index: usize,
+    partition: &crate::partition::Partition,
+) -> (u64, u64, u64) {
+    for (ch_index, ch) in config.ipc.iter().enumerate() {
+        if ch.from as usize == index {
+            return (ch.base, (ch_index as u64) | (1u64 << 32), ch.irq as u64);
+        }
+        if ch.to as usize == index {
+            return (ch.base, (ch_index as u64) | (2u64 << 32), ch.irq as u64);
+        }
+    }
+    (partition.ipc_addr(), 0, 0)
+}
+
 /// Returns whether VM `index` has halted via PSCI CPU_OFF/SYSTEM_OFF.
 pub(crate) fn vm_is_halted(index: usize) -> bool {
     if index >= MAX_VMS {
@@ -336,6 +357,9 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
     // Virtio register pages must be initialized before any stage-2 table is
     // built, because those tables map the backing page physical address.
     unsafe { crate::virtio::init(config) };
+    for ch in config.ipc {
+        unsafe { core::ptr::write_bytes(ch.base as *mut u8, 0, crate::ipc::IPC_MAP_BYTES) };
+    }
     let service_index = config
         .vms
         .iter()
@@ -456,9 +480,13 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
                 core::ptr::write_volatile(desc.add(0), BOOT_INFO_MAGIC);
                 core::ptr::write_volatile(desc.add(1), index as u64);
                 core::ptr::write_volatile(desc.add(2), partition.counter_addr());
-                core::ptr::write_volatile(desc.add(3), partition.ipc_addr());
+                let (ipc_base, ipc_channel, ipc_irq) =
+                    ipc_descriptor_fields(config, index, &partition);
+                core::ptr::write_volatile(desc.add(3), ipc_base);
                 core::ptr::write_volatile(desc.add(4), vm_cfg.uart_base);
                 core::ptr::write_volatile(desc.add(5), partition.guest_stack_addr());
+                core::ptr::write_volatile(desc.add(6), ipc_channel);
+                core::ptr::write_volatile(desc.add(7), ipc_irq);
             }
         }
 
@@ -560,6 +588,21 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
                 Access::None,
                 false,
             ));
+        }
+        for (ch_index, ch) in config.ipc.iter().enumerate() {
+            if ch.from as usize == index || ch.to as usize == index {
+                // Both endpoints see the channel; no other VM gets it. The
+                // region is ordinary Normal memory at the fixed static IPA.
+                let _ = ch_index;
+                push(Stage2Region::new(
+                    ch.base,
+                    ch.base,
+                    crate::ipc::IPC_MAP_BYTES as u64,
+                    0b1111,
+                    Access::ReadWrite,
+                    false,
+                ));
+            }
         }
         for mmio in config.mmio {
             if mmio.vm as usize == index {
@@ -1297,9 +1340,12 @@ unsafe fn reset_vm(index: usize) {
             core::ptr::write_volatile(desc.add(0), BOOT_INFO_MAGIC);
             core::ptr::write_volatile(desc.add(1), index as u64);
             core::ptr::write_volatile(desc.add(2), partition.counter_addr());
-            core::ptr::write_volatile(desc.add(3), partition.ipc_addr());
+            let (ipc_base, ipc_channel, ipc_irq) = ipc_descriptor_fields(config, index, &partition);
+            core::ptr::write_volatile(desc.add(3), ipc_base);
             core::ptr::write_volatile(desc.add(4), vm_cfg.uart_base);
             core::ptr::write_volatile(desc.add(5), partition.guest_stack_addr());
+            core::ptr::write_volatile(desc.add(6), ipc_channel);
+            core::ptr::write_volatile(desc.add(7), ipc_irq);
         }
         let entry = partition.base + vm_cfg.entry_offset;
         let x0 = if linux {
@@ -1634,6 +1680,22 @@ unsafe fn inject_vtimer_if_needed(id: VmId) {
         }
         let _ = pending.pop();
     }
+    // Static IPC doorbells are coalescible: deliver each pending channel's
+    // virtual IRQ when its LR is available and the receiver enabled it.
+    let ipc_config = unsafe { platform() }.config();
+    let ipc_mask = crate::ipc::pending_mask(id.index());
+    if ipc_mask != 0 {
+        for (ch_index, ch) in ipc_config.ipc.iter().enumerate() {
+            let bit = 1u32 << ch_index;
+            if ch.to as usize == id.index()
+                && ipc_mask & bit != 0
+                && guest_irq_enabled(id, ch.irq)
+                && unsafe { arch::sysregs::vgic_inject_virtual(ch.irq, 0xA0) }
+            {
+                crate::ipc::clear_pending(id.index(), ch_index);
+            }
+        }
+    }
     // A virtio backend event was posted by another core. Inject it into this
     // VM's LR on its own core; if its GIC has not enabled the SPI yet, queue it
     // rather than dropping the event.
@@ -1816,6 +1878,31 @@ pub unsafe extern "C" fn hv_sync_handler(ctx: *mut GuestContext) -> ! {
                         p.puts(" (post-lock write was not trapped)\n");
                     }
                     p.exit(5);
+                }
+                // hvc #4 = IPC doorbell (ADR-008): x0 is the static channel
+                // capability. Only the configured sender may ring; the target
+                // must be live. The receiver observes the ring and gets the
+                // channel's virtual IRQ at its next EL2 entry.
+                crate::ipc::IPC_DOORBELL_HVC => {
+                    let p = platform();
+                    let config = p.config();
+                    let channel = (*ctx).x[0] as usize;
+                    let mut status = crate::ipc::IPC_ERR_INVALID;
+                    if channel < config.ipc.len() {
+                        let ch = &config.ipc[channel];
+                        if ch.from as usize == current.index() {
+                            if vm_is_halted(ch.to as usize) {
+                                status = crate::ipc::IPC_ERR_NOT_READY;
+                            } else {
+                                crate::ipc::set_pending(ch.to as usize, channel);
+                                status = crate::ipc::IPC_OK;
+                            }
+                        }
+                    }
+                    (*ctx).x[0] = status;
+                    el2_nesting_leave();
+                    arch::context::restore_sysregs(&*ctx);
+                    arch::context::restore_and_eret(ctx);
                 }
                 _ => {
                     let p = platform();

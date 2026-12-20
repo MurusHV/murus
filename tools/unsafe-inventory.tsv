@@ -106,6 +106,8 @@ hv-core	boot.rs	inject_vtimer_if_needed	unsafe-block	5	raw-ptr	self # Safety	-
 hv-core	boot.rs	inject_vtimer_if_needed	unsafe-block	6	raw-ptr	self # Safety	-
 hv-core	boot.rs	inject_vtimer_if_needed	unsafe-block	7	raw-ptr	self # Safety	-
 hv-core	boot.rs	inject_vtimer_if_needed	unsafe-block	8	raw-ptr	self # Safety	-
+hv-core	boot.rs	inject_vtimer_if_needed	unsafe-block	9	raw-ptr	self # Safety	-
+hv-core	boot.rs	inject_vtimer_if_needed	unsafe-block	10	raw-ptr	self # Safety	-
 hv-core	boot.rs	inject_vtimer_if_needed	unsafe-decl	1	raw-ptr	self # Safety	-
 hv-core	boot.rs	last_reload_ptr	unsafe-block	1	raw-ptr	self # Safety	-
 hv-core	boot.rs	last_reload_ptr	unsafe-decl	1	raw-ptr	self # Safety	-
@@ -146,6 +148,7 @@ hv-core	boot.rs	run	unsafe-block	24	raw-ptr	self # Safety	-
 hv-core	boot.rs	run	unsafe-block	25	raw-ptr	self # Safety	-
 hv-core	boot.rs	run	unsafe-block	26	raw-ptr	self # Safety	-
 hv-core	boot.rs	run	unsafe-block	27	raw-ptr	self # Safety	-
+hv-core	boot.rs	run	unsafe-block	28	raw-ptr	self # Safety	-
 hv-core	boot.rs	run	unsafe-decl	1	raw-ptr	self # Safety	-
 hv-core	boot.rs	sched_ptr	unsafe-block	1	raw-ptr	self # Safety	-
 hv-core	boot.rs	sched_ptr	unsafe-decl	1	raw-ptr	self # Safety	-

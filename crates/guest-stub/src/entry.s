@@ -11,6 +11,13 @@
  *        0x18 ipc_addr        u64
  *        0x20 uart_base       u64 (guest virtual PL011 base for this VM)
  *        0x28 stack_addr      u64
+ *        0x30 ipc_channel     u64 (low 32: channel index, high 32: 1=send, 2=recv)
+ *        0x38 ipc_irq         u64 (virtual INTID for the receiver)
+ *
+ * If ipc_channel is nonzero the stub initializes the shared IPC ring (for the
+ * sender), rings the doorbell with HVC #4, and/or handles its virtual IPC IRQ
+ * and prints the received payload. This keeps the protocol test entirely in
+ * the bare-metal guest while the hypervisor owns validation and injection.
  *
  * The stub prints "guest" through its virtual PL011, probes PSCI VERSION over
  * both HVC and trapped SMC, arms the virtual timer and waits for the injected
@@ -35,6 +42,9 @@ _start:
     mov     sp, x1
     ldr     x19, [x0, #0x10]     /* counter address (kept in x19 for inject) */
     ldr     x24, [x0, #0x20]     /* this VM's virtual PL011 base */
+    ldr     x22, [x21, #0x18]    /* IPC channel base */
+    ldr     x27, [x21, #0x30]    /* IPC channel word (channel | role<<32) */
+    ldr     x23, [x21, #0x38]    /* IPC IRQ */
 
     adr     x1, guest_vectors
     msr     vbar_el1, x1
@@ -66,13 +76,44 @@ _start:
     adr     x25, smc_message
     bl      stub_print
 2:
+    /* IPC-role test stubs do not arm the guest timer, so their IPC output is
+       not interleaved with vtimer messages. EL2 preemption still schedules
+       them. */
+    lsr     x1, x27, #32
+    cbnz    x1, ipc_timer_done
     /* Arm the virtual timer for roughly 2 ms (QEMU counter is 62.5 MHz). */
     mov     x1, #0x20000
     msr     cntv_tval_el0, x1
     mov     x1, #1
     msr     cntv_ctl_el0, x1
     isb
+ipc_timer_done:
 
+    /* Optional IPC sender: initialize the ring, write "ping", ring HVC #4. */
+    lsr     x1, x27, #32
+    cbz     x1, ipc_done
+    cmp     x1, #1
+    b.ne    ipc_done
+    str     wzr, [x22, #0]       /* read index */
+    str     wzr, [x22, #4]       /* write index */
+    mov     w1, #0x6970          /* "pi" */
+    strh    w1, [x22, #8]
+    mov     w1, #0x676e          /* "ng" */
+    strh    w1, [x22, #10]
+    strb    wzr, [x22, #12]      /* NUL terminator */
+    mov     w1, #5
+    str     w1, [x22, #4]
+    dmb     ish
+    mov     w0, w27              /* static channel capability */
+    hvc     #4
+    cbnz    x0, ipc_error
+    adr     x25, ipc_sent_message
+    bl      stub_print
+    b       ipc_done
+ipc_error:
+    adr     x25, ipc_error_message
+    bl      stub_print
+ipc_done:
     adr     x25, stub_message
     bl      stub_print
 
@@ -141,7 +182,7 @@ el1_irq:
     mrs     x8, icc_iar1_el1
     mov     x9, #27
     cmp     x8, x9
-    b.ne    5f
+    b.ne    ipc_irq_check
     /* Deactivate and disarm before printing: stub_print traps to EL2 per
        character and a host timer preemption during it could otherwise inject
        a duplicate virtual timer interrupt. */
@@ -150,6 +191,32 @@ el1_irq:
     isb
     adr     x25, vtimer_message
     bl      stub_print
+    b       5f
+ipc_irq_check:
+    lsr     x9, x27, #32
+    cmp     x9, #2
+    b.ne    5f
+    cmp     x8, x23
+    b.ne    5f
+    msr     icc_eoir1_el1, x8
+    dmb     ish
+    ldr     w0, [x22, #0]        /* read index */
+    ldr     w1, [x22, #4]        /* write index */
+    cmp     w0, w1
+    b.eq    5f
+    str     w1, [x22, #0]        /* consume the message */
+    adr     x25, ipc_recv_message
+    bl      stub_print
+    add     x2, x22, #8
+    add     x2, x2, x0
+6:
+    ldrb    w3, [x2], #1
+    cbz     w3, 7f
+    str     w3, [x24]
+    b       6b
+7:
+    mov     w3, #10
+    str     w3, [x24]
 5:
     ldp     x30, xzr, [sp, #96]
     ldp     x24, x25, [sp, #80]
@@ -171,3 +238,9 @@ smc_message:
     .asciz  "smc\n"
 vtimer_message:
     .asciz  "vtimer\n"
+ipc_sent_message:
+    .asciz  "ipc sent\n"
+ipc_recv_message:
+    .asciz  "ipc recv "
+ipc_error_message:
+    .asciz  "ipc error\n"

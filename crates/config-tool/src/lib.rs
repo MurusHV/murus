@@ -29,9 +29,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use murus_hv_core::config::{
-    self, BootGroup, Config, ErrorCode, IrqRoute, MmioRange, PcieConfig, PcieDevice, ShimConfig,
-    SmmuConfig, TdmPcpu, TdmSlot, VirtioDevice, VmConfig, VmKind, CONFIG_VERSION, SMMU_MAX_STREAMS,
-    SMMU_STE_SIZE, SMMU_STREAM_TABLE_LOG2SIZE, SMMU_STREAM_TABLE_SIZE,
+    self, BootGroup, Config, ErrorCode, IpcChannel, IrqRoute, MmioRange, PcieConfig, PcieDevice,
+    ShimConfig, SmmuConfig, TdmPcpu, TdmSlot, VirtioDevice, VmConfig, VmKind, CONFIG_VERSION,
+    SMMU_MAX_STREAMS, SMMU_STE_SIZE, SMMU_STREAM_TABLE_LOG2SIZE, SMMU_STREAM_TABLE_SIZE,
 };
 use murus_hv_core::image;
 use murus_hv_core::partition::Access;
@@ -141,6 +141,9 @@ fn code_name(code: ErrorCode) -> &'static str {
         ErrorCode::PcieOverlap => "pcie overlap",
         ErrorCode::Smmu => "smmu",
         ErrorCode::Shim => "shim",
+        ErrorCode::Ipc => "ipc",
+        ErrorCode::IpcOverlap => "ipc overlap",
+        ErrorCode::IpcIrq => "ipc irq",
     }
 }
 
@@ -561,6 +564,28 @@ pub fn load_with_shim(
     }
     let virtio_static = leak_slice(virtio);
 
+    // Static IPC channels (general-purpose shared-memory IPC).
+    let mut ipc: Vec<IpcChannel> = Vec::new();
+    if let Some(list) = root.get("ipc") {
+        let list = list
+            .as_array()
+            .ok_or_else(|| Error::parse("`ipc` must be an array of tables"))?;
+        for (i, value) in list.iter().enumerate() {
+            let ctx = format!("ipc[{}]", i);
+            let t = table(value, &ctx)?;
+            let from = find_vm(vm_static, req_str(t, "from", &ctx)?, &ctx)?;
+            let to = find_vm(vm_static, req_str(t, "to", &ctx)?, &ctx)?;
+            ipc.push(IpcChannel {
+                name: Box::leak(req_str(t, "name", &ctx)?.to_string().into_boxed_str()),
+                from,
+                to,
+                base: req_u64(t, "base", &ctx)?,
+                irq: req_u64(t, "irq", &ctx)? as u32,
+            });
+        }
+    }
+    let ipc_static = leak_slice(ipc);
+
     // Passthrough MMIO.
     let mut mmio: Vec<MmioRange> = Vec::new();
     if let Some(list) = root.get("mmio") {
@@ -780,6 +805,7 @@ pub fn load_with_shim(
         vms: vm_static,
         irq_routes: irq_static,
         virtio: virtio_static,
+        ipc: ipc_static,
         mmio: mmio_static,
         tdm: tdm_static,
         boot_groups: groups_static,
@@ -952,6 +978,18 @@ pub fn generate_code(config: &Config, image_files: &[PathBuf]) -> String {
     s.push_str("];\n");
 
     s.push_str(&format!(
+        "pub static MURUS_IPC: [murus_hv_core::config::IpcChannel; {}] = [\n",
+        config.ipc.len()
+    ));
+    for c in config.ipc {
+        s.push_str(&format!(
+            "    murus_hv_core::config::IpcChannel {{ name: {:?}, from: {}, to: {}, base: {:#x}, irq: {} }},\n",
+            c.name, c.from, c.to, c.base, c.irq
+        ));
+    }
+    s.push_str("];\n");
+
+    s.push_str(&format!(
         "pub static MURUS_MMIO: [murus_hv_core::config::MmioRange; {}] = [\n",
         config.mmio.len()
     ));
@@ -1089,7 +1127,7 @@ pub fn generate_code(config: &Config, image_files: &[PathBuf]) -> String {
         m4_fields = "    pcie: None,\n    smmu: None,\n    shim: None,\n".to_string();
     }
     s.push_str(&format!(
-"pub static MURUS_CONFIG: murus_hv_core::config::Config = murus_hv_core::config::Config {{\n    name: {:?},\n    version: {},\n    hash: {:#x},\n    ram_base: {:#x},\n    ram_size: {:#x},\n    smp: {},\n    sa004_test: {},\n    tdm_measure: {},\n    vms: &MURUS_VMS,\n    irq_routes: &MURUS_IRQ_ROUTES,\n    virtio: &MURUS_VIRTIO,\n    mmio: &MURUS_MMIO,\n    tdm: &MURUS_TDM,\n    boot_groups: &MURUS_BOOT_GROUPS,\n{}",
+"pub static MURUS_CONFIG: murus_hv_core::config::Config = murus_hv_core::config::Config {{\n    name: {:?},\n    version: {},\n    hash: {:#x},\n    ram_base: {:#x},\n    ram_size: {:#x},\n    smp: {},\n    sa004_test: {},\n    tdm_measure: {},\n    vms: &MURUS_VMS,\n    irq_routes: &MURUS_IRQ_ROUTES,\n    virtio: &MURUS_VIRTIO,\n    ipc: &MURUS_IPC,\n    mmio: &MURUS_MMIO,\n    tdm: &MURUS_TDM,\n    boot_groups: &MURUS_BOOT_GROUPS,\n{}",
         config.name,
         config.version,
         config.hash,

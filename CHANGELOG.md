@@ -7,9 +7,14 @@
 
 ## [Unreleased]
 
+### Added (通用 IPC)
+
+- 配置驱动的静态单向 IPC 通道：`[[ipc]]`（name/from/to/base/irq）、8 KiB 共享区、sender/receiver stage-2 映射、`HVC #4` doorbell、per-VM pending 合并与虚拟 IRQ 注入；EL2 不解析 payload。
+- `make test-ipc`：bare-metal 双 VM sender/receiver 端到端测试（`ipc sent` / `ipc recv ping`）；host 单测覆盖通道重叠/IRQ 冲突与 pending 合并清除；文档见 ADR-013、AOU-030。
+
 ### Changed (Phase 1 收尾)
 
-- M3 virtio 共享页完成“owner 全 trap + 服务 VM mailbox/每队列视图”重构，消除 EL2 feature/queue 语义镜像；M4 host PCIe DMA 经 stage-2 STE 翻译；M5 TDM vCPU 切换使用 EL1 FP helper（AOU-029），EL2 fp-audit 保持 0。unsafe 清单更新为 265 处，host 测试 50 项、doctest 25 项、E1 89 段（25/64）。
+- M3 virtio 共享页完成“owner 全 trap + 服务 VM mailbox/每队列视图”重构，消除 EL2 feature/queue 语义镜像；M4 host PCIe DMA 经 stage-2 STE 翻译；M5 TDM vCPU 切换使用 EL1 FP helper（AOU-029），EL2 fp-audit 保持 0。unsafe 清单更新为 268 处，host 测试 55 项、doctest 25 项、E1 89 段（25/64）。
 - 文档审计同步：README、architecture-freeze、phase1-audit、phase2-preflight、AOU-019/020/029、ADR-004/012 与 CHANGELOG 移除已解决偏差，更新测试/unsafe 计数。
 
 ### Changed (Phase 1 M3)

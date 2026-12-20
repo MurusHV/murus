@@ -1,0 +1,69 @@
+# SPDX-FileCopyrightText: 2026 Murus contributors
+# SPDX-License-Identifier: Apache-2.0
+#
+# Generic IPC test configuration: two bare-metal stubs on separate pCPUs
+# share a static one-way channel. The sender writes "ping" and rings HVC #4;
+# the receiver handles its virtual IRQ and prints the payload.
+[hypervisor]
+name = "ipc-test"
+version = 1
+smp = true
+
+[memory]
+base = 0x40000000
+size = 0x80000000
+
+[[vm]]
+name = "ipc-tx"
+kind = "stub"
+vcpus = 1
+pcpu = 0
+safety = true
+ram_base = 0x50000000
+ram_size = 0x00800000
+image = "guest-stub"
+entry_offset = 0
+load_offset = 0
+uart_base = 0x0a000000
+uart_irq = 32
+descriptor_base = 0x50006000
+boot_group = 0
+executable = true
+
+[[vm]]
+name = "ipc-rx"
+kind = "stub"
+vcpus = 1
+pcpu = 1
+safety = true
+ram_base = 0x52000000
+ram_size = 0x00800000
+image = "guest-stub"
+entry_offset = 0
+load_offset = 0
+uart_base = 0x0a001000
+uart_irq = 33
+descriptor_base = 0x52006000
+boot_group = 0
+executable = true
+
+[[ipc]]
+name = "ping"
+from = "ipc-tx"
+to = "ipc-rx"
+base = 0x54000000
+irq = 51
+
+[[irq]]
+intid = 32
+vm = "ipc-tx"
+vcpu = 0
+
+[[irq]]
+intid = 33
+vm = "ipc-rx"
+vcpu = 0
+
+[[boot_group]]
+id = 0
+members = ["ipc-tx", "ipc-rx"]

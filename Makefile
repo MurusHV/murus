@@ -87,6 +87,9 @@ test-m5:
 	python3 tools/test-m5.py tdm
 	python3 tools/test-m5.py test-run
 
+test-ipc:
+	python3 tools/test-ipc.py
+
 test-run:
 	$(CARGO) build --release --target $(TARGET) \
 		-p murus-platform-qemu-virt --features test-run

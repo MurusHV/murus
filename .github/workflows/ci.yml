@@ -192,6 +192,9 @@ jobs:
             }
           ' /tmp/test-run.log
 
+      - name: Generic IPC end-to-end
+        run: python3 tools/test-ipc.py
+
       # Fault-injection regression (N-6/N-23/N-24): build with test-run, inject a
       # stage-2 fault into a live guest, and assert it surfaces as `TEST FAIL`
       # with QEMU exit 4 (the script asserts both the exit code and the log).
