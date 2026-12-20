@@ -113,6 +113,42 @@ pub unsafe fn init_core(core: usize) {
     );
 }
 
+/// Enables and routes a shared peripheral interrupt (INTID >= 32) to `core`.
+///
+/// Used for host PCIe legacy INTx lines exposed by QEMU `virt` (SPIs 3..6 ->
+/// INTIDs 35..38). The SPI is placed in Group 1, given priority 0xA0 and its
+/// IROUTER affinity set to `Aff0 = core`.
+///
+/// # Safety
+/// Must be called at EL2 on the primary core before the owning VM runs; the
+/// distributor must already be enabled by [`init`].
+///
+/// # Examples
+///
+/// No runnable example (MMIO, host-incompatible); exercised by `make test-m4`.
+pub unsafe fn enable_spi(intid: u32, core: usize) {
+    if !(32..1020).contains(&intid) {
+        return;
+    }
+    let id = intid as usize;
+    let word = id / 32;
+    let bit = 1u32 << (id % 32);
+    let group_off = GICD_BASE as usize + 0x0080 + 4 * word;
+    let enable_off = GICD_BASE as usize + 0x0100 + 4 * word;
+    write_mmio32(group_off, read_mmio32(group_off) | bit);
+    write_mmio32(enable_off, read_mmio32(enable_off) | bit);
+    // Priority byte register (one byte per INTID); write via byte access.
+    let prio = (GICD_BASE as usize + 0x0400 + id) as *mut u8;
+    // SAFETY: GICD_IPRIORITYR is a byte-addressable register array.
+    unsafe { core::ptr::write_volatile(prio, 0xA0) };
+    // IROUTER: 64-bit; Aff0 = core in bits [39:32], IRM = 0.
+    let router = (GICD_BASE as usize + 0x6000 + 8 * id) as *mut u64;
+    // SAFETY: GICD_IROUTER<n> is a valid 64-bit register for an SPI.
+    unsafe { core::ptr::write_volatile(router, (core as u64) << 32) };
+    // SAFETY: barrier after GIC register updates.
+    unsafe { core::arch::asm!("dsb ishst", "isb") };
+}
+
 /// Acknowledges the current group 1 interrupt and returns its INTID.
 ///
 /// # Safety

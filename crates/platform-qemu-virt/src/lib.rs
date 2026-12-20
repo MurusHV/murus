@@ -121,6 +121,19 @@ impl Platform for QemuVirt {
         unsafe {
             uart::vm_init();
             gic::init();
+            // Route configured SPIs (M4 host PCIe INTx lines 35..38) to the
+            // owning VM's pCPU. Only INTID >= 32 are SPIs; SGIs/PPIs are
+            // handled per-core.
+            let config = &generated::MURUS_CONFIG;
+            for route in config.irq_routes {
+                if route.intid >= 32 {
+                    let core = config
+                        .vms
+                        .get(route.vm as usize)
+                        .map_or(0, |vm| vm.pcpu as usize);
+                    gic::enable_spi(route.intid, core);
+                }
+            }
             timer::init();
         }
     }
@@ -168,6 +181,7 @@ impl Platform for QemuVirt {
             match intid {
                 gic::CNTHP_INTID => El2Irq::Timer,
                 gic::VGIC_MAINT_INTID => El2Irq::Maintenance,
+                32..=1019 => El2Irq::Spi(intid as u32),
                 _ => El2Irq::Spurious,
             }
         }

@@ -174,6 +174,111 @@ pub struct VirtioDevice {
     pub irq: u32,
 }
 
+/// Maximum number of host PCIe devices behind the SMMU (M4).
+pub const MAX_PCIE_DEVICES: usize = 8;
+/// Size in bytes of one SMMUv3 stream table entry.
+pub const SMMU_STE_SIZE: usize = 64;
+/// Number of stream table entries in the static (linear) stream table.
+pub const SMMU_MAX_STREAMS: usize = 64;
+/// Size in bytes of the static stream table (`SMMU_MAX_STREAMS * SMMU_STE_SIZE`).
+pub const SMMU_STREAM_TABLE_SIZE: usize = SMMU_MAX_STREAMS * SMMU_STE_SIZE;
+/// `STRTAB_BASE_CFG.LOG2SIZE` for [`SMMU_STREAM_TABLE_SIZE`] (64 entries).
+pub const SMMU_STREAM_TABLE_LOG2SIZE: u8 = 6;
+/// Size of the reserved Linux DTB window at the end of a Linux partition.
+///
+/// Mirrors the config-tool DTB buffer size; the validator uses it to prove the
+/// shim image, stream table and descriptor never overlap the DTB.
+pub const GUEST_DTB_MAX_SIZE: u64 = 8192;
+/// Stream table entry for a stream ID that must abort (VALID=1, CONFIG=0).
+///
+/// The SMMUv3 linear stream table is little-endian; word 0 bit 0 is VALID and
+/// bits 1..3 are CONFIG (`0b000` = abort, `0b100` = bypass).
+pub const SMMU_STE_ABORT_WORD0: u64 = 0x1;
+/// Stream table entry for a bypassed stream ID (VALID=1, CONFIG=0b100).
+pub const SMMU_STE_BYPASS_WORD0: u64 = 0x9;
+
+/// One host PCIe device behind the SMMUv3 (M4).
+#[derive(Debug, Clone, Copy)]
+pub struct PcieDevice {
+    /// Device name (`blk`, `net`, `vsock`, ...).
+    pub name: &'static str,
+    /// PCI requester ID (bus/device/function); equals the SMMU stream ID in
+    /// the QEMU `virt` topology (`iommu-map` maps RID 1:1 to SID).
+    pub rid: u16,
+    /// `true`: stream bypasses translation (allowed device); `false`: the
+    /// stream aborts unless explicitly configured otherwise.
+    pub bypass: bool,
+}
+
+/// Host PCIe root complex configuration (M4).
+#[derive(Debug, Clone, Copy)]
+pub struct PcieConfig {
+    /// VM that owns the host PCIe devices and sees the ECAM/MMIO windows.
+    pub host_vm: u8,
+    /// ECAM base physical address (host physical, may be above 4 GiB).
+    pub ecam_pa: u64,
+    /// ECAM base guest IPA. The stage-2 tables use a 32-bit IPA, so the host
+    /// ECAM is forwarded to the owner VM at this 32-bit alias (M4).
+    pub ecam_ipa: u64,
+    /// ECAM size in bytes.
+    pub ecam_size: u64,
+    /// 32-bit PCIe MMIO window base (identity mapped to the host VM).
+    pub mmio_pa: u64,
+    /// 32-bit PCIe MMIO window size in bytes.
+    pub mmio_size: u64,
+    /// 64-bit PCIe MMIO window base physical address (host physical).
+    pub mmio64_pa: u64,
+    /// 64-bit PCIe MMIO window base guest IPA (32-bit IPA alias).
+    pub mmio64_ipa: u64,
+    /// 64-bit PCIe MMIO window size in bytes.
+    pub mmio64_size: u64,
+    /// PCIe I/O port window base.
+    pub io_pa: u64,
+    /// PCIe I/O port window size in bytes.
+    pub io_size: u64,
+    /// Host PCIe devices behind the SMMU.
+    pub devices: &'static [PcieDevice],
+}
+
+/// SMMUv3 program-then-lock configuration (M4).
+#[derive(Debug, Clone, Copy)]
+pub struct SmmuConfig {
+    /// VM whose shim programs the SMMU.
+    pub owner_vm: u8,
+    /// SMMUv3 MMIO base physical address.
+    pub base: u64,
+    /// SMMUv3 MMIO size in bytes.
+    pub size: u64,
+    /// Physical address of the stream table staged inside the owner partition.
+    pub stream_table_base: u64,
+    /// Build-time expected stream table bytes (linear, 64 entries).
+    pub stream_table: &'static [u8],
+    /// Expected `STRTAB_BASE_CFG.LOG2SIZE`.
+    pub log2size: u8,
+    /// FNV-1a 64 hash of [`Self::stream_table`].
+    pub hash: u64,
+    /// Build-time FNV-1a 64 hash over the stream table and every programmable
+    /// audited SMMUv3 register (see [`crate::smmu::state_hash`]).
+    pub state_hash: u64,
+    /// Test-only SA-003-1 injection: tell the shim to corrupt one stream table
+    /// entry after copying, so the EL2 audit must reject the lock. Production
+    /// configurations must leave this false.
+    pub inject_unauthorized: bool,
+}
+
+/// EL1 SMMU configuration shim metadata (M4, part of the service VM image).
+#[derive(Debug, Clone, Copy)]
+pub struct ShimConfig {
+    /// VM whose partition hosts the shim (must equal the SMMU owner).
+    pub vm: u8,
+    /// Validated wrapped shim image (kind BareMetal).
+    pub image: &'static [u8],
+    /// Entry offset from the partition base.
+    pub entry_offset: u64,
+    /// Payload load offset from the partition base.
+    pub load_offset: u64,
+}
+
 /// Passthrough MMIO region mapped into a VM stage-2.
 #[derive(Debug, Clone, Copy)]
 pub struct MmioRange {
@@ -248,6 +353,12 @@ pub struct Config {
     pub tdm: &'static [TdmPcpu],
     /// Boot groups.
     pub boot_groups: &'static [BootGroup],
+    /// Host PCIe root complex (M4; `None` before M4 / when absent).
+    pub pcie: Option<&'static PcieConfig>,
+    /// SMMUv3 program-then-lock configuration (M4; `None` when absent).
+    pub smmu: Option<&'static SmmuConfig>,
+    /// EL1 SMMU configuration shim (M4; `None` when absent).
+    pub shim: Option<&'static ShimConfig>,
 }
 
 impl VmConfig {
@@ -380,6 +491,14 @@ pub enum ErrorCode {
     Capacity,
     /// Platform RAM description is invalid.
     Ram,
+    /// PCIe host configuration is invalid (range, alignment, or device list).
+    Pcie,
+    /// PCIe/SMMU windows overlap RAM, each other, or another device.
+    PcieOverlap,
+    /// SMMUv3 configuration is invalid (SMMU MMIO, stream table, or hash).
+    Smmu,
+    /// EL1 shim configuration is invalid (image, placement, or owner).
+    Shim,
 }
 
 impl ErrorCode {
@@ -427,6 +546,10 @@ impl ErrorCode {
             ErrorCode::BootGroup => 0x022,
             ErrorCode::Capacity => 0x023,
             ErrorCode::Ram => 0x024,
+            ErrorCode::Pcie => 0x025,
+            ErrorCode::PcieOverlap => 0x026,
+            ErrorCode::Smmu => 0x027,
+            ErrorCode::Shim => 0x028,
         }
     }
 }
@@ -814,6 +937,236 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
         }
     }
 
+    // ---- M4: PCIe root complex, SMMUv3 program-then-lock, EL1 shim ----
+    if config.pcie.is_some() != config.smmu.is_some()
+        || config.smmu.is_some() != config.shim.is_some()
+    {
+        return Err(err(ErrorCode::Smmu, 0));
+    }
+    if let (Some(pcie), Some(smmu), Some(shim)) = (config.pcie, config.smmu, config.shim) {
+        if pcie.host_vm as usize >= vms.len()
+            || smmu.owner_vm as usize >= vms.len()
+            || shim.vm as usize >= vms.len()
+        {
+            return Err(err(ErrorCode::Smmu, 0));
+        }
+        if pcie.host_vm != smmu.owner_vm || smmu.owner_vm != shim.vm {
+            return Err(err(ErrorCode::Shim, 0));
+        }
+        let owner = &vms[smmu.owner_vm as usize];
+        if owner.kind != VmKind::Linux {
+            return Err(err(ErrorCode::Shim, 0));
+        }
+        if pcie.devices.len() > MAX_PCIE_DEVICES {
+            return Err(err(ErrorCode::Pcie, 0));
+        }
+
+        // PCIe windows: ECAM is 64-bit, the MMIO and I/O windows stay inside
+        // the 32-bit IPA space because the stage-2 tables map a 32-bit IPA.
+        if pcie.ecam_pa % PAGE_SIZE != 0
+            || !aligned_size(pcie.ecam_size, PAGE_SIZE)
+            || pcie
+                .ecam_pa
+                .checked_add(pcie.ecam_size)
+                .is_none_or(|end| end > (1u64 << 48))
+        {
+            return Err(err(ErrorCode::Pcie, 0));
+        }
+        if pcie.mmio_pa % PAGE_SIZE != 0
+            || !aligned_size(pcie.mmio_size, PAGE_SIZE)
+            || pcie.mmio_pa.checked_add(pcie.mmio_size).is_none_or(|e| e > (1u64 << 32))
+            || pcie.io_pa % PAGE_SIZE != 0
+            || !aligned_size(pcie.io_size, PAGE_SIZE)
+            || pcie.io_pa.checked_add(pcie.io_size).is_none_or(|e| e > (1u64 << 32))
+        {
+            return Err(err(ErrorCode::Pcie, 1));
+        }
+        if pcie.ecam_ipa % PAGE_SIZE != 0
+            || pcie
+                .ecam_ipa
+                .checked_add(pcie.ecam_size)
+                .is_none_or(|end| end > (1u64 << 32))
+        {
+            return Err(err(ErrorCode::Pcie, 0));
+        }
+        if pcie.mmio64_pa % PAGE_SIZE != 0
+            || !aligned_size(pcie.mmio64_size, PAGE_SIZE)
+            || pcie.mmio64_pa.checked_add(pcie.mmio64_size).is_none_or(|e| e > (1u64 << 48))
+            || pcie.mmio64_ipa % PAGE_SIZE != 0
+            || pcie
+                .mmio64_ipa
+                .checked_add(pcie.mmio64_size)
+                .is_none_or(|e| e > (1u64 << 32))
+        {
+            return Err(err(ErrorCode::Pcie, 2));
+        }
+        let pcie_windows = [
+            (pcie.ecam_ipa, pcie.ecam_size),
+            (pcie.mmio_pa, pcie.mmio_size),
+            (pcie.mmio64_ipa, pcie.mmio64_size),
+            (pcie.io_pa, pcie.io_size),
+        ];
+        for (ri, &(base, size)) in pcie_windows.iter().enumerate() {
+            if overlaps(base, size, config.ram_base, config.ram_size) {
+                return Err(err(ErrorCode::PcieOverlap, ri));
+            }
+            for vm in vms {
+                if overlaps(base, size, vm.ram_base, vm.ram_size)
+                    || overlaps(base, size, vm.uart_base, PAGE_SIZE)
+                {
+                    return Err(err(ErrorCode::PcieOverlap, ri));
+                }
+            }
+            for dev in config.virtio {
+                if overlaps(base, size, dev.reg_base, dev.reg_size) {
+                    return Err(err(ErrorCode::PcieOverlap, ri));
+                }
+            }
+            for mmio in config.mmio {
+                if overlaps(base, size, mmio.base, mmio.size) {
+                    return Err(err(ErrorCode::PcieOverlap, ri));
+                }
+            }
+            for other in &pcie_windows[..ri] {
+                if overlaps(base, size, other.0, other.1) {
+                    return Err(err(ErrorCode::PcieOverlap, ri));
+                }
+            }
+        }
+
+        // SMMUv3 MMIO window: page aligned, inside the physical address space,
+        // and disjoint from every other mapped region.
+        if smmu.base % PAGE_SIZE != 0
+            || !aligned_size(smmu.size, PAGE_SIZE)
+            || smmu
+                .base
+                .checked_add(smmu.size)
+                .is_none_or(|end| end > (1u64 << 48))
+        {
+            return Err(err(ErrorCode::Smmu, 0));
+        }
+        if overlaps(smmu.base, smmu.size, config.ram_base, config.ram_size) {
+            return Err(err(ErrorCode::Smmu, 0));
+        }
+        for vm in vms {
+            if overlaps(smmu.base, smmu.size, vm.ram_base, vm.ram_size)
+                || overlaps(smmu.base, smmu.size, vm.uart_base, PAGE_SIZE)
+            {
+                return Err(err(ErrorCode::Smmu, 0));
+            }
+        }
+        for dev in config.virtio {
+            if overlaps(smmu.base, smmu.size, dev.reg_base, dev.reg_size) {
+                return Err(err(ErrorCode::Smmu, 0));
+            }
+        }
+        for mmio in config.mmio {
+            if overlaps(smmu.base, smmu.size, mmio.base, mmio.size) {
+                return Err(err(ErrorCode::Smmu, 0));
+            }
+        }
+        for &(base, size) in &pcie_windows {
+            if overlaps(smmu.base, smmu.size, base, size) {
+                return Err(err(ErrorCode::Smmu, 0));
+            }
+        }
+
+        // Stream table: linear, 64 entries, hash and every entry must match
+        // the static device topology.
+        if crate::smmu::validate_stream_table(
+            smmu.stream_table,
+            smmu.log2size,
+            smmu.hash,
+            pcie.devices,
+        )
+        .is_err()
+        {
+            return Err(err(ErrorCode::Smmu, 1));
+        }
+        // Build-time expected state hash: stream table + all programmable
+        // audited registers for the configured stream-table placement.
+        let expected = crate::smmu::expected_registers(smmu.stream_table_base, smmu.log2size);
+        if smmu.state_hash != crate::smmu::state_hash(smmu.stream_table, &expected) {
+            return Err(err(ErrorCode::Smmu, 1));
+        }
+
+        // EL1 shim image: a validated bare-metal Murus image that fits the
+        // owner partition and does not overlap the Linux image, the stream
+        // table, the shim descriptor or the reserved DTB window.
+        let shim_info = match image::validate(shim.image) {
+            Ok(info) => info,
+            Err(_) => return Err(err(ErrorCode::Shim, 0)),
+        };
+        if shim_info.kind != image::IMAGE_KIND_BAREMETAL {
+            return Err(err(ErrorCode::Shim, 0));
+        }
+        let shim_len = shim_info.payload.len() as u64;
+        if shim.load_offset % PAGE_SIZE != 0 || shim.entry_offset % 4 != 0 {
+            return Err(err(ErrorCode::Shim, 0));
+        }
+        let Some(shim_end) = shim.load_offset.checked_add(shim_len) else {
+            return Err(err(ErrorCode::Shim, 0));
+        };
+        if shim_end > owner.ram_size {
+            return Err(err(ErrorCode::Shim, 0));
+        }
+        if shim.entry_offset < shim.load_offset || shim.entry_offset >= shim_end {
+            return Err(err(ErrorCode::Shim, 0));
+        }
+        let linux_info = match image::validate(owner.image) {
+            Ok(info) => info,
+            Err(_) => return Err(err(ErrorCode::Shim, 0)),
+        };
+        let linux_len = linux_info.payload.len() as u64;
+        let Some(linux_end) = owner.load_offset.checked_add(linux_len) else {
+            return Err(err(ErrorCode::Shim, 0));
+        };
+        if linux_end > owner.ram_size {
+            return Err(err(ErrorCode::Shim, 0));
+        }
+        let st_len = SMMU_STREAM_TABLE_SIZE as u64;
+        let Some(st_end) = smmu.stream_table_base.checked_add(st_len) else {
+            return Err(err(ErrorCode::Smmu, 1));
+        };
+        let Some(owner_end) = owner.ram_base.checked_add(owner.ram_size) else {
+            return Err(err(ErrorCode::Smmu, 1));
+        };
+        if smmu.stream_table_base % PAGE_SIZE != 0
+            || smmu.stream_table_base < owner.ram_base
+            || st_end > owner_end
+        {
+            return Err(err(ErrorCode::Smmu, 1));
+        }
+        let desc = owner.descriptor_base;
+        let desc_size = 2 * PAGE_SIZE; // shim descriptor page + staged stream-table page
+        if desc == 0
+            || desc % PAGE_SIZE != 0
+            || desc < owner.ram_base
+            || desc
+                .checked_add(desc_size)
+                .is_none_or(|end| end > owner_end)
+        {
+            return Err(err(ErrorCode::Shim, 1));
+        }
+        let regions = [
+            (owner.ram_base + shim.load_offset, shim_len),
+            (owner.ram_base + owner.load_offset, linux_len),
+            (smmu.stream_table_base, st_len),
+            (desc, desc_size),
+            (
+                owner_end - GUEST_DTB_MAX_SIZE.min(owner.ram_size),
+                GUEST_DTB_MAX_SIZE.min(owner.ram_size),
+            ),
+        ];
+        for (i, &(base, size)) in regions.iter().enumerate() {
+            for &(obase, osize) in &regions[..i] {
+                if overlaps(base, size, obase, osize) {
+                    return Err(err(ErrorCode::Shim, 1));
+                }
+            }
+        }
+    }
+
     // Boot groups: every VM is in exactly one group and group membership is
     // consistent with the VM's boot_group field.
     let mut seen_vm: u8 = 0;
@@ -914,6 +1267,9 @@ mod tests {
             mmio: &[],
             tdm: &[],
             boot_groups: &[],
+            pcie: None,
+            smmu: None,
+            shim: None,
         }
     }
 
@@ -1223,5 +1579,216 @@ mod tests {
             validate(&with_vms(vms, groups)).unwrap_err().code,
             ErrorCode::Descriptor
         );
+    }
+
+    // ---- M4 validation tests ----
+    fn valid_kind_image(kind: u16) -> &'static [u8] {
+        let payload = b"m4-test-payload";
+        let mut image = vec![0u8; image::IMAGE_HEADER_SIZE as usize + payload.len()];
+        image::write_header(
+            &mut image,
+            kind,
+            payload.len() as u32,
+            0,
+            0,
+            image::crc32(payload),
+        );
+        image[image::IMAGE_HEADER_SIZE as usize..].copy_from_slice(payload);
+        Box::leak(image.into_boxed_slice())
+    }
+
+    const M4_DEVICES: &[PcieDevice] = &[
+        PcieDevice {
+            name: "blk",
+            rid: 0x8,
+            bypass: true,
+        },
+        PcieDevice {
+            name: "net",
+            rid: 0x10,
+            bypass: true,
+        },
+        PcieDevice {
+            name: "serial",
+            rid: 0x18,
+            bypass: true,
+        },
+    ];
+
+    fn m4_stream_table() -> &'static [u8] {
+        let mut table = vec![0u8; SMMU_STREAM_TABLE_SIZE];
+        for sid in 0..SMMU_MAX_STREAMS {
+            let word0 = crate::smmu::expected_word0(M4_DEVICES, sid);
+            table[sid * SMMU_STE_SIZE..sid * SMMU_STE_SIZE + 8]
+                .copy_from_slice(&word0.to_le_bytes());
+        }
+        Box::leak(table.into_boxed_slice())
+    }
+
+    fn m4_config() -> Config {
+        let owner = VmConfig {
+            name: "service",
+            kind: VmKind::Linux,
+            vcpus: 1,
+            pcpu: 2,
+            safety: false,
+            ram_base: 0x6100_0000,
+            ram_size: 0x1000_0000,
+            image: valid_kind_image(image::IMAGE_KIND_LINUX),
+            entry_offset: 0,
+            load_offset: 0,
+            uart_base: 0x0A00_2000,
+            uart_irq: 34,
+            descriptor_base: 0x6100_6000,
+            boot_group: 0,
+            executable: true,
+            dtb: &[],
+        };
+        let vms = leak([
+            VmConfig {
+                dtb: &[],
+                ..vm("instrument", 0x5000_0000, 0)
+            },
+            VmConfig {
+                dtb: &[],
+                ..vm("adas", 0x5100_0000, 1)
+            },
+            owner,
+        ]);
+        let table = m4_stream_table();
+        let pcie = leak(PcieConfig {
+            host_vm: 2,
+            ecam_pa: 0x40_1000_0000,
+            ecam_ipa: 0xC000_0000,
+            ecam_size: 0x1000_0000,
+            mmio_pa: 0x1000_0000,
+            mmio_size: 0x2EFF_0000,
+            mmio64_pa: 0x80_0000_0000,
+            mmio64_ipa: 0xE000_0000,
+            mmio64_size: 0x1000_0000,
+            io_pa: 0x3EFF_0000,
+            io_size: 0x0001_0000,
+            devices: M4_DEVICES,
+        });
+        let smmu = leak(SmmuConfig {
+            owner_vm: 2,
+            base: 0x0905_0000,
+            size: 0x0002_0000,
+            stream_table_base: 0x7000_0000,
+            stream_table: table,
+            log2size: SMMU_STREAM_TABLE_LOG2SIZE,
+            hash: crate::smmu::fnv1a64(table),
+            state_hash: crate::smmu::state_hash(
+                table,
+                &crate::smmu::expected_registers(0x7000_0000, SMMU_STREAM_TABLE_LOG2SIZE),
+            ),
+            inject_unauthorized: false,
+        });
+        let shim = leak(ShimConfig {
+            vm: 2,
+            image: valid_kind_image(image::IMAGE_KIND_BAREMETAL),
+            entry_offset: 0x0800_0000,
+            load_offset: 0x0800_0000,
+        });
+        Config {
+            vms,
+            boot_groups: leak([BootGroup {
+                id: 0,
+                members: &[0, 1, 2],
+            }]),
+            pcie: Some(pcie),
+            smmu: Some(smmu),
+            shim: Some(shim),
+            ..base_config()
+        }
+    }
+
+    #[test]
+    fn accepts_valid_m4_config() {
+        assert_eq!(validate(&m4_config()), Ok(()));
+    }
+
+    #[test]
+    fn rejects_partial_m4_configuration() {
+        let mut c = m4_config();
+        c.shim = None;
+        assert_eq!(validate(&c).unwrap_err().code, ErrorCode::Smmu);
+        let mut c = m4_config();
+        c.pcie = None;
+        assert_eq!(validate(&c).unwrap_err().code, ErrorCode::Smmu);
+    }
+
+    #[test]
+    fn rejects_corrupt_stream_table_and_hash() {
+        let mut c = m4_config();
+        // Bad hash (table bytes intact): the build-time expectation is the
+        // authoritative record and must match.
+        let bad = leak(SmmuConfig {
+            hash: 0,
+            ..*c.smmu.unwrap()
+        });
+        c.smmu = Some(bad);
+        assert_eq!(validate(&c).unwrap_err().code, ErrorCode::Smmu);
+        // Semantically corrupted entry (extra bypass) with matching hash.
+        let mut table = vec![0u8; SMMU_STREAM_TABLE_SIZE];
+        for sid in 0..SMMU_MAX_STREAMS {
+            let word0 = crate::smmu::expected_word0(M4_DEVICES, sid);
+            table[sid * SMMU_STE_SIZE..sid * SMMU_STE_SIZE + 8]
+                .copy_from_slice(&word0.to_le_bytes());
+        }
+        table[0x30 * SMMU_STE_SIZE..0x30 * SMMU_STE_SIZE + 8]
+            .copy_from_slice(&SMMU_STE_BYPASS_WORD0.to_le_bytes());
+        let table: &'static [u8] = leak(table.into_boxed_slice());
+        let corrupt = leak(SmmuConfig {
+            stream_table: table,
+            hash: crate::smmu::fnv1a64(table),
+            ..*c.smmu.unwrap()
+        });
+        let mut c = m4_config();
+        c.smmu = Some(corrupt);
+        assert_eq!(validate(&c).unwrap_err().code, ErrorCode::Smmu);
+    }
+
+    #[test]
+    fn rejects_shim_overlap_and_bad_owner() {
+        let mut c = m4_config();
+        let shim = leak(ShimConfig {
+            load_offset: 0,
+            entry_offset: 0,
+            ..*c.shim.unwrap()
+        });
+        c.shim = Some(shim);
+        assert_eq!(validate(&c).unwrap_err().code, ErrorCode::Shim);
+
+        // Owner must be a Linux VM.
+        let mut c = m4_config();
+        let vms = leak([
+            vm("instrument", 0x5000_0000, 0),
+            vm("adas", 0x5100_0000, 1),
+            VmConfig {
+                name: "service",
+                ..vm("s", 0x6100_0000, 2)
+            },
+        ]);
+        c.vms = vms;
+        assert_eq!(validate(&c).unwrap_err().code, ErrorCode::Shim);
+    }
+
+    #[test]
+    fn rejects_pcie_and_smmu_window_overlaps() {
+        let mut c = m4_config();
+        let pcie = leak(PcieConfig {
+            mmio_pa: 0x0905_0000,
+            ..*c.pcie.unwrap()
+        });
+        c.pcie = Some(pcie);
+        assert_eq!(validate(&c).unwrap_err().code, ErrorCode::PcieOverlap);
+        let mut c = m4_config();
+        let pcie = leak(PcieConfig {
+            ecam_ipa: 0x5000_0000,
+            ..*c.pcie.unwrap()
+        });
+        c.pcie = Some(pcie);
+        assert_eq!(validate(&c).unwrap_err().code, ErrorCode::PcieOverlap);
     }
 }

@@ -34,6 +34,7 @@ pub mod ipc;
 pub mod partition;
 pub mod platform;
 pub mod scheduler;
+pub mod smmu;
 pub mod stage2;
 #[cfg(any(target_arch = "aarch64", test))]
 pub(crate) mod vgic;

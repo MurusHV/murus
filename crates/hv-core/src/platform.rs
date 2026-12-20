@@ -13,6 +13,9 @@ pub enum El2Irq {
     Timer,
     /// The GIC virtualization maintenance interrupt (PPI 25).
     Maintenance,
+    /// A routable shared peripheral interrupt (INTID >= 32), forwarded to the
+    /// owning VM as a virtual Group 1 IRQ (M4: host PCIe legacy INTx).
+    Spi(u32),
     /// Spurious or currently ignored interrupt.
     Spurious,
 }

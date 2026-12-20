@@ -22,6 +22,7 @@ members = [
     "crates/hv-core",
     "crates/platform-qemu-virt",
     "crates/guest-stub",
+    "crates/smmu-shim",
     "crates/config-tool",
 ]
 

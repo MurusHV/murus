@@ -9,6 +9,8 @@
 //! 3. On `aarch64-unknown-none`, build the `murus-guest-stub` blob and flatten
 //!    it with `llvm-objcopy -O binary` into `$OUT_DIR/guest-stub.bin`, which the
 //!    library embeds via `include_bytes!`.
+//! 4. On `aarch64-unknown-none`, build the `murus-smmu-shim` blob the same way
+//!    (`$OUT_DIR/smmu-shim.bin`) and pass it to the config generator (M4).
 //!
 //! The stub build is a nested `cargo build` into a private target directory so
 //! it never contends with the parent build's lock. Both `$CARGO` and `$RUSTC`
@@ -37,6 +39,11 @@ fn main() {
     println!("cargo:rerun-if-changed=../guest-stub/build.rs");
     println!("cargo:rerun-if-changed=../guest-stub/linker.ld");
     println!("cargo:rerun-if-changed=../guest-stub/Cargo.toml");
+    println!("cargo:rerun-if-changed=../smmu-shim/src/main.rs");
+    println!("cargo:rerun-if-changed=../smmu-shim/src/entry.s");
+    println!("cargo:rerun-if-changed=../smmu-shim/build.rs");
+    println!("cargo:rerun-if-changed=../smmu-shim/linker.ld");
+    println!("cargo:rerun-if-changed=../smmu-shim/Cargo.toml");
     let config_path = env::var("MURUS_CONFIG")
         .map(PathBuf::from)
         .unwrap_or_else(|_| Path::new("config/default.toml").to_path_buf());
@@ -56,11 +63,12 @@ fn main() {
     );
 
     let stub = build_guest_stub(&manifest_dir);
-    generate_config(&manifest_dir, &stub, &config_path);
+    let shim = build_smmu_shim(&manifest_dir);
+    generate_config(&manifest_dir, &stub, &shim, &config_path);
 }
 
 /// Generates the embedded configuration + guest images from `config/default.toml`.
-fn generate_config(manifest_dir: &str, stub: &Path, config: &Path) {
+fn generate_config(manifest_dir: &str, stub: &Path, shim: &Path, config: &Path) {
     let out_dir = env::var("OUT_DIR").expect("OUT_DIR is not set");
     let config = if config.is_absolute() {
         config.to_path_buf()
@@ -70,7 +78,7 @@ fn generate_config(manifest_dir: &str, stub: &Path, config: &Path) {
         Path::new(manifest_dir).join("../..").join(config)
     };
     let gen_dir = PathBuf::from(&out_dir).join("generated");
-    let _summary = murus_config::generate(&config, stub, &gen_dir)
+    let _summary = murus_config::generate_with_shim(&config, stub, Some(shim), &gen_dir)
         .expect("failed to generate embedded guest configuration");
 }
 
@@ -113,6 +121,44 @@ fn build_guest_stub(manifest_dir: &str) -> PathBuf {
     assert!(status.success(), "llvm-objcopy of guest-stub failed");
 
     println!("cargo:rerun-if-env-changed=FERROCENE_REQUIRED");
+    bin
+}
+
+/// Builds `smmu-shim.bin` into `$OUT_DIR` (M4 service VM EL1 shim).
+fn build_smmu_shim(manifest_dir: &str) -> PathBuf {
+    let out_dir = env::var("OUT_DIR").expect("OUT_DIR is not set");
+    let out_dir = PathBuf::from(&out_dir);
+    let cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+
+    let manifest = Path::new(manifest_dir)
+        .join("../smmu-shim/Cargo.toml")
+        .canonicalize()
+        .expect("failed to resolve smmu-shim/Cargo.toml");
+    let target_dir = out_dir.join("smmu-shim-target");
+
+    let status = Command::new(&cargo)
+        .arg("build")
+        .arg("--release")
+        .arg("--manifest-path")
+        .arg(&manifest)
+        .arg("--target")
+        .arg("aarch64-unknown-none")
+        .env("CARGO_TARGET_DIR", &target_dir)
+        .status()
+        .expect("failed to spawn cargo for smmu-shim");
+    assert!(status.success(), "cargo build of murus-smmu-shim failed");
+
+    let elf = target_dir.join("aarch64-unknown-none/release/smmu-shim");
+    let bin = out_dir.join("smmu-shim.bin");
+    let objcopy = locate_objcopy();
+    let status = Command::new(&objcopy)
+        .arg("-O")
+        .arg("binary")
+        .arg(&elf)
+        .arg(&bin)
+        .status()
+        .expect("failed to spawn llvm-objcopy");
+    assert!(status.success(), "llvm-objcopy of smmu-shim failed");
     bin
 }
 
