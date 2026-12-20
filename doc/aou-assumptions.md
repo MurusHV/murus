@@ -244,6 +244,46 @@
 
 ---
 
+## AOU-023 QEMU SMMUv3 模型边界与 program-then-lock 原型范围（M4）
+
+**假设**：QEMU 11.1.3 的 `iommu=smmuv3` 是功能子集：只有单一 MMIO 窗（0x09050000/0x20000），覆盖 PCIe root complex 而不覆盖 guest virtio-mmio；支持静态线性流表与 SMMUEN/STRTAB 编程，无 EL3/安全固件、无 MMIO 别名窗、无 power/clock/reset 控制寄存器。M4 原型对 service VM 的 host PCIe SID（0x8/0x10/0x18）配置为 bypass、其余 SID 为 abort，验证的是「shim 编程 + EL2 全量审计 + 锁定 + 写 fault」机制，不是 host PCIe DMA 隔离本身；Phase 2 真板必须重新枚举攻击面并落地完整 stage-2 转换。
+
+**为什么选择**：QEMU 模型只用于验证五步时序与审计/锁定回归；bypass 流表确保 QEMU 下 host PCIe 设备仍可被 service Linux 枚举（数据面未启用）。QEMU 无 EL3/别名/power 通道，故这些项在原型中显式记 N/A 而非静默忽略。
+
+**证据 ID**：`EVID-M4-SMMU-WINDOW`、`EVID-M4-SA003-1`、`EVID-M4-SA003-3`（`tools/test-m4.py normal|sa003`；`[smmu] enumerate channels: ... alias=N/A ... secure_el3=N/A ... power_clock_reset=N/A`）。
+
+---
+
+## AOU-024 host PCIe 平台配置与 40-bit stage-2 输出地址（M4）
+
+**假设**：QEMU `virt` PCIe host 的 ECAM 为 0x4010000000/0x10000000，32-bit MMIO 为 0x10000000/0x2eff0000，IO 为 0x3eff0000/0x10000，64-bit MMIO 为 0x8000000000 起，经 guest IPA 别名（0x0e0000000/0x10000000）暴露给 Linux；host 设备 RID 为 01.0→0x8、02.0→0x10、03.0→0x18（QEMU 分配，配置中显式绑定）；Cortex-A72 的 stage-2 输出地址需 40-bit（`VTCR_EL2.PS=0b010`）。service Linux 的 FDT `pcie@10000000` 使用 3 个 ranges（IO/32-bit/64-bit，7 cells/window），且不包含 SMMU 节点或 iommu-map。
+
+**为什么选择**：32-bit stage-2 输出地址在映射 4 GiB 以上 ECAM 时触发 translation fault（实测），QEMU PCIe host 的 64-bit MMIO 需经 IPA 别名才能被 guest 的 32-bit CPU 地址空间访问；guest DT 不暴露 SMMU 以免 Linux SMMU 驱动探测/写入。
+
+**证据 ID**：`EVID-M4-PCIE`（`tools/test-m4.py normal`：`pci-host-generic` 枚举 00:01.0/02.0/03.0、virtio-pci 绑定、host virtio-blk 出 `[vda]`）。
+
+---
+
+## AOU-025 服务 VM 窗口期不可抢占与锁定后写 fault（M4）
+
+**假设**：SMMU 窗口（shim stage-2 映射 SMMU→锁定）内，EL2 定时器中断仍处理但不抢占该服务 VM（shim 单线程、guest IRQ 屏蔽；其他 VM 无 SMMU 映射）；锁定后服务 VM 进入 locked stage-2（SMMU MMIO `Access::None`、PCIe ECAM/MMIO 映射），并执行 `TLBI`+`DSB`/`ISB`；shim 随后执行一次写 SMMU MMIO，必须触发 stage-2 fault，EL2 断言 SMMU 寄存器状态未变后才切换到 Linux。审计失败（越权流表项注入）时 EL2 拒绝锁定且不进入 Linux 服务 VM。
+
+**为什么选择**：只有确保窗口内没有其他 VM/Linux 运行，SA-003-2 的「窗口内只有 shim」论证才成立；`Access::None` 使锁定后任何 SMMU 访问都陷入 EL2 成为可观测的 guest fault；切换前由 shim 自身完成写探测，可在不修改 sibling `service-vm` 的前提下验证锁定生效。
+
+**证据 ID**：`EVID-M4-SMMU-WINDOW`（`window_ticks` 与顺序日志）、`EVID-M4-SA003-1`（`sa003`: `audit failed ... refusing to lock`）、`EVID-M4-SA003-3`（`normal`: `lock probe fault vm2 write=1 ... state_unchanged=1`）。
+
+---
+
+## AOU-026 服务 VM 宿主 PCIe 数据面边界（M4）
+
+**假设**：QEMU 11.1.3 无 `vhost-vsock-pci`，M4 用 `virtio-blk-pci`（host ext2 disk）、`virtio-net-pci`（socket netdev）与 `virtio-serial-pci`+Unix chardev 作为 host-facing PCIe 设备示例；guest 前端仍是 virtio-mmio 经服务 VM 转发。host PCIe 设备由 service Linux 枚举并绑定 virtio-pci，但 guest virtio-net 外部连通、vsock 宿主通信、guest virtio-blk 经宿主 PCIe 后端的数据面尚未实现/端到端验证；服务 VM 用户态仍是 M3 的内部 loopback/echo 后端，未修改 sibling `service-vm`。
+
+**为什么选择**：M4 的可验证范围聚焦 SMMU 五步与平台 PCIe 暴露；数据面需要服务 VM 用户态后端改造（转发到 host PCIe 设备），留待后续集成。QEMU 11.1.3 的 `vhost-vsock-pci` 缺失使 vsock 宿主通道改用串行字符设备等价路径，并在文档中标注。
+
+**证据 ID**：`EVID-M4-PCIE`（service Linux 枚举与 virtio-pci 绑定）；`EVID-M3-BOOT`（guest 内部后端回归仍通过）。
+
+---
+
 ## 维护约定
 
 * 新增「对环境/硬件的承诺」时，追加新的 `AOU-xxx` 条目；改动既有假设时，**标记 retired 并保留历史**（规则同 [`requirements.md`](./requirements.md) §3 需求状态机）。

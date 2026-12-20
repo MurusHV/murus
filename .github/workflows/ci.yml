@@ -48,7 +48,7 @@ jobs:
       - name: Clippy (cross, aarch64 runtime crates)
         run: |
           cargo clippy --target aarch64-unknown-none \
-            -p murus-hv-core -p murus-platform-qemu-virt -p murus-guest-stub \
+            -p murus-hv-core -p murus-platform-qemu-virt -p murus-guest-stub -p murus-smmu-shim \
             --lib --bins -- -D warnings
 
       - name: Clippy (host, pure-logic crates)
@@ -213,7 +213,7 @@ jobs:
           # the exit code. The enforced judge is the JSON hard gate below
           # (which fails on malformed output). Verified locally: ASCII rc=1,
           # JSON rc=0 for the same crate.
-          for c in hv-core platform-qemu-virt guest-stub; do
+          for c in hv-core platform-qemu-virt guest-stub smmu-shim; do
             cargo geiger --manifest-path "$PWD/crates/$c/Cargo.toml" \
               || echo "note: geiger exited $? for $c (benign 'never scanned' warnings)"
           done
@@ -222,11 +222,13 @@ jobs:
       # is geiger's JSON `forbids_unsafe` field, NOT the ASCII-table emoji
       # (which this round showed to disagree with the facts — `0/0` does not
       # mean "no unsafe", the `?` means "no forbid").
-      - name: Unsafe hard gate (guest-stub forbids unsafe)
+      - name: Unsafe hard gate (guest-stub and smmu-shim forbid unsafe)
         env:
           CARGO_BUILD_TARGET: aarch64-unknown-none
         run: |
-          cargo geiger --manifest-path "$PWD/crates/guest-stub/Cargo.toml" --output-format Json \
+          for c in guest-stub smmu-shim; do
+            echo "== $c"
+            cargo geiger --manifest-path "$PWD/crates/$c/Cargo.toml" --output-format Json \
             | python3 -c 'import json,sys
           def walk(o):
               if isinstance(o, dict):
@@ -316,3 +318,55 @@ jobs:
       - name: SA-004 end-to-end
         working-directory: ${{ github.workspace }}/murus
         run: python3 tools/test-m3.py sa004
+
+  m4-end-to-end:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/develop')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout hypervisor
+        uses: actions/checkout@v4
+        with:
+          path: murus
+
+      - name: Checkout guests
+        uses: actions/checkout@v4
+        with:
+          repository: MurusHV/guests
+          ref: develop
+          path: guests
+
+      - name: Checkout service-vm
+        uses: actions/checkout@v4
+        with:
+          repository: MurusHV/service-vm
+          ref: develop
+          path: service-vm
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.99.1
+          targets: aarch64-unknown-none
+
+      - name: Install M3 build and QEMU dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            qemu-system-arm gcc-aarch64-linux-gnu \
+            make bc flex bison libssl-dev libelf-dev \
+            python3 xz-utils cpio e2fsprogs
+
+      - name: Build guest artifacts (kernel, BusyBox, initramfs, rootfs)
+        working-directory: ${{ github.workspace }}
+        run: |
+          ./guests/scripts/build-all.sh
+
+      - name: Normal M4 SMMU end-to-end
+        working-directory: ${{ github.workspace }}/murus
+        run: python3 tools/test-m4.py normal
+
+      - name: SA-003 audit-failure injection
+        working-directory: ${{ github.workspace }}/murus
+        run: python3 tools/test-m4.py sa003
+

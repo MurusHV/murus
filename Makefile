@@ -54,7 +54,7 @@ QEMU_ARGS     := -M virt,virtualization=on,gic-version=3 \
                  -display none -monitor none \
                  -serial stdio -serial file:$(VM_UART_LOG)
 
-.PHONY: all build run test debug test-run test-inject test-inject-nested test-m3 test-m3-sa004 clean
+.PHONY: all build run test debug test-run test-inject test-inject-nested test-m3 test-m3-sa004 test-m4 test-m4-sa003 clean
 
 all: build
 
@@ -106,6 +106,14 @@ test-m3:
 
 test-m3-sa004:
 	python3 tools/test-m3.py sa004
+
+# M4 end-to-end tests: QEMU virt with iommu=smmuv3 and host PCIe devices for
+# the service VM (needs the M3 guest artifacts in ../tarball/m3).
+test-m4:
+	python3 tools/test-m4.py normal
+
+test-m4-sa003:
+	python3 tools/test-m4.py sa003
 
 clean:
 	$(CARGO) clean

@@ -974,10 +974,16 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
         }
         if pcie.mmio_pa % PAGE_SIZE != 0
             || !aligned_size(pcie.mmio_size, PAGE_SIZE)
-            || pcie.mmio_pa.checked_add(pcie.mmio_size).is_none_or(|e| e > (1u64 << 32))
+            || pcie
+                .mmio_pa
+                .checked_add(pcie.mmio_size)
+                .is_none_or(|e| e > (1u64 << 32))
             || pcie.io_pa % PAGE_SIZE != 0
             || !aligned_size(pcie.io_size, PAGE_SIZE)
-            || pcie.io_pa.checked_add(pcie.io_size).is_none_or(|e| e > (1u64 << 32))
+            || pcie
+                .io_pa
+                .checked_add(pcie.io_size)
+                .is_none_or(|e| e > (1u64 << 32))
         {
             return Err(err(ErrorCode::Pcie, 1));
         }
@@ -991,7 +997,10 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
         }
         if pcie.mmio64_pa % PAGE_SIZE != 0
             || !aligned_size(pcie.mmio64_size, PAGE_SIZE)
-            || pcie.mmio64_pa.checked_add(pcie.mmio64_size).is_none_or(|e| e > (1u64 << 48))
+            || pcie
+                .mmio64_pa
+                .checked_add(pcie.mmio64_size)
+                .is_none_or(|e| e > (1u64 << 48))
             || pcie.mmio64_ipa % PAGE_SIZE != 0
             || pcie
                 .mmio64_ipa
@@ -1140,7 +1149,7 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
         let desc = owner.descriptor_base;
         let desc_size = 2 * PAGE_SIZE; // shim descriptor page + staged stream-table page
         if desc == 0
-            || desc % PAGE_SIZE != 0
+            || !desc.is_multiple_of(PAGE_SIZE)
             || desc < owner.ram_base
             || desc
                 .checked_add(desc_size)

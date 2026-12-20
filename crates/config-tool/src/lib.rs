@@ -622,7 +622,8 @@ pub fn load_with_shim(
     let mut pcie_static: Option<&'static PcieConfig> = None;
     let mut smmu_static: Option<&'static SmmuConfig> = None;
     let mut shim_static: Option<&'static ShimConfig> = None;
-    let have_m4 = root.get("pcie").is_some() || root.get("smmu").is_some() || root.get("shim").is_some();
+    let have_m4 =
+        root.get("pcie").is_some() || root.get("smmu").is_some() || root.get("shim").is_some();
     if have_m4 {
         let pcie_t = root
             .get("pcie")
