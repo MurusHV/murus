@@ -20,8 +20,8 @@
 - `python3 tools/check-platform-boundary.py`：通过；`tools/trace-requirements.py` 无非豁免未覆盖段。
 - `python3 -m reuse lint`：通过。
 - 端到端：`test-run`、`test-m3`、`test-m3-sa004`、`test-m4`、`test-m4-sa003`、`test-m5` 均通过。
-- CI 固定 `runs-on: ubuntu-24.04`，并通过 `QEMU_PACKAGE_VERSION` 固定 QEMU 8.2.2 包版本；nightly `schedule` 事件同时覆盖 M3/M4/M5 端到端作业（`.github/workflows/ci.yml`）。
-- 本地开发环境的 QEMU 为 11.1.3；CI 固定为 8.2.2，两者的版本均在运行日志中记录。
+- CI 固定 `runs-on: ubuntu-26.04`，并通过 `QEMU_PACKAGE_VERSION` 固定 QEMU 10.2.1 包版本（该版本支持 SMMUv3 两阶段翻译）；nightly `schedule` 事件同时覆盖 M3/M4/M5 端到端作业（`.github/workflows/ci.yml`）。
+- 本地开发环境的 QEMU 为 11.1.3；CI 固定为 10.2.1，两者均支持 M4 所需的 SMMUv3 stage-2 翻译。
 - 六个仓库均配置 `origin` 多 pushurl（Gitee fetch + Gitee/GitHub push），同时保留命名 remote；未推送任何提交。
 - `murus`、`guests`、`service-vm`、`manifest` 的当前改动均在本地 `develop` 提交。
 
