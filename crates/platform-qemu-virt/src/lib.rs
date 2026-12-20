@@ -121,7 +121,37 @@ impl Platform for QemuVirt {
         unsafe {
             uart::vm_init();
             gic::init();
+            // Route configured SPIs (M4 host PCIe INTx lines 35..38) to the
+            // owning VM's pCPU. Only INTID >= 32 are SPIs; SGIs/PPIs are
+            // handled per-core.
+            let config = &generated::MURUS_CONFIG;
+            for route in config.irq_routes {
+                if route.intid >= 32 {
+                    let core = config
+                        .vms
+                        .get(route.vm as usize)
+                        .map_or(0, |vm| vm.pcpu as usize);
+                    gic::enable_spi(route.intid, core);
+                }
+            }
             timer::init();
+            let st = gic::debug_spi_state(35);
+            let p = self;
+            p.puts("[gicdbg] ctlr=");
+            p.putc(b'0' + ((st[0] >> 6) & 1) as u8);
+            p.putc(b'0' + ((st[0] >> 5) & 1) as u8);
+            p.putc(b'0' + ((st[0] >> 4) & 1) as u8);
+            p.putc(b'0' + ((st[0] >> 1) & 1) as u8);
+            p.puts("grp=");
+            p.putc(b'0' + ((st[2] >> 3) & 1) as u8);
+            p.puts(" en=");
+            p.putc(b'0' + ((st[3] >> 3) & 1) as u8);
+            p.puts(" pend=");
+            p.putc(b'0' + ((st[4] >> 3) & 1) as u8);
+            p.puts(" route=");
+            let core = st[5] & 0xff;
+            p.putc(b'0' + core as u8);
+            p.puts("\n");
         }
     }
 
@@ -162,12 +192,13 @@ impl Platform for QemuVirt {
         // SAFETY: only reached from the EL2 IRQ handler while an IRQ is active.
         unsafe {
             let intid = gic::ack();
-            if intid < 1023 {
+            if intid < 1023 && !(35..=38).contains(&intid) {
                 gic::eoi(intid);
             }
             match intid {
                 gic::CNTHP_INTID => El2Irq::Timer,
                 gic::VGIC_MAINT_INTID => El2Irq::Maintenance,
+                32..=1019 => El2Irq::Spi(intid as u32),
                 _ => El2Irq::Spurious,
             }
         }

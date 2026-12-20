@@ -29,11 +29,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use murus_hv_core::config::{
-    self, BootGroup, Config, ErrorCode, IrqRoute, MmioRange, TdmPcpu, TdmSlot, VirtioDevice,
-    VmConfig, VmKind, CONFIG_VERSION,
+    self, BootGroup, Config, ErrorCode, IrqRoute, MmioRange, PcieConfig, PcieDevice, ShimConfig,
+    SmmuConfig, TdmPcpu, TdmSlot, VirtioDevice, VmConfig, VmKind, CONFIG_VERSION, SMMU_MAX_STREAMS,
+    SMMU_STE_SIZE, SMMU_STREAM_TABLE_LOG2SIZE, SMMU_STREAM_TABLE_SIZE,
 };
 use murus_hv_core::image;
 use murus_hv_core::partition::Access;
+use murus_hv_core::smmu;
 
 /// Configuration error with a stable code and message.
 #[derive(Debug, Clone)]
@@ -135,6 +137,10 @@ fn code_name(code: ErrorCode) -> &'static str {
         ErrorCode::BootGroup => "boot group",
         ErrorCode::Capacity => "capacity",
         ErrorCode::Ram => "ram",
+        ErrorCode::Pcie => "pcie",
+        ErrorCode::PcieOverlap => "pcie overlap",
+        ErrorCode::Smmu => "smmu",
+        ErrorCode::Shim => "shim",
     }
 }
 
@@ -318,6 +324,29 @@ fn wrap_payload(payload: &[u8], kind: u16, load: u64, entry: u64) -> Result<Vec<
 /// No runnable example in documentation; the crate's unit tests call this with
 /// temporary TOML files.
 pub fn load(config_path: &Path, stub: Option<&Path>) -> Result<Loaded, Error> {
+    load_with_shim(config_path, stub, None)
+}
+
+/// Loads and validates a configuration, resolving the `smmu-shim` image from
+/// `shim` when the configuration references it (M4).
+///
+/// # Errors
+///
+/// Returns [`Error`] for parse, I/O, or validation failures.
+///
+/// # Panics
+///
+/// Does not panic for malformed input.
+///
+/// # Examples
+///
+/// No runnable example in documentation; exercised by the crate's unit tests
+/// and the platform build script.
+pub fn load_with_shim(
+    config_path: &Path,
+    stub: Option<&Path>,
+    shim: Option<&Path>,
+) -> Result<Loaded, Error> {
     let text = fs::read_to_string(config_path)
         .map_err(|e| Error::io(format!("cannot read {}: {}", config_path.display(), e)))?;
     let normalized = normalize(&text);
@@ -590,6 +619,131 @@ pub fn load(config_path: &Path, stub: Option<&Path>) -> Result<Loaded, Error> {
     }
     let groups_static = leak_slice(groups);
 
+    // ---- M4: PCIe root complex, SMMUv3 program-then-lock, EL1 shim ----
+    let mut pcie_static: Option<&'static PcieConfig> = None;
+    let mut smmu_static: Option<&'static SmmuConfig> = None;
+    let mut shim_static: Option<&'static ShimConfig> = None;
+    let have_m4 = root.get("pcie").is_some() || root.get("smmu").is_some() || root.get("shim").is_some();
+    if have_m4 {
+        let pcie_t = root
+            .get("pcie")
+            .ok_or_else(|| Error::parse("missing [pcie] table (M4)"))
+            .and_then(|v| table(v, "[pcie]"))?;
+        let smmu_t = root
+            .get("smmu")
+            .ok_or_else(|| Error::parse("missing [smmu] table (M4)"))
+            .and_then(|v| table(v, "[smmu]"))?;
+        let shim_t = root
+            .get("shim")
+            .ok_or_else(|| Error::parse("missing [shim] table (M4)"))
+            .and_then(|v| table(v, "[shim]"))?;
+
+        let host_vm = find_vm(vm_static, req_str(pcie_t, "host_vm", "[pcie]")?, "[pcie]")?;
+        let mut devices: Vec<PcieDevice> = Vec::new();
+        if let Some(list) = pcie_t.get("device") {
+            let list = list
+                .as_array()
+                .ok_or_else(|| Error::parse("`pcie.device` must be an array of tables"))?;
+            for (i, value) in list.iter().enumerate() {
+                let ctx = format!("pcie.device[{}]", i);
+                let t = table(value, &ctx)?;
+                devices.push(PcieDevice {
+                    name: Box::leak(req_str(t, "name", &ctx)?.to_string().into_boxed_str()),
+                    rid: req_u64(t, "rid", &ctx)? as u16,
+                    bypass: opt_bool(t, "bypass", true)?,
+                });
+            }
+        }
+        let pcie = PcieConfig {
+            host_vm,
+            ecam_pa: req_u64(pcie_t, "ecam_pa", "[pcie]")?,
+            ecam_ipa: opt_u64(pcie_t, "ecam_ipa", "[pcie]", 0x4000_0000)?,
+            ecam_size: req_u64(pcie_t, "ecam_size", "[pcie]")?,
+            mmio_pa: req_u64(pcie_t, "mmio_pa", "[pcie]")?,
+            mmio_size: req_u64(pcie_t, "mmio_size", "[pcie]")?,
+            mmio64_pa: opt_u64(pcie_t, "mmio64_pa", "[pcie]", 0)?,
+            mmio64_ipa: opt_u64(pcie_t, "mmio64_ipa", "[pcie]", 0xE000_0000)?,
+            mmio64_size: opt_u64(pcie_t, "mmio64_size", "[pcie]", 0)?,
+            io_pa: req_u64(pcie_t, "io_pa", "[pcie]")?,
+            io_size: req_u64(pcie_t, "io_size", "[pcie]")?,
+            devices: leak_slice(devices),
+        };
+
+        let owner_vm = find_vm(vm_static, req_str(smmu_t, "owner_vm", "[smmu]")?, "[smmu]")?;
+        let base = req_u64(smmu_t, "base", "[smmu]")?;
+        let size = req_u64(smmu_t, "size", "[smmu]")?;
+        let stream_table_base = req_u64(smmu_t, "stream_table_base", "[smmu]")?;
+        let inject_unauthorized = opt_bool(smmu_t, "inject_unauthorized", false)?;
+        let log2size = opt_u64(
+            smmu_t,
+            "log2size",
+            "[smmu]",
+            SMMU_STREAM_TABLE_LOG2SIZE as u64,
+        )? as u8;
+        let mut table_bytes = vec![0u8; SMMU_STREAM_TABLE_SIZE];
+        for sid in 0..SMMU_MAX_STREAMS {
+            let word0 = smmu::expected_word0(pcie.devices, sid);
+            table_bytes[sid * SMMU_STE_SIZE..sid * SMMU_STE_SIZE + 8]
+                .copy_from_slice(&word0.to_le_bytes());
+        }
+        let hash = fnv1a64(&table_bytes);
+        let expected_regs = smmu::expected_registers(stream_table_base, log2size);
+        let state_hash = smmu::state_hash(&table_bytes, &expected_regs);
+        let smmu_cfg = SmmuConfig {
+            owner_vm,
+            base,
+            size,
+            stream_table_base,
+            stream_table: Box::leak(table_bytes.into_boxed_slice()),
+            log2size,
+            hash,
+            state_hash,
+            inject_unauthorized,
+        };
+
+        let shim_vm = find_vm(vm_static, req_str(shim_t, "vm", "[shim]")?, "[shim]")?;
+        let shim_image_name = req_str(shim_t, "image", "[shim]")?;
+        let shim_image_path = if shim_image_name == "smmu-shim" {
+            shim.ok_or_else(|| {
+                Error::parse("[shim]: image `smmu-shim` requires the platform shim blob path")
+            })?
+            .to_path_buf()
+        } else {
+            let p = Path::new(shim_image_name);
+            if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                base_dir.join(p)
+            }
+        };
+        inputs.push(shim_image_path.clone());
+        let shim_payload = fs::read(&shim_image_path).map_err(|e| {
+            Error::io(format!(
+                "[shim]: cannot read {}: {}",
+                shim_image_path.display(),
+                e
+            ))
+        })?;
+        let shim_load = opt_u64(shim_t, "load_offset", "[shim]", 0x0800_0000)?;
+        let shim_entry = opt_u64(shim_t, "entry_offset", "[shim]", shim_load)?;
+        let shim_wrapped = wrap_payload(
+            &shim_payload,
+            image::IMAGE_KIND_BAREMETAL,
+            shim_load,
+            shim_entry,
+        )?;
+        let shim_cfg = ShimConfig {
+            vm: shim_vm,
+            image: Box::leak(shim_wrapped.into_boxed_slice()),
+            entry_offset: shim_entry,
+            load_offset: shim_load,
+        };
+
+        pcie_static = Some(Box::leak(Box::new(pcie)));
+        smmu_static = Some(Box::leak(Box::new(smmu_cfg)));
+        shim_static = Some(Box::leak(Box::new(shim_cfg)));
+    }
+
     let config = Config {
         name,
         version,
@@ -605,6 +759,9 @@ pub fn load(config_path: &Path, stub: Option<&Path>) -> Result<Loaded, Error> {
         mmio: mmio_static,
         tdm: tdm_static,
         boot_groups: groups_static,
+        pcie: pcie_static,
+        smmu: smmu_static,
+        shim: shim_static,
     };
     let static_config: &'static Config = Box::leak(Box::new(config));
     if let Err(e) = config::validate(static_config) {
@@ -647,7 +804,31 @@ pub fn load(config_path: &Path, stub: Option<&Path>) -> Result<Loaded, Error> {
 ///
 /// No runnable example in documentation; covered by the crate's unit tests.
 pub fn generate(config_path: &Path, stub: &Path, out_dir: &Path) -> Result<Summary, Error> {
-    let loaded = load(config_path, Some(stub))?;
+    generate_with_shim(config_path, stub, None, out_dir)
+}
+
+/// Like [`generate`], but also resolves the `smmu-shim` image from `shim` when
+/// the configuration references it (M4).
+///
+/// # Errors
+///
+/// Returns [`Error`] on parse, validation, or I/O failure.
+///
+/// # Panics
+///
+/// Does not panic for valid inputs.
+///
+/// # Examples
+///
+/// No runnable example; covered by the crate's unit tests and the platform
+/// build script.
+pub fn generate_with_shim(
+    config_path: &Path,
+    stub: &Path,
+    shim: Option<&Path>,
+    out_dir: &Path,
+) -> Result<Summary, Error> {
+    let loaded = load_with_shim(config_path, Some(stub), shim)?;
     fs::create_dir_all(out_dir)
         .map_err(|e| Error::io(format!("cannot create {}: {}", out_dir.display(), e)))?;
     let config = loaded.config;
@@ -807,8 +988,83 @@ pub fn generate_code(config: &Config, image_files: &[PathBuf]) -> String {
     }
     s.push_str("];\n");
 
+    // ---- M4: PCIe root complex, SMMUv3 and EL1 shim ----
+    let m4_fields;
+    if let (Some(pcie), Some(smmu), Some(shim)) = (config.pcie, config.smmu, config.shim) {
+        s.push_str(&format!(
+            "static MURUS_SMMU_STREAM_TABLE: [u8; {}] = [\n",
+            smmu.stream_table.len()
+        ));
+        for (i, b) in smmu.stream_table.iter().enumerate() {
+            if i % 16 == 0 {
+                s.push_str("    ");
+            }
+            s.push_str(&format!("{:#04x}, ", b));
+            if i % 16 == 15 {
+                s.push('\n');
+            }
+        }
+        s.push_str("\n];\n");
+        s.push_str(&format!(
+            "static MURUS_PCIE_DEVICES: [murus_hv_core::config::PcieDevice; {}] = [\n",
+            pcie.devices.len()
+        ));
+        for d in pcie.devices {
+            s.push_str(&format!(
+                "    murus_hv_core::config::PcieDevice {{ name: {:?}, rid: {:#x}, bypass: {} }},\n",
+                d.name, d.rid, d.bypass
+            ));
+        }
+        s.push_str("];\n");
+        s.push_str(&format!(
+            "static MURUS_PCIE: murus_hv_core::config::PcieConfig = murus_hv_core::config::PcieConfig {{ host_vm: {}, ecam_pa: {:#x}, ecam_ipa: {:#x}, ecam_size: {:#x}, mmio_pa: {:#x}, mmio_size: {:#x}, mmio64_pa: {:#x}, mmio64_ipa: {:#x}, mmio64_size: {:#x}, io_pa: {:#x}, io_size: {:#x}, devices: &MURUS_PCIE_DEVICES }};\n",
+            pcie.host_vm,
+            pcie.ecam_pa,
+            pcie.ecam_ipa,
+            pcie.ecam_size,
+            pcie.mmio_pa,
+            pcie.mmio_size,
+            pcie.mmio64_pa,
+            pcie.mmio64_ipa,
+            pcie.mmio64_size,
+            pcie.io_pa,
+            pcie.io_size
+        ));
+        s.push_str(&format!(
+            "static MURUS_SMMU: murus_hv_core::config::SmmuConfig = murus_hv_core::config::SmmuConfig {{ owner_vm: {}, base: {:#x}, size: {:#x}, stream_table_base: {:#x}, stream_table: &MURUS_SMMU_STREAM_TABLE, log2size: {}, hash: {:#x}, state_hash: {:#x}, inject_unauthorized: {} }};\n",
+            smmu.owner_vm,
+            smmu.base,
+            smmu.size,
+            smmu.stream_table_base,
+            smmu.log2size,
+            smmu.hash,
+            smmu.state_hash,
+            smmu.inject_unauthorized
+        ));
+        s.push_str(&format!(
+            "static MURUS_SHIM_IMAGE: [u8; {}] = [\n",
+            shim.image.len()
+        ));
+        for (i, b) in shim.image.iter().enumerate() {
+            if i % 16 == 0 {
+                s.push_str("    ");
+            }
+            s.push_str(&format!("{:#04x}, ", b));
+            if i % 16 == 15 {
+                s.push('\n');
+            }
+        }
+        s.push_str("\n];\n");
+        s.push_str(&format!(
+            "static MURUS_SHIM: murus_hv_core::config::ShimConfig = murus_hv_core::config::ShimConfig {{ vm: {}, image: &MURUS_SHIM_IMAGE, entry_offset: {:#x}, load_offset: {:#x} }};\n",
+            shim.vm, shim.entry_offset, shim.load_offset
+        ));
+        m4_fields = "    pcie: Some(&MURUS_PCIE),\n    smmu: Some(&MURUS_SMMU),\n    shim: Some(&MURUS_SHIM),\n".to_string();
+    } else {
+        m4_fields = "    pcie: None,\n    smmu: None,\n    shim: None,\n".to_string();
+    }
     s.push_str(&format!(
-        "pub static MURUS_CONFIG: murus_hv_core::config::Config = murus_hv_core::config::Config {{\n    name: {:?},\n    version: {},\n    hash: {:#x},\n    ram_base: {:#x},\n    ram_size: {:#x},\n    smp: {},\n    sa004_test: {},\n    tdm_measure: {},\n    vms: &MURUS_VMS,\n    irq_routes: &MURUS_IRQ_ROUTES,\n    virtio: &MURUS_VIRTIO,\n    mmio: &MURUS_MMIO,\n    tdm: &MURUS_TDM,\n    boot_groups: &MURUS_BOOT_GROUPS,\n}};\n",
+"pub static MURUS_CONFIG: murus_hv_core::config::Config = murus_hv_core::config::Config {{\n    name: {:?},\n    version: {},\n    hash: {:#x},\n    ram_base: {:#x},\n    ram_size: {:#x},\n    smp: {},\n    sa004_test: {},\n    tdm_measure: {},\n    vms: &MURUS_VMS,\n    irq_routes: &MURUS_IRQ_ROUTES,\n    virtio: &MURUS_VIRTIO,\n    mmio: &MURUS_MMIO,\n    tdm: &MURUS_TDM,\n    boot_groups: &MURUS_BOOT_GROUPS,\n{}",
         config.name,
         config.version,
         config.hash,
@@ -816,8 +1072,10 @@ pub fn generate_code(config: &Config, image_files: &[PathBuf]) -> String {
         config.ram_size,
         config.smp,
         config.sa004_test,
-        config.tdm_measure
+        config.tdm_measure,
+        m4_fields
     ));
+    s.push_str("};\n");
 
     // Suppress unused warnings for empty generated arrays and imports.
     s.push_str("#[allow(dead_code)]\nfn _murus_generated_use() { let _ = &MURUS_CONFIG; }\n");

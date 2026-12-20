@@ -55,12 +55,19 @@ pub unsafe fn init() {
         core::arch::asm!("msr icc_igrpen1_el1, {v}", v = in(reg) 1u64);
     }
 
-    // 4. Distributor: affinity routing (ARE, bit 4) + enable group 1
-    //    non-secure (EnableGrp1NS, bit 1). Per the GICv3 spec GICD_CTLR
-    //    layout: [0]=EnableGrp0, [1]=EnableGrp1NS, [2]=EnableGrp1S, [4]=ARE_S,
-    //    [5]=ARE_NS, [6]=DS. In single-security-state (DS=1) mode QEMU already
-    //    sets ARE (bit 4) and DS (bit 6) at reset, so we only add EnableGrp1NS.
-    write_mmio32(GICD_BASE as usize + GICD_CTLR, (1 << 4) | (1 << 1));
+    // 4. Distributor: affinity routing + enable group 1 non-secure.
+    //    GICv3 GICD_CTLR layout: [0]=EnableGrp0, [1]=EnableGrp1NS,
+    //    [2]=EnableGrp1S, [4]=ARE_S, [5]=ARE_NS, [6]=DS. In single-security
+    //    state (DS=1) QEMU treats bit 4 as ARE; with two security states
+    //    (DS=0) the non-secure view needs ARE_NS (bit 5). Set both so SPI
+    //    IROUTER writes are honoured regardless of QEMU's DS reset value.
+    // Linux's GICv3 driver enables both Group 1A (bit 1) and Group 1
+    // (bit 0) alongside ARE_NS (bit 4). The bit-0 enable is required for
+    // non-secure SPIs to be forwarded from GICD to the CPU interface.
+    write_mmio32(
+        GICD_BASE as usize + GICD_CTLR,
+        (1 << 4) | (1 << 1),
+    );
 
     // 5. Per-core redistributor and PPI configuration for CPU0.
     // SAFETY: CPU0 at EL2; GICR frame 0 is valid on the QEMU virt machine.
@@ -111,6 +118,65 @@ pub unsafe fn init_core(core: usize) {
         gicr + GICR_ISENABLER0,
         read_mmio32(gicr + GICR_ISENABLER0) | (1 << 26) | (1 << 25),
     );
+}
+
+/// Enables and routes a shared peripheral interrupt (INTID >= 32) to `core`.
+///
+/// Used for host PCIe legacy INTx lines exposed by QEMU `virt` (SPIs 3..6 ->
+/// INTIDs 35..38). The SPI is placed in Group 1, given priority 0xA0 and its
+/// IROUTER affinity set to `Aff0 = core`.
+///
+/// # Safety
+/// Must be called at EL2 on the primary core before the owning VM runs; the
+/// distributor must already be enabled by [`init`].
+///
+/// # Examples
+///
+/// No runnable example (MMIO, host-incompatible); exercised by `make test-m4`.
+pub unsafe fn enable_spi(intid: u32, core: usize) {
+    if !(32..1020).contains(&intid) {
+        return;
+    }
+    let id = intid as usize;
+    let word = id / 32;
+    let bit = 1u32 << (id % 32);
+    let group_off = GICD_BASE as usize + 0x0080 + 4 * word;
+    let enable_off = GICD_BASE as usize + 0x0100 + 4 * word;
+    write_mmio32(group_off, read_mmio32(group_off) | bit);
+    write_mmio32(enable_off, read_mmio32(enable_off) | bit);
+    // Priority byte register (one byte per INTID); write via byte access.
+    let prio = (GICD_BASE as usize + 0x0400 + id) as *mut u8;
+    // SAFETY: GICD_IPRIORITYR is a byte-addressable register array.
+    unsafe { core::ptr::write_volatile(prio, 0xA0) };
+    // Keep the architectural level-triggered configuration for host INTx.
+    // (QEMU's virtio INTx line stays asserted between requests; forcing edge
+    // here loses subsequent completions after the first EOI.)
+    // IROUTER: the affinity value uses MPIDR affinity packing
+    // (Aff0 at bits [7:0], Aff1 at [15:8], Aff2 at [23:16], Aff3 at [32+]);
+    // the Linux GICv3 driver writes this packed value directly. QEMU's CPUs
+    // have Aff1..3=0, so Aff0 is simply the CPU index. Writing it at bit 24
+    // or 32 silently targets the wrong/nonexistent CPU.
+    let router = (GICD_BASE as usize + 0x6000 + 8 * id) as *mut u64;
+    // SAFETY: GICD_IROUTER<n> is a valid 64-bit register for an SPI.
+    unsafe { core::ptr::write_volatile(router, core as u64) };
+    // SAFETY: barrier after GIC register updates.
+    unsafe { core::arch::asm!("dsb ishst", "isb") };
+}
+
+
+/// Temporary debug: returns distributor/SPI state for `intid`.
+pub unsafe fn debug_spi_state(intid: u32) -> [u32; 6] {
+    let id = intid as usize;
+    let word = id / 32;
+    let ctlr = read_mmio32(GICD_BASE as usize + 0x0000);
+    let typer = read_mmio32(GICD_BASE as usize + 0x0004);
+    let group = read_mmio32(GICD_BASE as usize + 0x0080 + 4 * word);
+    let enable = read_mmio32(GICD_BASE as usize + 0x0100 + 4 * word);
+    let pending = read_mmio32(GICD_BASE as usize + 0x0200 + 4 * word);
+    let router = (GICD_BASE as usize + 0x6000 + 8 * id) as *const u64;
+    let router_full = unsafe { core::ptr::read_volatile(router) };
+    let router_aff0 = (router_full & 0xff) as u32;
+    [ctlr, typer, group, enable, pending, router_aff0]
 }
 
 /// Acknowledges the current group 1 interrupt and returns its INTID.

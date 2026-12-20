@@ -16,11 +16,12 @@ use crate::image;
 use crate::partition::Access;
 use crate::platform::{El2Irq, Platform};
 use crate::scheduler::Scheduler;
+use crate::smmu;
 use crate::stage2::{Stage2Builder, Stage2Region, MAX_REGIONS, STAGE2_SIZE};
 use crate::vgic_mmio::{GicState, GIC_DIST_BASE, GIC_DIST_SIZE, GIC_REDIST_BASE, GIC_REDIST_SIZE};
 use crate::vm::{GuestContext, Vm, VmId};
 use core::mem::MaybeUninit;
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 /// Magic written at the start of every guest boot descriptor.
 pub const BOOT_INFO_MAGIC: u64 = 0x4D55_5255_535F_5631;
@@ -75,6 +76,29 @@ struct Stage2Table([u8; STAGE2_SIZE]);
 
 /// Per-VM stage-2 table pools, indexed by VM index.
 static mut VM_STAGE2: [Stage2Table; MAX_VMS] = [Stage2Table([0; STAGE2_SIZE]); MAX_VMS];
+
+/// Post-lock stage-2 table of the SMMU owner VM (M4): the host PCIe windows
+/// are mapped read-write and the SMMUv3 MMIO window is mapped [`Access::None`].
+/// Built once at boot from the same regions as the shim table plus PCIe.
+static mut SMMU_LOCKED_STAGE2: Stage2Table = Stage2Table([0; STAGE2_SIZE]);
+
+/// Set once EL2 has audited and locked the SMMU (post-lock probe enabled).
+static SMMU_LOCKED: AtomicBool = AtomicBool::new(false);
+/// CNTPCT when the shim window was entered (M4 evidence: window length).
+static SMMU_WINDOW_START: AtomicU64 = AtomicU64::new(0);
+
+/// Set once the post-lock write probe has been handled and the owner VM has
+/// been switched to Linux. Further faults in the SMMU window are guest faults.
+static SMMU_PROBE_DONE: AtomicBool = AtomicBool::new(false);
+
+/// Read-only SMMUv3 identification registers captured before any guest runs.
+static mut SMMU_ID_SNAPSHOT: [u32; smmu::ID_REGISTER_COUNT] =
+    [0; smmu::ID_REGISTER_COUNT];
+
+/// Complete audited register snapshot taken at lock time, compared after the
+/// post-lock write probe to prove the SMMU state did not change.
+static mut SMMU_LOCKED_REGS: [u32; smmu::AUDIT_REGISTER_COUNT] =
+    [0; smmu::AUDIT_REGISTER_COUNT];
 
 /// Per-core schedulers (each core writes only its own element).
 static mut SCHEDULERS: [Scheduler; MAX_PCPUS] = [Scheduler::new(0); MAX_PCPUS];
@@ -285,6 +309,22 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
         platform.exit(6);
     }
 
+    // M4: capture the read-only SMMUv3 identification registers before any
+    // guest can run. The audit requires them to remain unchanged.
+    if let Some(smmu_cfg) = config.smmu {
+        let snap = unsafe { &mut *core::ptr::addr_of_mut!(SMMU_ID_SNAPSHOT) };
+        let mut i = 0usize;
+        while i < smmu::ID_REGISTER_COUNT {
+            snap[i] = unsafe { read_smmu_reg(smmu_cfg.base, smmu::AUDIT_REGISTER_OFFSETS[i]) };
+            i += 1;
+        }
+        platform.puts("[Murus] smmu audit coverage: table=");
+        put_dec(platform, smmu_cfg.stream_table.len() as u64);
+        platform.puts(" bytes registers=");
+        put_dec(platform, smmu::AUDIT_REGISTER_COUNT as u64);
+        platform.putc(b'\n');
+    }
+
     // Virtio register pages must be initialized before any stage-2 table is
     // built, because those tables map the backing page physical address.
     unsafe { crate::virtio::init(config) };
@@ -359,6 +399,9 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
         };
 
         let linux = vm_cfg.kind == VmKind::Linux;
+        let shim_vm = config
+            .shim
+            .is_some_and(|shim| shim.vm as usize == index);
         let mut dtb_addr = 0u64;
         let dtb_size = if linux {
             if vm_cfg.dtb.is_empty() || vm_cfg.dtb.len() > FDT_MAX_SIZE {
@@ -377,15 +420,20 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
         };
 
         // Load the payload (and, for Linux, the generated device tree) into
-        // the VM's partition.
-        unsafe {
-            core::ptr::copy_nonoverlapping(
-                info.payload.as_ptr(),
-                (partition.base + vm_cfg.load_offset) as *mut u8,
-                info.payload.len(),
-            );
-            if dtb_size != 0 {
-                core::ptr::copy_nonoverlapping(vm_cfg.dtb.as_ptr(), dtb_addr as *mut u8, dtb_size);
+        // the VM's partition. M4: for the service VM's shim the Linux image
+        // and DTB are staged only after EL2 audits and locks the SMMU (see
+        // `smmu_handle_probe_fault`), so an unvalidated SMMU configuration
+        // can never reach the Linux kernel image.
+        if !shim_vm {
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    info.payload.as_ptr(),
+                    (partition.base + vm_cfg.load_offset) as *mut u8,
+                    info.payload.len(),
+                );
+                if dtb_size != 0 {
+                    core::ptr::copy_nonoverlapping(vm_cfg.dtb.as_ptr(), dtb_addr as *mut u8, dtb_size);
+                }
             }
         }
 
@@ -401,6 +449,61 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
                 core::ptr::write_volatile(desc.add(3), partition.ipc_addr());
                 core::ptr::write_volatile(desc.add(4), vm_cfg.uart_base);
                 core::ptr::write_volatile(desc.add(5), partition.guest_stack_addr());
+            }
+        }
+
+        // M4: load the EL1 SMMU shim (the service VM's first EL1 image), its
+        // descriptor page and the staged stream-table source page.
+        if shim_vm {
+            if let (Some(shim), Some(smmu_cfg)) = (config.shim, config.smmu) {
+                let shim_info = match image::validate(shim.image) {
+                    Ok(info) => info,
+                    Err(_) => {
+                        platform.puts("[Murus] config error: invalid shim image\n");
+                        platform.exit(6);
+                    }
+                };
+                unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        shim_info.payload.as_ptr(),
+                        (partition.base + shim.load_offset) as *mut u8,
+                        shim_info.payload.len(),
+                    );
+                    core::ptr::copy_nonoverlapping(
+                        smmu_cfg.stream_table.as_ptr(),
+                        (vm_cfg.descriptor_base + config::PAGE_SIZE) as *mut u8,
+                        smmu_cfg.stream_table.len(),
+                    );
+                    let desc = vm_cfg.descriptor_base as *mut u64;
+                    core::ptr::write_volatile(desc.add(0), smmu::SHIM_MAGIC);
+                    core::ptr::write_volatile(desc.add(1), index as u64);
+                    core::ptr::write_volatile(desc.add(2), smmu_cfg.base);
+                    core::ptr::write_volatile(
+                        desc.add(3),
+                        vm_cfg.descriptor_base + config::PAGE_SIZE,
+                    );
+                    core::ptr::write_volatile(desc.add(4), smmu_cfg.stream_table_base);
+                    core::ptr::write_volatile(
+                        desc.add(5),
+                        smmu_cfg.stream_table_base & 0xFFFF_FFFF,
+                    );
+                    core::ptr::write_volatile(desc.add(6), smmu_cfg.stream_table_base >> 32);
+                    core::ptr::write_volatile(
+                        desc.add(7),
+                        (smmu::STRTAB_CFG_FMT_LINEAR | smmu_cfg.log2size as u32) as u64,
+                    );
+                    core::ptr::write_volatile(desc.add(8), smmu::SHIM_CR0 as u64);
+                    core::ptr::write_volatile(
+                        desc.add(9),
+                        u64::from(smmu_cfg.inject_unauthorized),
+                    );
+                    core::ptr::write_volatile(desc.add(10), partition.guest_stack_addr());
+                    core::ptr::write_volatile(desc.add(11), smmu::UNAUTHORIZED_SID as u64);
+                    core::ptr::write_volatile(
+                        desc.add(12),
+                        smmu_cfg.stream_table.len() as u64,
+                    );
+                }
             }
         }
 
@@ -522,7 +625,106 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
             }
         }
 
-        if overflow {
+        // M4: the shim's table maps only the SMMUv3 MMIO window (RW) — no
+        // PCIe. The locked table used after the audit adds the host PCIe
+        // windows and revokes the SMMU window (Access::None).
+        let pcie_owner = config
+            .pcie
+            .is_some_and(|pcie| pcie.host_vm as usize == index);
+        let mut locked_storage = MaybeUninit::<[Stage2Region; MAX_REGIONS]>::uninit();
+        let locked_ptr = locked_storage.as_mut_ptr().cast::<Stage2Region>();
+        let mut locked_count = 0usize;
+        let mut locked_overflow = false;
+        if shim_vm {
+            if let Some(smmu_cfg) = config.smmu {
+                push(Stage2Region::new(
+                    smmu_cfg.base,
+                    smmu_cfg.base,
+                    smmu_cfg.size,
+                    0b0000,
+                    Access::ReadWrite,
+                    false,
+                ));
+            }
+            let mut i = 0usize;
+            while i < count {
+                let region = unsafe { core::ptr::read(regions_ptr.add(i)) };
+                // The locked table revokes the shim's SMMU mapping; drop the
+                // RW window and re-add it below as Access::None.
+                let is_smmu = config
+                    .smmu
+                    .is_some_and(|s| region.ipa == s.base && region.size == s.size);
+                if !is_smmu {
+                    unsafe { core::ptr::write(locked_ptr.add(locked_count), region) };
+                    locked_count += 1;
+                }
+                i += 1;
+            }
+            {
+                let mut lpush = |region: Stage2Region| {
+                    if locked_count < MAX_REGIONS {
+                        unsafe { core::ptr::write(locked_ptr.add(locked_count), region) };
+                        locked_count += 1;
+                    } else {
+                        locked_overflow = true;
+                    }
+                };
+                if pcie_owner {
+                    if let Some(pcie) = config.pcie {
+                        // Host ECAM (above 4 GiB) is forwarded at the 32-bit
+                        // guest IPA alias; MMIO/IO are identity mapped.
+                        lpush(Stage2Region::new(
+                            pcie.ecam_ipa,
+                            pcie.ecam_pa,
+                            pcie.ecam_size,
+                            0b0000,
+                            Access::ReadWrite,
+                            false,
+                        ));
+                        lpush(Stage2Region::new(
+                            pcie.mmio_pa,
+                            pcie.mmio_pa,
+                            pcie.mmio_size,
+                            0b0000,
+                            Access::ReadWrite,
+                            false,
+                        ));
+                        if pcie.mmio64_size != 0 {
+                            // 64-bit MMIO window: host PA above 4 GiB is
+                            // forwarded through a 32-bit guest IPA alias.
+                            lpush(Stage2Region::new(
+                                pcie.mmio64_ipa,
+                                pcie.mmio64_pa,
+                                pcie.mmio64_size,
+                                0b0000,
+                                Access::ReadWrite,
+                                false,
+                            ));
+                        }
+                        lpush(Stage2Region::new(
+                            pcie.io_pa,
+                            pcie.io_pa,
+                            pcie.io_size,
+                            0b0000,
+                            Access::ReadWrite,
+                            false,
+                        ));
+                    }
+                }
+                if let Some(smmu_cfg) = config.smmu {
+                    lpush(Stage2Region::new(
+                        smmu_cfg.base,
+                        smmu_cfg.base,
+                        smmu_cfg.size,
+                        0b0000,
+                        Access::None,
+                        false,
+                    ));
+                }
+            }
+        }
+
+        if overflow || locked_overflow {
             platform.puts("[Murus] config error: too many stage2 regions vm=");
             put_dec(platform, index as u64);
             platform.putc(b'\n');
@@ -539,12 +741,32 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
             platform.exit(6);
         }
 
-        let entry = partition.base + vm_cfg.entry_offset;
-        let x0 = if linux {
+        if shim_vm {
+            let locked_root =
+                unsafe { core::ptr::addr_of_mut!(SMMU_LOCKED_STAGE2.0) };
+            let locked_slice = unsafe { &mut *locked_root };
+            let locked_regions =
+                unsafe { core::slice::from_raw_parts(locked_ptr, locked_count) };
+            if Stage2Builder::build(locked_regions, locked_slice, locked_root as u64).is_err() {
+                platform.puts("[Murus] config error: locked stage2 build failed vm=");
+                put_dec(platform, index as u64);
+                platform.putc(b'\n');
+                platform.exit(6);
+            }
+        }
+
+        let mut entry = partition.base + vm_cfg.entry_offset;
+        let mut x0 = if linux {
             dtb_addr
         } else {
             vm_cfg.descriptor_base
         };
+        if shim_vm {
+            if let Some(shim) = config.shim {
+                entry = partition.base + shim.entry_offset;
+                x0 = vm_cfg.descriptor_base;
+            }
+        }
         let mut contexts = [GuestContext::new_entry(0, 0, 0); crate::config::MAX_VCPUS_PER_VM];
         contexts[0] = GuestContext::new_entry(entry, x0, partition.guest_stack_addr());
         let vcpu_halted = if vm_cfg.vcpus > 1 {
@@ -663,7 +885,12 @@ unsafe fn enter_vm(core: usize, id: VmId, vcpu: u8) -> ! {
     let p = unsafe { platform() };
     let vm = unsafe { &mut *vm_ptr(id.index()) };
     let ctx = &mut vm.contexts[vcpu as usize] as *mut GuestContext;
-    let table = unsafe { core::ptr::addr_of!(VM_STAGE2[id.index()].0) as u64 };
+    let table = vm_stage2_root(id.index());
+    if SMMU_LOCKED.load(Ordering::SeqCst) == false
+        && p.config().shim.is_some_and(|shim| shim.vm == id.index() as u8)
+    {
+        SMMU_WINDOW_START.store(p.read_cntpct(), Ordering::SeqCst);
+    }
     unsafe {
         arch::sysregs::set_vttbr(id.vmid(), table);
         arch::sysregs::set_current_context(ctx as u64);
@@ -1004,6 +1231,271 @@ unsafe fn reset_vm(index: usize) {
     }
 }
 
+
+/// Reads one 32-bit SMMUv3 register at EL2.
+///
+/// # Safety
+/// `base + offset` must be the SMMUv3 MMIO window, which EL2 can access.
+unsafe fn read_smmu_reg(base: u64, offset: u64) -> u32 {
+    unsafe { core::ptr::read_volatile((base + offset) as *const u32) }
+}
+
+/// EL2 audit + lock handler invoked by the shim's `hvc #2` (M4).
+///
+/// Reads every stream-table byte and every audited register back from
+/// hardware, compares the table against the build-time expectation (hash +
+/// semantic check of all 64 entries), compares the read-only identification
+/// registers against the pre-shim snapshot, compares every programmable
+/// register with the build-time expected value, and verifies the combined
+/// state hash. On any mismatch it logs the failing categories and exits
+/// without locking or entering Linux (SA-003-1). On success it switches the
+/// owner VM's VTTBR to the locked stage-2 table (PCIe mapped, SMMU MMIO mapped
+/// [`Access::None`]), which revokes every write path to the SMMU.
+///
+/// # Safety
+/// Called at EL2 from `hv_sync_handler` with the shim as the current VM and
+/// `ctx` pointing at its guest context.
+unsafe fn smmu_config_done(core: usize, ctx: *mut GuestContext) {
+    let p = unsafe { platform() };
+    let config = p.config();
+    let (Some(smmu_cfg), Some(pcie_cfg)) = (config.smmu, config.pcie) else {
+        p.puts("[smmu] config error: hvc #2 without SMMU configuration\n");
+        p.exit(6);
+    };
+    let current = unsafe { sched_ref(core).current() };
+    if current.index() != smmu_cfg.owner_vm as usize || SMMU_LOCKED.load(Ordering::SeqCst) {
+        p.puts("[smmu] unexpected SMMU configuration-done hypercall\n");
+        p.exit(2);
+    }
+
+    // Read the stream table the shim programmed from the owner's memory.
+    let table_ptr = smmu_cfg.stream_table_base as *const u8;
+    let table = unsafe {
+        core::slice::from_raw_parts(table_ptr, smmu_cfg.stream_table.len())
+    };
+    let mut regs = [0u32; smmu::AUDIT_REGISTER_COUNT];
+    let mut i = 0usize;
+    while i < smmu::AUDIT_REGISTER_COUNT {
+        regs[i] = unsafe { read_smmu_reg(smmu_cfg.base, smmu::AUDIT_REGISTER_OFFSETS[i]) };
+        i += 1;
+    }
+
+    let actual_table_hash = smmu::fnv1a64(table);
+    let actual_state_hash = smmu::state_hash(table, &regs);
+    let table_ok =
+        smmu::validate_stream_table(table, smmu_cfg.log2size, smmu_cfg.hash, pcie_cfg.devices)
+            .is_ok();
+    let table_hash_ok = actual_table_hash == smmu_cfg.hash;
+
+    let snap = unsafe { &*core::ptr::addr_of!(SMMU_ID_SNAPSHOT) };
+    let mut ids_ok = true;
+    let mut j = 0usize;
+    while j < smmu::ID_REGISTER_COUNT {
+        if regs[j] != snap[j] {
+            ids_ok = false;
+        }
+        j += 1;
+    }
+
+    let expected = smmu::expected_registers(smmu_cfg.stream_table_base, smmu_cfg.log2size);
+    let mut regs_ok = true;
+    let mut k = smmu::ID_REGISTER_COUNT;
+    while k < smmu::AUDIT_REGISTER_COUNT {
+        if regs[k] != expected[k] {
+            regs_ok = false;
+        }
+        k += 1;
+    }
+    let state_ok = actual_state_hash == smmu_cfg.state_hash;
+
+    if !(table_ok && table_hash_ok && ids_ok && regs_ok && state_ok) {
+        log_lock();
+        p.puts("[smmu] audit failed table=");
+        p.putc(if table_ok { b'1' } else { b'0' });
+        p.puts(" table_hash=");
+        p.putc(if table_hash_ok { b'1' } else { b'0' });
+        p.puts(" ids=");
+        p.putc(if ids_ok { b'1' } else { b'0' });
+        p.puts(" registers=");
+        p.putc(if regs_ok { b'1' } else { b'0' });
+        p.puts(" state_hash_ok=");
+        p.putc(if state_ok { b'1' } else { b'0' });
+        p.puts(" table_hash=");
+        put_hex(p, actual_table_hash);
+        p.puts(" expected_table_hash=");
+        put_hex(p, smmu_cfg.hash);
+        p.puts(" state_hash=");
+        put_hex(p, actual_state_hash);
+        p.puts(" expected_state_hash=");
+        put_hex(p, smmu_cfg.state_hash);
+        let mut m = smmu::ID_REGISTER_COUNT;
+        while m < smmu::AUDIT_REGISTER_COUNT {
+            if regs[m] != expected[m] {
+                p.puts(" reg[");
+                put_dec(p, m as u64);
+                p.puts("]=");
+                put_hex(p, regs[m] as u64);
+                p.puts(" expected=");
+                put_hex(p, expected[m] as u64);
+            }
+            m += 1;
+        }
+        p.putc(b'\n');
+        log_unlock();
+        p.puts("[smmu] audit failed: refusing to lock; service VM Linux not entered\n");
+        p.exit(1);
+    }
+
+    log_lock();
+    p.puts("[smmu] audit ok entries=");
+    put_dec(p, (smmu_cfg.stream_table.len() / config::SMMU_STE_SIZE) as u64);
+    p.puts(" registers=");
+    put_dec(p, smmu::AUDIT_REGISTER_COUNT as u64);
+    p.puts(" table_hash=");
+    put_hex(p, actual_table_hash);
+    p.puts(" state_hash=");
+    put_hex(p, actual_state_hash);
+    p.putc(b'\n');
+    log_unlock();
+
+    // Lock: switch this VM's stage-2 table to the locked one. `set_vttbr`
+    // performs TLBI VMALLS12E1IS + DSB/ISB after the write.
+    let locked_pa = unsafe { core::ptr::addr_of!(SMMU_LOCKED_STAGE2.0) as u64 };
+    unsafe { arch::sysregs::set_vttbr(current.vmid(), locked_pa) };
+    let window_ticks = p
+        .read_cntpct()
+        .wrapping_sub(SMMU_WINDOW_START.load(Ordering::SeqCst));
+    let stored = unsafe { &mut *core::ptr::addr_of_mut!(SMMU_LOCKED_REGS) };
+    *stored = regs;
+    SMMU_LOCKED.store(true, Ordering::SeqCst);
+    unsafe { (*ctx).x[0] = 0 };
+    log_lock();
+    p.puts("[smmu] lock ok vm=");
+    put_dec(p, current.index() as u64);
+    p.puts(" vttbr_table=");
+    put_hex(p, locked_pa);
+    p.puts(" pcie_mapped=1 smmu_mmio=AccessNone window_ticks=");
+    put_dec(p, window_ticks);
+    p.putc(b'\n');
+    log_unlock();
+}
+
+/// Handles the post-lock SMMU write probe (M4, SA-003-3).
+///
+/// After [`smmu_config_done`] revoked the SMMU mapping, the shim attempts one
+/// write to the SMMUv3 MMIO window. That instruction must raise a stage-2
+/// permission fault. This handler proves the fault is a write into the SMMU
+/// window, reads every audited register back and compares it with the lock-time
+/// snapshot (state unchanged), logs the evidence, and then switches the owner
+/// VM's context to its Linux kernel entry (x0 = DTB) under the same locked
+/// stage-2 table.
+///
+/// Returns `true` when the fault was the expected probe and the VM has been
+/// switched to Linux; returns `false` for any other data abort.
+///
+/// # Safety
+/// Called at EL2 from `hv_sync_handler` for an EC=0x24 data abort.
+unsafe fn smmu_handle_probe_fault(core: usize, esr: u64) -> bool {
+    let p = unsafe { platform() };
+    let config = p.config();
+    let Some(smmu_cfg) = config.smmu else {
+        return false;
+    };
+    if !SMMU_LOCKED.load(Ordering::SeqCst) || SMMU_PROBE_DONE.load(Ordering::SeqCst) {
+        return false;
+    }
+    let current = unsafe { sched_ref(core).current() };
+    if current.index() != smmu_cfg.owner_vm as usize {
+        return false;
+    }
+    let far = unsafe { arch::sysregs::read_far_el2() };
+    if far < smmu_cfg.base || far >= smmu_cfg.base.saturating_add(smmu_cfg.size) {
+        return false;
+    }
+    let write = ((esr >> 6) & 1) != 0;
+    if !write {
+        return false;
+    }
+    let stored = unsafe { &*core::ptr::addr_of!(SMMU_LOCKED_REGS) };
+    let mut unchanged = true;
+    let mut i = 0usize;
+    while i < smmu::AUDIT_REGISTER_COUNT {
+        let v = unsafe { read_smmu_reg(smmu_cfg.base, smmu::AUDIT_REGISTER_OFFSETS[i]) };
+        if v != stored[i] {
+            unchanged = false;
+        }
+        i += 1;
+    }
+    log_lock();
+    p.puts("[smmu] lock probe fault vm");
+    put_dec(p, current.index() as u64);
+    p.puts(" write=");
+    p.putc(if write { b'1' } else { b'0' });
+    p.puts(" esr=");
+    put_hex(p, esr);
+    p.puts(" far=");
+    put_hex(p, far);
+    p.puts(" state_unchanged=");
+    p.putc(if unchanged { b'1' } else { b'0' });
+    p.putc(b'\n');
+    log_unlock();
+    if !unchanged {
+        p.puts("[smmu] LOCK FAILED: SMMU state changed after lock\n");
+        p.exit(2);
+    }
+
+    // M4: only now, with the SMMU locked, stage the service VM's Linux image
+    // and DTB into its partition, then switch from the shim to Linux. The
+    // locked stage-2 table maps the RAM, DTB and PCIe windows and has revoked
+    // the SMMU MMIO mapping.
+    let vm_cfg = &config.vms[current.index()];
+    let partition = vm_cfg.partition();
+    let info = match image::validate(vm_cfg.image) {
+        Ok(info) => info,
+        Err(_) => {
+            p.puts("[smmu] LOCK FAILED: invalid service Linux image\n");
+            p.exit(2);
+        }
+    };
+    if vm_cfg.dtb.is_empty() || vm_cfg.dtb.len() > FDT_MAX_SIZE {
+        p.puts("[smmu] LOCK FAILED: missing service Linux DTB\n");
+        p.exit(2);
+    }
+    let linux_entry = partition.base + vm_cfg.entry_offset;
+    let dtb_addr = partition.base + partition.size - FDT_MAX_SIZE as u64;
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            info.payload.as_ptr(),
+            (partition.base + vm_cfg.load_offset) as *mut u8,
+            info.payload.len(),
+        );
+        core::ptr::copy_nonoverlapping(
+            vm_cfg.dtb.as_ptr(),
+            dtb_addr as *mut u8,
+            vm_cfg.dtb.len(),
+        );
+    }
+    SMMU_PROBE_DONE.store(true, Ordering::SeqCst);
+    let vm = unsafe { &mut *vm_ptr(current.index()) };
+    vm.contexts[0] = GuestContext::new_entry(linux_entry, dtb_addr, partition.guest_stack_addr());
+    vm.vcpu_halted = if vm_cfg.vcpus > 1 {
+        (((1u32 << vm_cfg.vcpus) - 1) & !1u32) as u8
+    } else {
+        0
+    };
+    vm.halted = false;
+    log_lock();
+    p.puts("[smmu] shim->linux switch vm");
+    put_dec(p, current.index() as u64);
+    p.puts(" entry=");
+    put_hex(p, linux_entry);
+    p.puts(" dtb=");
+    put_hex(p, dtb_addr);
+    p.putc(b'\n');
+    log_unlock();
+    true
+}
+
 /// Injects the guest's expired virtual timer as a virtual Group 1 IRQ.
 ///
 /// The guest's `CNTV_CTL_EL0`/`CNTV_CVAL_EL0` are part of the per-VM context
@@ -1055,6 +1547,20 @@ unsafe fn inject_vtimer_if_needed(id: VmId) {
     }
 }
 
+/// Returns the stage-2 root table PA that must be installed for VM `index`.
+///
+/// M4: once the SMMU is locked, the service VM's shim table is replaced by
+/// the locked table (PCIe mapped, SMMU MMIO revoked) for every entry and
+/// scheduler switch, including after the shim transitions to Linux.
+fn vm_stage2_root(index: usize) -> u64 {
+    let locked = SMMU_LOCKED.load(Ordering::SeqCst);
+    if locked && unsafe { platform() }.config().smmu.is_some_and(|s| s.owner_vm as usize == index) {
+        unsafe { core::ptr::addr_of!(SMMU_LOCKED_STAGE2.0) as u64 }
+    } else {
+        unsafe { core::ptr::addr_of!(VM_STAGE2[index].0) as u64 }
+    }
+}
+
 /// EL2 synchronous trap entry point, called by the vector assembly.
 ///
 /// Decodes `ESR_EL2.EC`: HVC/SMC PSCI calls, M1 hypercalls (YIELD/LOG),
@@ -1076,6 +1582,13 @@ pub unsafe extern "C" fn hv_sync_handler(ctx: *mut GuestContext) -> ! {
         let imm = (esr & 0xFFFF) as u16;
         let core = arch::sysregs::current_core();
 
+        // M4: post-lock SMMU write probe (SA-003-3). Must precede generic
+        // device emulation because the SMMU window is not an emulated device.
+        if ec == 0x24 && smmu_handle_probe_fault(core, esr) {
+            el2_nesting_leave();
+            arch::context::restore_sysregs(&*ctx);
+            arch::context::restore_and_eret(ctx);
+        }
         if ec == 0x24 && emulate_uart(ctx, esr) {
             el2_nesting_leave();
             arch::context::restore_sysregs(&*ctx);
@@ -1133,6 +1646,26 @@ pub unsafe extern "C" fn hv_sync_handler(ctx: *mut GuestContext) -> ! {
                     arch::context::restore_sysregs(&*ctx);
                     arch::context::restore_and_eret(ctx);
                 }
+                // hvc #2 = SMMU_SYNC (M4): audit + lock, return to the shim.
+                2 if platform().config().smmu.is_some() => {
+                    smmu_config_done(core, ctx);
+                    el2_nesting_leave();
+                    arch::context::restore_sysregs(&*ctx);
+                    arch::context::restore_and_eret(ctx);
+                }
+                // hvc #3 = SHIM_FAILURE (M4): report and terminate.
+                3 if platform().config().smmu.is_some() => {
+                    let p = platform();
+                    let arg = (*ctx).x[0];
+                    p.puts("[smmu] shim failure x0=");
+                    put_dec(p, arg);
+                    if arg == 1 {
+                        p.puts(" (CR0ACK timeout)\n");
+                    } else {
+                        p.puts(" (post-lock write was not trapped)\n");
+                    }
+                    p.exit(5);
+                }
                 _ => {
                     let p = platform();
                     p.puts("[Murus] unknown hypercall imm=");
@@ -1167,6 +1700,10 @@ pub unsafe extern "C" fn hv_sync_handler(ctx: *mut GuestContext) -> ! {
         put_hex(p, arch::sysregs::read_far_el2());
         p.puts(" hpfar=");
         put_hex(p, arch::sysregs::read_hpfar_el2());
+        let vttbr: u64;
+        unsafe { core::arch::asm!("mrs {}, vttbr_el2", out(reg) vttbr) };
+        p.puts(" vttbr=");
+        put_hex(p, vttbr);
         p.putc(b'\n');
         log_unlock();
         (*vm_ptr(current.index())).halted = true;
@@ -1189,11 +1726,43 @@ pub unsafe extern "C" fn hv_irq_handler(ctx: *mut GuestContext) -> ! {
         let core = arch::sysregs::current_core();
         match p.on_el2_irq() {
             El2Irq::Timer => {
+                // M4: the shim window (map SMMU MMIO -> program -> audit ->
+                // lock) is non-preemptible. Until the shim signals completion
+                // and EL2 locks the SMMU, keep the owner VM's shim running
+                // instead of switching VMs and re-installing its shim
+                // stage-2 table.
+                let current = sched_ref(core).current();
+                let shim_window = p.config().smmu.is_some()
+                    && !SMMU_LOCKED.load(Ordering::SeqCst)
+                    && p.config()
+                        .shim
+                        .is_some_and(|shim| shim.vm == current.index() as u8);
+                if shim_window {
+                    el2_nesting_leave();
+                    arch::context::restore_sysregs(&*ctx);
+                    arch::context::restore_and_eret(ctx);
+                }
                 el2_nesting_leave();
                 switch_next(core)
             }
             El2Irq::Maintenance => {
+                let completed = arch::sysregs::vgic_completed_intids();
                 arch::sysregs::vgic_handle_maintenance();
+                {
+                    let p = platform();
+                    for id in completed {
+                        if id != 0 {
+                            p.puts("[vgic dbg] done=");
+                            put_dec(p, id as u64);
+                            p.puts("\n");
+                        }
+                    }
+                }
+                for id in completed {
+                    if (35..=38).contains(&id) {
+                        arch::sysregs::el2_phys_eoi(id as u64);
+                    }
+                }
                 #[cfg(feature = "test-run")]
                 {
                     use core::sync::atomic::{AtomicBool, Ordering};
@@ -1204,6 +1773,40 @@ pub unsafe extern "C" fn hv_irq_handler(ctx: *mut GuestContext) -> ! {
                         p.putc(b'0' + core as u8);
                         p.puts("\n");
                         log_unlock();
+                    }
+                }
+            }
+            El2Irq::Spi(intid) => {
+                // M4: forward a routed SPI (host PCIe legacy INTx) to the VM
+                // that owns it as a virtual Group 1 IRQ.
+                {
+                    let p = platform();
+                    p.puts("[irq spi] intid=");
+                    put_dec(p, intid as u64);
+                    p.puts("\n");
+                }
+                let current = sched_ref(core).current();
+                let config = p.config();
+                p.puts("[spi dbg] core=");
+                put_dec(p, core as u64);
+                p.puts(" cur=");
+                put_dec(p, current.index() as u64);
+                p.puts("\n");
+                let mut routed = false;
+                for route in config.irq_routes {
+                    if route.intid == intid && route.vm as usize == current.index() {
+                        routed = true;
+                        break;
+                    }
+                }
+                if routed {
+                    let injected = arch::sysregs::vgic_inject_virtual(intid, 0xA0);
+                    p.puts("[spi dbg] inj=");
+                    put_dec(p, injected as u64);
+                    p.puts("\n");
+                    if !injected {
+                        let pending = &mut *pending_ptr(current.index());
+                        let _ = pending.push(intid);
                     }
                 }
             }
@@ -1430,7 +2033,12 @@ unsafe fn switch_next(core: usize) -> ! {
         // offset, then restore the guest context.
         let vm = &mut *vm_ptr(to.index());
         let ctx = &mut vm.contexts[to_vcpu as usize] as *mut GuestContext;
-        let table = core::ptr::addr_of!(VM_STAGE2[to.index()].0) as u64;
+        let table = vm_stage2_root(to.index());
+        if !SMMU_LOCKED.load(Ordering::SeqCst)
+            && p.config().shim.is_some_and(|shim| shim.vm == to.index() as u8)
+        {
+            SMMU_WINDOW_START.store(p.read_cntpct(), Ordering::SeqCst);
+        }
         arch::sysregs::set_vttbr(to.vmid(), table);
         arch::sysregs::set_current_context(ctx as u64);
         arch::sysregs::set_cntvoff(vm.cntvoff);

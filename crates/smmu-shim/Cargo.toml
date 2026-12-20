@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: 2026 Murus contributors
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "murus-smmu-shim"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Position-independent EL1 SMMUv3 programming shim for the Murus service VM."
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "smmu-shim"
+path = "src/main.rs"
+# The shim is `#![no_std]` with its own panic handler and EL1 assembly; it
+# cannot be built as a host test harness.
+test = false
+
+[dependencies]

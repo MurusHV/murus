@@ -352,7 +352,7 @@ pub fn build_linux_dtb(config: &Config, index: usize, buf: &mut [u8]) -> Option<
         return None;
     }
     if vm.name == "service" {
-        if !append_bytes(args, &mut args_len, b" murus.role=service") {
+        if !append_bytes(args, &mut args_len, b" murus.role=service initcall_debug") {
             return None;
         }
         for dev in config.virtio {
@@ -379,6 +379,14 @@ pub fn build_linux_dtb(config: &Config, index: usize, buf: &mut [u8]) -> Option<
         if !append_bytes(args, &mut args_len, b" root=/dev/vda") {
             return None;
         }
+    }
+    // Phase 1 has no vGIC ITS/LPI model. Host PCIe devices therefore use
+    // legacy INTx (SPIs 35..38), not MSI-X.
+    if config.pcie.is_some()
+        && vm.name == "service"
+        && !append_bytes(args, &mut args_len, b" pci=nomsi")
+    {
+        return None;
     }
     w.property_str("bootargs", core::str::from_utf8(&args[..args_len]).ok()?);
     w.property_str("stdout-path", "serial0:115200n8");
@@ -579,6 +587,106 @@ pub fn build_linux_dtb(config: &Config, index: usize, buf: &mut [u8]) -> Option<
         }
     }
 
+    // ---- M4: PCIe root complex for the host VM ----
+    //
+    // Only the VM that owns the host PCIe devices sees the ECAM/MMIO windows.
+    // The node deliberately has no `iommu-map`/`msi-map` and no SMMU child:
+    // the guest must not be able to probe or reprogram the SMMU; DMA behind
+    // the SMMU is configured once by the EL1 shim and locked by EL2.
+    if let Some(pcie) = config.pcie {
+        if pcie.host_vm as usize == index {
+            let mut ecam_slot = MaybeUninit::<[u8; 48]>::uninit();
+            let ecam_block = zeroed_array(&mut ecam_slot);
+            let ecam_name = build_node_name(ecam_block, b"pcie@", b"\0", pcie.ecam_ipa);
+            let ecam_name = core::str::from_utf8(&ecam_name[..ecam_name.len() - 1]).ok()?;
+            if !w.begin_node(ecam_name) {
+                return None;
+            }
+            w.property_str("compatible", "pci-host-ecam-generic");
+            w.property_str("device_type", "pci");
+            w.property_u32("#address-cells", 3);
+            w.property_u32("#size-cells", 2);
+            w.property_u32("#interrupt-cells", 1);
+            w.property_cells("bus-range", &[0, 0xff]);
+            w.property_u32("linux,pci-domain", 0);
+            w.property_empty("dma-coherent");
+            w.property_cells(
+                "reg",
+                &[
+                    (pcie.ecam_ipa >> 32) as u32,
+                    pcie.ecam_ipa as u32,
+                    (pcie.ecam_size >> 32) as u32,
+                    pcie.ecam_size as u32,
+                ],
+            );
+            // The bus addresses match the QEMU `virt` PCIe host: the I/O
+            // child base is 0, the 32-bit MMIO child base is the window base
+            // and the 64-bit window child base is 0x80_0000_0000. The 64-bit
+            // window is forwarded through a 32-bit guest IPA alias.
+            // Each `ranges` entry is 7 cells: three PCI child address
+            // cells (flags + mid + low), two CPU address cells and two size
+            // cells. The 64-bit window's CPU address is the 32-bit guest
+            // alias that stage 2 forwards to the host 64-bit window.
+            let mut ranges = [0u32; 21];
+            ranges[0] = 0x0100_0000;
+            ranges[1] = 0;
+            ranges[2] = 0;
+            ranges[3] = (pcie.io_pa >> 32) as u32;
+            ranges[4] = pcie.io_pa as u32;
+            ranges[5] = (pcie.io_size >> 32) as u32;
+            ranges[6] = pcie.io_size as u32;
+            ranges[7] = 0x0200_0000;
+            ranges[8] = 0;
+            ranges[9] = (pcie.mmio_pa & 0xFFFF_FFFF) as u32;
+            ranges[10] = (pcie.mmio_pa >> 32) as u32;
+            ranges[11] = pcie.mmio_pa as u32;
+            ranges[12] = (pcie.mmio_size >> 32) as u32;
+            ranges[13] = pcie.mmio_size as u32;
+            let mut range_cells = 14usize;
+            if pcie.mmio64_size != 0 {
+                ranges[14] = 0x0300_0000;
+                ranges[15] = (pcie.mmio64_pa >> 32) as u32;
+                ranges[16] = pcie.mmio64_pa as u32;
+                ranges[17] = (pcie.mmio64_ipa >> 32) as u32;
+                ranges[18] = pcie.mmio64_ipa as u32;
+                ranges[19] = (pcie.mmio64_size >> 32) as u32;
+                ranges[20] = pcie.mmio64_size as u32;
+                range_cells = 21;
+            }
+            w.property_cells("ranges", &ranges[..range_cells]);
+            // INTx routing: QEMU `virt` wires the four root-port INTx lines to
+            // GIC SPIs 3..6 (INTIDs 35..38), rotating per root-port slot. The
+            // same map is used for both the physical and virtual GIC so the
+            // EL2 SPI forwarder can inject the identical INTID.
+            w.property_cells("interrupt-map-mask", &[0x1800, 0, 0, 7]);
+            let mut imap = [0u32; 16 * 8];
+            let mut k = 0usize;
+            let mut slot = 0u32;
+            while slot < 4 {
+                let mut pin = 1u32;
+                while pin <= 4 {
+                    // Child unit address (slot in bits 14:11), child interrupt.
+                    imap[k] = (slot << 11) & 0x1800;
+                    imap[k + 1] = 0;
+                    imap[k + 2] = 0;
+                    imap[k + 3] = pin;
+                    // Parent: GIC phandle + SPI specifier.
+                    imap[k + 4] = GIC_PHANDLE;
+                    imap[k + 5] = 0;
+                    imap[k + 6] = 3 + ((slot + pin - 1) & 3);
+                    imap[k + 7] = 4;
+                    k += 8;
+                    pin += 1;
+                }
+                slot += 1;
+            }
+            w.property_cells("interrupt-map", &imap);
+            if !w.end_node() {
+                return None;
+            }
+        }
+    }
+
     if !w.end_node() {
         return None;
     }
@@ -641,6 +749,9 @@ mod tests {
             mmio: &[],
             tdm: &[],
             boot_groups: &[],
+            pcie: None,
+            smmu: None,
+            shim: None,
         }
     }
 

@@ -91,8 +91,11 @@ const VTCR_EL2_ORGN0: u64 = 0b01 << 10;
 const VTCR_EL2_SH0: u64 = 0b11 << 12;
 /// TG0 = 0b00 (4 KB granule).
 const VTCR_EL2_TG0: u64 = 0b00 << 14;
-/// PS = 0b000 (32-bit physical address; 2 GB RAM is sufficient).
-const VTCR_EL2_PS: u64 = 0b000 << 16;
+/// PS = 0b010 (40-bit physical address). M3 only needed 32-bit PAs, but the
+/// M4 host PCIe windows live above 4 GiB (ECAM at 0x4010000000 and the 64-bit
+/// MMIO window at 0x8000000000), so the stage-2 output address size must be
+/// raised to cover them.
+const VTCR_EL2_PS: u64 = 0b010 << 16;
 
 /// VTCR_EL2 initial value: `0x3560` (HA=0, HD=0: AF is pinned to 1 by software).
 ///
@@ -441,6 +444,40 @@ pub unsafe fn vgic_inject_virtual(intid: u32, priority: u8) -> bool {
         return true;
     }
     false
+}
+
+/// Returns the INTIDs of completed LRs (State=Invalid, EOI=1) without
+/// clearing them. Used by the EL2 handler to EOI the corresponding physical
+/// host SPI after the guest has EOId its virtual interrupt.
+///
+/// # Safety
+/// Must be called at EL2 with the vGIC accessible.
+pub unsafe fn vgic_completed_intids() -> [u32; 4] {
+    let mut out = [0u32; 4];
+    let vtr: u64 = mrs!("ich_vtr_el2");
+    let num_lrs = ((vtr & 0x1F) as usize) + 1;
+    for i in 0..num_lrs.min(4) {
+        let lr = match i {
+            0 => mrs!("ich_lr0_el2"),
+            1 => mrs!("ich_lr1_el2"),
+            2 => mrs!("ich_lr2_el2"),
+            3 => mrs!("ich_lr3_el2"),
+            _ => break,
+        };
+        if (lr >> 62) == 0 && (lr & (1u64 << 41)) != 0 {
+            out[i] = (lr & 0xFFFF_FFFF) as u32;
+        }
+    }
+    out
+}
+
+/// Drops the physical priority and signals EOI for a deferred physical SPI.
+///
+/// # Safety
+/// Must be called at EL2 while the physical interrupt is active and its
+/// virtual interrupt has been completed by the guest.
+pub unsafe fn el2_phys_eoi(intid: u64) {
+    unsafe { core::arch::asm!("msr icc_eoir1_el1, {v}", v = in(reg) intid) };
 }
 
 /// Services a vGIC maintenance interrupt: reads the maintenance syndrome and
