@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # Phase 1 完成度审计（对照 `doc/prompt-phase1.md`）
 
-审计日期：2026-12-20。范围为 M1–M5 及 prompt 中的横切要求。结论分三等：
+审计日期：2026-12-21。范围为 M1–M5 及 prompt 中的横切要求。结论分三等：
 **完成**、**完成但有已记录偏差**、**未满足**。
 
 | 里程碑 | 结论 | 主要证据 | 偏差 / 未满足项 |
@@ -23,8 +23,8 @@
 - 端到端：`test-run`、`test-ipc`、`test-m3`、`test-m3-sa004`、`test-m4`、`test-m4-sa003`、`test-m5` 均通过。
 - CI 固定 `runs-on: ubuntu-26.04`，并通过 `QEMU_PACKAGE_VERSION` 固定 QEMU 10.2.1 包版本（该版本支持 SMMUv3 两阶段翻译）；nightly `schedule` 事件同时覆盖 M3/M4/M5 端到端作业（`.github/workflows/ci.yml`）。
 - 本地开发环境的 QEMU 为 11.1.3；CI 固定为 10.2.1，两者均支持 M4 所需的 SMMUv3 stage-2 翻译。
-- 六个仓库均配置 `origin` 多 pushurl（Gitee fetch + Gitee/GitHub push），同时保留命名 remote；未推送任何提交。
-- `murus`、`guests`、`service-vm`、`manifest` 的当前改动均在本地 `develop` 提交。
+- 六个仓库均配置 `origin` 多 pushurl（Gitee fetch + Gitee/GitHub push），同时保留命名 remote；各 `develop` 已推送 Gitee 与 GitHub。
+- `murus`、`guests`、`service-vm`、`manifest` 的当前改动均在 `develop` 提交并推送。
 
 ## 仍待处理
 
