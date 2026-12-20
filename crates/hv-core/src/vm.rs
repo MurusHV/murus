@@ -3,6 +3,7 @@
 //! VM abstraction: the guest context ([`GuestContext`]), VM identity ([`VmId`])
 //! and the [`Vm`] struct.
 
+use crate::config::MAX_VCPUS_PER_VM;
 use crate::partition::Partition;
 
 /// VM identity.
@@ -212,8 +213,11 @@ pub struct Vm {
     pub id: VmId,
     /// Memory partition description (guest code + counter + IPC region).
     pub partition: Partition,
-    /// Guest context.
-    pub context: GuestContext,
+    /// Per-vCPU guest contexts (index = vCPU number).
+    pub contexts: [GuestContext; MAX_VCPUS_PER_VM],
+    /// Bitmask of halted/offline vCPUs (bit `i` = vCPU `i`). vCPU 0 starts
+    /// online; secondary vCPUs start offline until PSCI CPU_ON.
+    pub vcpu_halted: u8,
     /// Whether this VM has been terminated (e.g. after an unexpected synchronous
     /// trap) and must no longer be scheduled. When a guest faults, the
     /// hypervisor records evidence, marks it halted, and continues scheduling

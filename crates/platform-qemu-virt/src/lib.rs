@@ -194,6 +194,20 @@ impl Platform for QemuVirt {
         }
     }
 
+    /// Reloads the EL2 physical timer for a guest-specified budget.
+    fn timer_reload_us(&self, micros: u32) -> (u64, u64) {
+        #[cfg(target_arch = "aarch64")]
+        // SAFETY: called by `hv-core` at EL2 with the timer accessible.
+        unsafe {
+            timer::reload_us(micros)
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            let _ = micros;
+            (0, 0)
+        }
+    }
+
     /// Reads the physical counter (`CNTPCT_EL0`).
     ///
     /// # Safety
@@ -203,6 +217,18 @@ impl Platform for QemuVirt {
         // SAFETY: reading CNTPCT_EL0 is always permitted at EL2.
         unsafe {
             timer::read_cntpct()
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            0
+        }
+    }
+
+    fn counter_freq(&self) -> u64 {
+        #[cfg(target_arch = "aarch64")]
+        // SAFETY: CNTFRQ_EL0 is always readable at EL2.
+        unsafe {
+            timer::cntfrq_public()
         }
         #[cfg(not(target_arch = "aarch64"))]
         {

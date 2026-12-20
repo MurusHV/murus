@@ -1,0 +1,32 @@
+<!-- SPDX-FileCopyrightText: 2026 Murus contributors -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+# Phase 2 前置清单
+
+本清单来自 Phase 1（M1–M5）末的架构定型与 QEMU 实测；Phase 2 开始前逐项核对。
+
+## 真板与平台
+
+- [ ] RK3588S BSP/启动链核对：EL2 进入点、内存分区与保留区、GICR/ITS 地址、pCPU 启动（PSCI）与时钟/复位。
+- [ ] SMMU 攻击面枚举：MMIO 别名、secure/EL3 通道、power/clock/reset 语义、Stream ID 分配与 bootmaster；在 QEMU 上标注 N/A 的项须在真板补全记录。
+- [ ] SMMU 失败处置与回退路径复核：映射/配置/审计/枚举/锁定五步的失败路径与 Phase 2 裁决（核心所有权回退）保持一致。
+- [ ] 显示控制器多平面/合层核验（DC 直通仪表 VM、多层合成）。
+- [ ] 总线主设备（bus master）清单与设备树/IOMMU 拓扑核对；服务 VM 宿主 PCIe 设备的 stream ID 与静态流表一致。
+- [ ] 真实 Linux/Android guest 替换占位镜像；内核版本/驱动/rootfs 复核（Phase 1 只要求机制验证）。
+- [ ] 真板 QEMU/真实定时器下复测 TDM 边缘超配（p50/p99/max、预算偏差、exit/注入延迟）；Phase 1 数字只作指示。
+
+## Phase 1 遗留/已知偏差
+
+- [ ] FP/SIMD 完整 per-VM save/restore 或 TFP 懒保存方案，与 `fp-audit` 门禁的取舍；当前 AOU-019 依赖 1:1 静态绑定。
+- [ ] virtio-mmio 寄存器语义下沉：消除 EL2 对 feature/queue 的镜像（ADR-004 偏差）；改为服务 VM 侧语义或异步共享页协议。
+- [ ] 服务 VM 后端故障恢复（除停机 drop 外）、backend 重启/恢复与审计。
+- [ ] vGIC 优先级/抢占、SPI/SGI 注入、虚拟 UART 中断、完整嵌套/异常路径。
+- [ ] M4 QEMU PCIe 宿主设备（NIC/blk/vsock）完整端到端与宿主通信的复核；QEMU SMMU 模型仅功能子集。
+- [ ] 自动化需求追踪报告的覆盖口径扩展（当前仅 `# Examples` 公共项；Phase 2 补模块级需求/单元测试映射）。
+- [ ] QEMU 固定版本与夜间 CI 的长期维护策略（当前 CI 记录/使用系统包，真板之前继续固定 11.1.3 语义）。
+
+## 文档与证据
+
+- [ ] 详细设计文档、FMEA/FTA 详表、完整测试规格。
+- [ ] 安全手册、HARA/TARA（Phase 2）。
+- [ ] 需求 ID 变更的 release 记录与 E1 对账自动化的持续维护。
+- [ ] 真板实测结论回填 NOTES 与 AOU/ADR。

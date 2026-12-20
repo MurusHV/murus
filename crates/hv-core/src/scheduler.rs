@@ -6,6 +6,7 @@
 //! switch count) and the decision logic; the actual context switch, stage-2/
 //! VTTBR_EL2 switch and ERET are done by [`crate::arch`] and [`crate::boot`].
 
+use crate::config::TdmPcpu;
 use crate::vm::VmId;
 
 /// Switch-count threshold for test runs (≥10). Reached => deterministic exit.
@@ -16,6 +17,8 @@ pub const TEST_SWITCHES: u64 = 12;
 pub struct Scheduler {
     /// The currently running VM.
     current: VmId,
+    /// The currently running vCPU within `current`.
+    current_vcpu: u8,
     /// Number of configured VMs.
     count: usize,
     /// The number of VM-to-VM switches performed so far.
@@ -24,6 +27,8 @@ pub struct Scheduler {
     rounds: u64,
     /// Bitmask of VM indices bound to this physical CPU.
     bound: u32,
+    /// Optional static TDM table for this physical CPU.
+    tdm: Option<&'static TdmPcpu>,
 }
 
 impl Scheduler {
@@ -39,6 +44,7 @@ impl Scheduler {
     pub const fn new(count: usize) -> Self {
         Scheduler {
             current: VmId::from_index(0),
+            current_vcpu: 0,
             count,
             switches: 0,
             rounds: 0,
@@ -47,6 +53,7 @@ impl Scheduler {
             } else {
                 (1u32 << count) - 1
             },
+            tdm: None,
         }
     }
 
@@ -74,11 +81,91 @@ impl Scheduler {
         }
         Scheduler {
             current: VmId::from_index(first),
+            current_vcpu: 0,
             count,
             switches: 0,
             rounds: 0,
             bound,
+            tdm: None,
         }
+    }
+
+    /// Creates a per-core scheduler with an optional static TDM table.
+    ///
+    /// When `tdm` is `Some`, scheduling follows the configured slot order and
+    /// selects individual vCPUs; otherwise the scheduler keeps the M1/M2
+    /// round-robin behaviour over whole VMs (vCPU 0).
+    ///
+    /// # Examples
+    /// ```
+    /// use murus_hv_core::scheduler::Scheduler;
+    /// let s = Scheduler::new_bound_tdm(3, 0b100, None);
+    /// assert_eq!(s.current().index(), 2);
+    /// assert_eq!(s.current_vcpu(), 0);
+    /// ```
+    pub const fn new_bound_tdm(count: usize, bound: u32, tdm: Option<&'static TdmPcpu>) -> Self {
+        let mut s = Self::new_bound(count, bound);
+        s.tdm = tdm;
+        s
+    }
+
+    /// Returns the current vCPU index within [`Scheduler::current`].
+    ///
+    /// # Examples
+    /// ```
+    /// use murus_hv_core::scheduler::Scheduler;
+    /// assert_eq!(Scheduler::new(2).current_vcpu(), 0);
+    /// ```
+    pub const fn current_vcpu(&self) -> u8 {
+        self.current_vcpu
+    }
+
+    /// Returns the static TDM table, when this core uses TDM.
+    pub const fn tdm(&self) -> Option<&'static TdmPcpu> {
+        self.tdm
+    }
+
+    /// Selects the next live `(VM, vCPU)`.
+    ///
+    /// With a TDM table the order is the configured slot order, starting after
+    /// the current slot and skipping halted vCPUs. Without TDM this is the
+    /// existing round-robin over whole VMs with vCPU 0.
+    pub fn pick_next_live_slot(
+        &self,
+        mut is_halted: impl FnMut(VmId, u8) -> bool,
+    ) -> Option<(VmId, u8)> {
+        if let Some(tdm) = self.tdm {
+            let n = tdm.slots.len();
+            if n == 0 {
+                return None;
+            }
+            let mut start = 0usize;
+            for (i, slot) in tdm.slots.iter().enumerate() {
+                if slot.vm as usize == self.current.index() && slot.vcpu == self.current_vcpu {
+                    start = i;
+                    break;
+                }
+            }
+            for step in 1..=n {
+                let slot = &tdm.slots[(start + step) % n];
+                let id = VmId::from_index(slot.vm as usize);
+                if !is_halted(id, slot.vcpu) {
+                    return Some((id, slot.vcpu));
+                }
+            }
+            return None;
+        }
+        self.pick_next_live(|id| is_halted(id, 0)).map(|id| (id, 0))
+    }
+
+    /// Records a switch to `(to, vcpu)`.
+    pub fn record_switch_slot(&mut self, to: VmId, vcpu: u8) {
+        if to != self.current || vcpu != self.current_vcpu {
+            self.switches += 1;
+        }
+        self.current = to;
+        self.current_vcpu = vcpu;
+        self.rounds += 1;
     }
 
     /// Returns whether any VM is bound to this scheduler's core.
@@ -177,11 +264,7 @@ impl Scheduler {
     /// assert_eq!(s.switches(), 1);
     /// ```
     pub fn record_switch(&mut self, to: VmId) {
-        if to != self.current {
-            self.switches += 1;
-        }
-        self.current = to;
-        self.rounds += 1;
+        self.record_switch_slot(to, 0);
     }
 
     /// Whether the deterministic exit threshold has been reached.

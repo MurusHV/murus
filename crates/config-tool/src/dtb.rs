@@ -19,7 +19,7 @@ use murus_hv_core::config::{virtio_alias_base, Config, VmKind};
 pub const GIC_DIST_BASE: u64 = 0x0800_0000;
 pub const GIC_DIST_SIZE: u64 = 0x0001_0000;
 pub const GIC_REDIST_BASE: u64 = 0x080a_0000;
-pub const GIC_REDIST_SIZE: u64 = 0x0002_0000;
+pub const GIC_REDIST_SIZE: u64 = 0x0008_0000;
 
 use core::mem::MaybeUninit;
 
@@ -434,15 +434,20 @@ pub fn build_linux_dtb(config: &Config, index: usize, buf: &mut [u8]) -> Option<
     }
     w.property_u32("#address-cells", 1);
     w.property_u32("#size-cells", 0);
-    if !w.begin_node("cpu@0") {
-        return None;
-    }
-    w.property_str("device_type", "cpu");
-    w.property_str("compatible", "arm,armv8");
-    w.property_cells("reg", &[0]);
-    w.property_str("enable-method", "psci");
-    if !w.end_node() {
-        return None;
+    for vcpu in 0..vm.vcpus {
+        let mut cpu_slot = MaybeUninit::<[u8; 48]>::uninit();
+        let cpu_block = zeroed_array(&mut cpu_slot);
+        let name = build_node_name(cpu_block, b"cpu@", b"", vcpu as u64);
+        if !w.begin_node(core::str::from_utf8(&name[..name.len()]).ok()?) {
+            return None;
+        }
+        w.property_str("device_type", "cpu");
+        w.property_str("compatible", "arm,armv8");
+        w.property_cells("reg", &[vcpu as u32]);
+        w.property_str("enable-method", "psci");
+        if !w.end_node() {
+            return None;
+        }
     }
     if !w.end_node() {
         return None;
@@ -629,6 +634,7 @@ mod tests {
             ram_size: 0x1000_0000,
             smp: true,
             sa004_test: false,
+            tdm_measure: false,
             vms,
             irq_routes: &[],
             virtio: &[],

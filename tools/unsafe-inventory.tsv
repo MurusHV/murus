@@ -136,8 +136,6 @@ platform-qemu-virt	timer.rs	init	unsafe-decl	1	asm	self # Safety	-
 platform-qemu-virt	timer.rs	read_cntpct	unsafe-block	1	asm	self # Safety	-
 platform-qemu-virt	timer.rs	read_cntpct	unsafe-decl	1	asm	self # Safety	-
 platform-qemu-virt	timer.rs	reload	unsafe-block	1	asm	self # Safety	-
-platform-qemu-virt	timer.rs	reload	unsafe-block	2	asm	self # Safety	-
-platform-qemu-virt	timer.rs	reload	unsafe-block	3	asm	self # Safety	-
 platform-qemu-virt	timer.rs	reload	unsafe-decl	1	asm	self # Safety	-
 platform-qemu-virt	uart.rs	init	unsafe-block	1	mmio	self # Safety	-
 platform-qemu-virt	uart.rs	init	unsafe-decl	1	mmio	self # Safety	-
@@ -165,8 +163,6 @@ hv-core	boot.rs	emulate_gic	unsafe-block	1	raw-ptr	self # Safety	-
 hv-core	boot.rs	emulate_gic	unsafe-decl	1	raw-ptr	self # Safety	-
 hv-core	boot.rs	gic_state_ptr	unsafe-block	1	raw-ptr	self # Safety	-
 hv-core	boot.rs	gic_state_ptr	unsafe-decl	1	raw-ptr	self # Safety	-
-hv-core	boot.rs	guest_irq_enabled	unsafe-block	1	raw-ptr	self // SAFETY	-
-hv-core	boot.rs	guest_irq_enabled	unsafe-block	2	raw-ptr	self // SAFETY	-
 hv-core	boot.rs	inject_vtimer_if_needed	unsafe-block	6	raw-ptr	self # Safety	-
 hv-core	boot.rs	run	unsafe-block	16	raw-ptr	self # Safety	-
 hv-core	boot.rs	vm_is_halted	unsafe-block	1	raw-ptr	self // SAFETY	-
@@ -178,3 +174,19 @@ hv-core	virtio.rs	init	unsafe-decl	1	raw-ptr	self # Safety	-
 hv-core	virtio.rs	page_pa	unsafe-block	1	raw-ptr	self // SAFETY	-
 hv-core	virtio.rs	read_value	unsafe-block	1	raw-ptr	self // SAFETY	-
 hv-core	virtio.rs	write_bytes	unsafe-block	1	raw-ptr	self // SAFETY	-
+hv-core	arch/sysregs.rs	set_vmpidr	unsafe-decl	1	asm	self # Safety	-
+hv-core	arch/sysregs.rs	set_vmpidr	unsafe-block	1	asm	self # Safety	-
+hv-core	boot.rs	guest_irq_enabled_vcpu	unsafe-block	1	raw-ptr	self // SAFETY	-
+hv-core	boot.rs	guest_irq_enabled_vcpu	unsafe-block	2	raw-ptr	self // SAFETY	-
+hv-core	boot.rs	handle_psci	unsafe-block	6	raw-ptr	self # Safety	-
+hv-core	boot.rs	handle_psci	unsafe-block	7	raw-ptr	self # Safety	-
+hv-core	boot.rs	handle_psci	unsafe-block	8	raw-ptr	self # Safety	-
+hv-core	boot.rs	inject_vtimer_if_needed	unsafe-block	7	raw-ptr	self # Safety	-
+hv-core	boot.rs	inject_vtimer_if_needed	unsafe-block	8	raw-ptr	self # Safety	-
+platform-qemu-virt	lib.rs	timer_reload_us	unsafe-block	1	asm	self // SAFETY	-
+platform-qemu-virt	lib.rs	counter_freq	unsafe-block	1	asm	self // SAFETY	-
+platform-qemu-virt	timer.rs	cntfrq_public	unsafe-decl	1	asm	self # Safety	-
+platform-qemu-virt	timer.rs	reload_us	unsafe-decl	1	asm	self # Safety	-
+platform-qemu-virt	timer.rs	reload_us	unsafe-block	1	asm	self # Safety	-
+platform-qemu-virt	timer.rs	reload_us	unsafe-block	2	asm	self # Safety	-
+platform-qemu-virt	timer.rs	reload_us	unsafe-block	3	asm	self # Safety	-

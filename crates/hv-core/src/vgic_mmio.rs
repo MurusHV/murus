@@ -18,8 +18,12 @@ pub(crate) const GIC_DIST_BASE: u64 = 0x0800_0000;
 pub(crate) const GIC_DIST_SIZE: u64 = 0x0001_0000;
 /// Redistributor base (GICR).
 pub(crate) const GIC_REDIST_BASE: u64 = 0x080a_0000;
-/// Redistributor region size (one redistributor: RD_base + SGI_base).
-pub(crate) const GIC_REDIST_SIZE: u64 = 0x0002_0000;
+/// Size of one redistributor frame (RD_base + SGI_base).
+pub(crate) const GICR_FRAME_SIZE: u64 = 0x0002_0000;
+/// Redistributor region size (four frames, one per possible vCPU).
+pub(crate) const GIC_REDIST_SIZE: u64 = 0x0008_0000;
+
+use crate::config::MAX_VCPUS_PER_VM;
 
 const IRQS: usize = 1024;
 const WORDS: usize = IRQS / 32;
@@ -61,8 +65,35 @@ const GICR_IPRIORITYR0: u32 = SGI_BASE + 0x0400;
 const GICR_ICFGR0: u32 = SGI_BASE + 0x0c00;
 
 const GIC_PIDR2_ARCH_GICV3: u32 = 0x30;
-const GICD_TYPER_VALUE: u32 = 0x0048_001f; // 1024 IRQs, ID bits 10, one CPU
 const GICR_TYPER_LAST: u64 = 1 << 4;
+
+/// One redistributor frame (CPU-local SGI/PPI state).
+#[derive(Clone, Copy)]
+struct Redist {
+    ctlr: u32,
+    waker: u32,
+    group: u32,
+    enable: u32,
+    pending: u32,
+    active: u32,
+    priority: [u8; 256],
+    config: [u32; 4],
+}
+
+impl Redist {
+    const fn new() -> Self {
+        Self {
+            ctlr: 0,
+            waker: 2,
+            group: 0,
+            enable: 0,
+            pending: 0,
+            active: 0,
+            priority: [0; 256],
+            config: [0; 4],
+        }
+    }
+}
 
 /// Per-VM emulated distributor/redistributor state.
 pub(crate) struct GicState {
@@ -75,14 +106,8 @@ pub(crate) struct GicState {
     dist_config: [u32; 64],
     dist_route: [u64; IRQS],
 
-    redist_ctlr: u32,
-    redist_waker: u32,
-    redist_group: u32,
-    redist_enable: u32,
-    redist_pending: u32,
-    redist_active: u32,
-    redist_priority: [u8; 256],
-    redist_config: [u32; 4],
+    redist: [Redist; MAX_VCPUS_PER_VM],
+    redist_count: u8,
 }
 
 impl GicState {
@@ -97,21 +122,17 @@ impl GicState {
             dist_priority: [0; IRQS],
             dist_config: [0; 64],
             dist_route: [0; IRQS],
-            redist_ctlr: 0,
-            redist_waker: 2, // ProcessorSleep set, ChildrenAsleep follows.
-            redist_group: 0,
-            redist_enable: 0,
-            redist_pending: 0,
-            redist_active: 0,
-            redist_priority: [0; 256],
-            redist_config: [0; 4],
+            redist: [Redist::new(); MAX_VCPUS_PER_VM],
+            redist_count: 1,
         }
     }
 
     /// Resets this VM's emulated GIC state.
+    /// Resets this VM's GIC state with `vcpus` redistributor frames.
     #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
-    pub(crate) fn reset(&mut self) {
+    pub(crate) fn reset_with_vcpus(&mut self, vcpus: u8) {
         *self = Self::new();
+        self.redist_count = vcpus.clamp(1, MAX_VCPUS_PER_VM as u8);
     }
 
     fn read_bytes(bytes: &[u8], offset: usize) -> u32 {
@@ -141,7 +162,7 @@ impl GicState {
             // ID registers and control/type registers.
             return match off {
                 GICD_CTLR => self.dist_ctlr | (1 << 6), // DS=1: single security state
-                GICD_TYPER => GICD_TYPER_VALUE,
+                GICD_TYPER => 0x0048_0000 | 0x1f | (((self.redist_count as u32) - 1) << 5),
                 GICD_IIDR => 0,
                 GICD_TYPER2 => 0,
                 GICD_STATUSR => 0,
@@ -245,15 +266,26 @@ impl GicState {
     }
 
     fn read_redist_word(&self, offset: u64) -> u32 {
-        let off = offset as u32;
+        let frame = (offset / GICR_FRAME_SIZE) as usize;
+        if frame >= MAX_VCPUS_PER_VM {
+            return 0;
+        }
+        let r = &self.redist[frame];
+        let off = (offset % GICR_FRAME_SIZE) as u32;
         if off < SGI_BASE {
             return match off {
-                GICR_CTLR => self.redist_ctlr & !(1 << 3),
+                GICR_CTLR => r.ctlr & !(1 << 3),
                 GICR_IIDR => 0,
-                GICR_TYPER => GICR_TYPER_LAST as u32,
-                0x000c => 0,
+                GICR_TYPER => {
+                    if frame + 1 == self.redist_count as usize {
+                        GICR_TYPER_LAST as u32
+                    } else {
+                        0
+                    }
+                }
+                0x000c => frame as u32,
                 GICR_WAKER => {
-                    let sleep = self.redist_waker & 2;
+                    let sleep = r.waker & 2;
                     sleep | (sleep << 1)
                 }
                 GICR_PROPBASER | GICR_PENDBASER => 0,
@@ -263,22 +295,22 @@ impl GicState {
         }
         if off < SGI_BASE + 0x10000 {
             if off == GICR_IGROUPR0 {
-                return self.redist_group;
+                return r.group;
             }
             if off == GICR_ISENABLER0 || off == GICR_ICENABLER0 {
-                return self.redist_enable;
+                return r.enable;
             }
             if off == GICR_ISPENDR0 || off == GICR_ICPENDR0 {
-                return self.redist_pending;
+                return r.pending;
             }
             if off == GICR_ISACTIVER0 || off == GICR_ICACTIVER0 {
-                return self.redist_active;
+                return r.active;
             }
             if (GICR_IPRIORITYR0..=GICR_IPRIORITYR0 + 0xfc).contains(&off) {
-                return Self::read_bytes(&self.redist_priority, (off - GICR_IPRIORITYR0) as usize);
+                return Self::read_bytes(&r.priority, (off - GICR_IPRIORITYR0) as usize);
             }
             if (GICR_ICFGR0..=GICR_ICFGR0 + 0x0c).contains(&off) {
-                return self.redist_config[((off - GICR_ICFGR0) / 4) as usize % 4];
+                return r.config[((off - GICR_ICFGR0) / 4) as usize % 4];
             }
             return 0;
         }
@@ -286,11 +318,16 @@ impl GicState {
     }
 
     fn write_redist_word(&mut self, offset: u64, value: u32) {
-        let off = offset as u32;
+        let frame = (offset / GICR_FRAME_SIZE) as usize;
+        if frame >= MAX_VCPUS_PER_VM {
+            return;
+        }
+        let r = &mut self.redist[frame];
+        let off = (offset % GICR_FRAME_SIZE) as u32;
         if off < SGI_BASE {
             match off {
-                GICR_CTLR => self.redist_ctlr = value & !(1 << 3),
-                GICR_WAKER => self.redist_waker = value & !0x4,
+                GICR_CTLR => r.ctlr = value & !(1 << 3),
+                GICR_WAKER => r.waker = value & !0x4,
                 GICR_PROPBASER | GICR_PENDBASER => {}
                 _ => {}
             }
@@ -298,27 +335,23 @@ impl GicState {
         }
         if off < SGI_BASE + 0x10000 {
             if off == GICR_IGROUPR0 {
-                self.redist_group = value;
+                r.group = value;
             } else if off == GICR_ISENABLER0 {
-                self.redist_enable |= value;
+                r.enable |= value;
             } else if off == GICR_ICENABLER0 {
-                self.redist_enable &= !value;
+                r.enable &= !value;
             } else if off == GICR_ISPENDR0 {
-                self.redist_pending |= value;
+                r.pending |= value;
             } else if off == GICR_ICPENDR0 {
-                self.redist_pending &= !value;
+                r.pending &= !value;
             } else if off == GICR_ISACTIVER0 {
-                self.redist_active |= value;
+                r.active |= value;
             } else if off == GICR_ICACTIVER0 {
-                self.redist_active &= !value;
+                r.active &= !value;
             } else if (GICR_IPRIORITYR0..=GICR_IPRIORITYR0 + 0xfc).contains(&off) {
-                Self::write_bytes(
-                    &mut self.redist_priority,
-                    (off - GICR_IPRIORITYR0) as usize,
-                    value,
-                );
+                Self::write_bytes(&mut r.priority, (off - GICR_IPRIORITYR0) as usize, value);
             } else if (GICR_ICFGR0..=GICR_ICFGR0 + 0x0c).contains(&off) {
-                self.redist_config[((off - GICR_ICFGR0) / 4) as usize % 4] = value;
+                r.config[((off - GICR_ICFGR0) / 4) as usize % 4] = value;
             }
         }
     }
@@ -383,12 +416,22 @@ impl GicState {
     /// Returns whether guest Linux has enabled `intid`.
     pub(crate) fn irq_enabled(&self, intid: u32) -> bool {
         if intid < 32 {
-            (self.redist_enable & (1 << intid)) != 0
+            (self.redist[0].enable & (1 << intid)) != 0
         } else if (intid as usize) < IRQS {
             let word = (intid / 32) as usize;
             (self.dist_enable[word] & (1 << (intid % 32))) != 0
         } else {
             false
+        }
+    }
+
+    /// Returns whether guest Linux enabled `intid` on redistributor `vcpu`.
+    #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+    pub(crate) fn irq_enabled_for(&self, vcpu: usize, intid: u32) -> bool {
+        if intid < 32 && vcpu < MAX_VCPUS_PER_VM {
+            (self.redist[vcpu].enable & (1 << intid)) != 0
+        } else {
+            self.irq_enabled(intid)
         }
     }
 }

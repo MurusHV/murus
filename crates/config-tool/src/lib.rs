@@ -341,6 +341,7 @@ pub fn load(config_path: &Path, stub: Option<&Path>) -> Result<Loaded, Error> {
     let version = opt_u64(hyper, "version", "hypervisor", CONFIG_VERSION as u64)? as u32;
     let smp = opt_bool(hyper, "smp", false)?;
     let sa004_test = opt_bool(hyper, "sa004_test", false)?;
+    let tdm_measure = opt_bool(hyper, "tdm_measure", false)?;
 
     let mem = root
         .get("memory")
@@ -597,6 +598,7 @@ pub fn load(config_path: &Path, stub: Option<&Path>) -> Result<Loaded, Error> {
         ram_size,
         smp,
         sa004_test,
+        tdm_measure,
         vms: vm_static,
         irq_routes: irq_static,
         virtio: virtio_static,
@@ -806,14 +808,15 @@ pub fn generate_code(config: &Config, image_files: &[PathBuf]) -> String {
     s.push_str("];\n");
 
     s.push_str(&format!(
-        "pub static MURUS_CONFIG: murus_hv_core::config::Config = murus_hv_core::config::Config {{\n    name: {:?},\n    version: {},\n    hash: {:#x},\n    ram_base: {:#x},\n    ram_size: {:#x},\n    smp: {},\n    sa004_test: {},\n    vms: &MURUS_VMS,\n    irq_routes: &MURUS_IRQ_ROUTES,\n    virtio: &MURUS_VIRTIO,\n    mmio: &MURUS_MMIO,\n    tdm: &MURUS_TDM,\n    boot_groups: &MURUS_BOOT_GROUPS,\n}};\n",
+        "pub static MURUS_CONFIG: murus_hv_core::config::Config = murus_hv_core::config::Config {{\n    name: {:?},\n    version: {},\n    hash: {:#x},\n    ram_base: {:#x},\n    ram_size: {:#x},\n    smp: {},\n    sa004_test: {},\n    tdm_measure: {},\n    vms: &MURUS_VMS,\n    irq_routes: &MURUS_IRQ_ROUTES,\n    virtio: &MURUS_VIRTIO,\n    mmio: &MURUS_MMIO,\n    tdm: &MURUS_TDM,\n    boot_groups: &MURUS_BOOT_GROUPS,\n}};\n",
         config.name,
         config.version,
         config.hash,
         config.ram_base,
         config.ram_size,
         config.smp,
-        config.sa004_test
+        config.sa004_test,
+        config.tdm_measure
     ));
 
     // Suppress unused warnings for empty generated arrays and imports.

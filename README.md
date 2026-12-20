@@ -4,7 +4,7 @@
 
 Murus 是一个面向车载 ARM 平台的 **Type-1（裸机、EL2 常驻）Hypervisor**，采用**静态分区分离内核**路线，以 Rust `no_std` 实现，许可证 [Apache-2.0](./LICENSE)。
 
-本仓库当前处于 **Phase 1（M1、M2、M3 已落地，M4–M5 进行中）**：在 QEMU（aarch64 `virt` 机型，`-smp 4`）上验证配置驱动的多 VM 分区隔离、构建期配置验证器、定稿 guest 镜像格式、每 VM 虚拟 PL011 与 VM 标签汇聚日志、真实关机/复位路径、每核调度与 PSCI、vGICv3/vTimer 虚拟中断、Linux guest 的 GICv3/DTB 引导，以及 virtio-mmio（blk/net/vsock）经服务 VM 的转发链和 QEMU 上的确定性验收测试；宿主 SMMU 与 4-VM/TDM 属于后续里程碑。长期目标是 certification-ready 的开源项目（对齐 [Ferrocene](https://ferrocene.dev/) 认证子集，见 [`doc/ferrocene-certified-subset.md`](./doc/ferrocene-certified-subset.md)）。
+本仓库当前处于 **Phase 1（M1–M5 已完成，待推送/发布）**：在 QEMU（aarch64 `virt` 机型，`-smp 4`）上验证配置驱动的多 VM 分区隔离、构建期配置验证器、定稿 guest 镜像格式、每 VM 虚拟 PL011 与 VM 标签汇聚日志、真实关机/复位路径、每核调度与 PSCI、vGICv3/vTimer 虚拟中断、Linux guest 的 GICv3/DTB 引导，以及 virtio-mmio（blk/net/vsock）经服务 VM 的转发链和 QEMU 上的确定性验收测试；M4 的宿主 PCIe/SMMU program-then-lock 与 M5 的 4-VM/TDM 边缘超配、platform trait 冻结已落地（QEMU 级验证，真板留 Phase 2）。长期目标是 certification-ready 的开源项目（对齐 [Ferrocene](https://ferrocene.dev/) 认证子集，见 [`doc/ferrocene-certified-subset.md`](./doc/ferrocene-certified-subset.md)）。
 
 版本号以 `Cargo.toml` 的 `[workspace.package] version` 与 git tag 为准；`main` 只接收 `release/*` 与 `hotfix/*` 的合并，日常开发在 `develop`（流程见 [`CONTRIBUTING.md`](./CONTRIBUTING.md)）。
 
@@ -45,6 +45,7 @@ crate 边界原则：`murus-hv-core` **不包含任何 MMIO 地址与平台寄�
 | `make test-inject` | 故障注入回归：用 gdb 破坏 VM0 的计数器基址，断言 stage-2 fault 被隔离并输出 `TEST FAIL (vm halted = 0x1, …)`、QEMU 以 guest 退出码 4 结束（需 aarch64 版 gdb，自动探测或 `GDB=/path/to/gdb` 指定） |
 | `make test-m3` | M3 端到端：三 VM 启动、ADAS Linux 挂载 virtio-blk rootfs、net/vsock 内部往返（需 sibling `guests`/`service-vm` 构建产物在 `../tarball/m3`） |
 | `make test-m3-sa004` | M3 SA-004 端到端：共享页压测、服务 VM 停机 drop、越权 alias 写触发 guest fault |
+| `make test-m5` | M5 4-VM / TDM：boot、预算测量与 test-run（需 M3 guest 工件；测量数字仅 QEMU TCG 指示性） |
 | `make clean` | 清理构建产物 |
 
 `make run` 的预期输出（计数器与 CNTPCT 数值随运行时刻变化）：
@@ -162,14 +163,21 @@ tools/
 * virtio-mmio 共享寄存器页：owner 只读、服务 VM canonical 可写、通知 alias 只读，全部 Device-nGnRnE；服务 VM 通过 alias 写 `InterruptStatus` 注入 owner IRQ；
 * 服务 VM 后端与服务 VM Linux：ADAS 以 virtio-blk ext2 rootfs 启动，net/vsock 走内部 loopback/echo 后端；服务 VM 停机时 owner 写被丢弃并计数（SA-004-2），非法 VM 写触发 fault（SA-004-3）；
 * guest 构建链位于 sibling repos `guests`/`service-vm`；`tools/test-m3.py normal`/`sa004` 与 CI `m3-end-to-end` 验收；SA-004 压测、drop 与越权写均有断言；
-* 文档：AOU-019..022、ADR-004 M3 实现备注、NOTES §7、E1 计数 81 段。
+* 文档：AOU-019..022、ADR-004 M3 实现备注、NOTES §7、E1 计数 83 段。
+
+**M5 已实现：**
+
+* 4-VM 参考配置（5 vCPU / 4 pCPU）：Android Linux 替代 VM 以 2 vCPU@pCPU3 按 2000us 周期、1000us/槽静态 TDM 运行，其余 VM 独占 pCPU0–2；
+* 每 vCPU 上下文、`VMPIDR`/GICR/DT CPU 节点展开、PSCI CPU_ON，以及 TDM 槽位调度与每预算 CNTHP 重装；
+* `tools/test-m5.py`（boot/tdm/test-run）；TDM 预算/抖动测量报告见 `doc/m5-tdm-report.md`（QEMU TCG 指示性数据）；
+* 平台契约冻结 `doc/platform-trait-freeze.md`、架构定型声明、`tools/check-platform-boundary.py`、需求追踪 `tools/traceability.py`（83 项全部覆盖）；
+* 文档：AOU-023/024、NOTES §8、requirements E1（23 doctest/60 降级/83 段）、CI 夜间与 M5 验收。
 
 **已知缺口 / 后续里程碑：**
 
 * M3 偏差：EL2 当前仍镜像 feature/queue 寄存器以维护共享页（ADR-004 已知偏差）；服务 VM 后端故障恢复仅覆盖停机 drop；完整 FP save/restore 未实现（当前依赖静态 1:1 绑定）；
-* M2 剩余缺口：vGIC 优先级/抢占、SPI/SGI 注入、多 vCPU/CPU_ON 次级 vCPU、虚拟 UART 中断；
-* M4：服务 VM 宿主 PCIe 设备与 SMMU program-then-lock；
-* M5：4-VM 参考配置与 TDM 边缘超配测量（TDM 预算表与验证器已按最小格式实现）。
+* M2 剩余缺口：vGIC 优先级/抢占、SPI/SGI 注入、多 vCPU/CPU_ON 次级 vCPU、虚拟 UART 中断（M5 已补多 vCPU/CPU_ON）；
+* M4：服务 VM 宿主 PCIe 设备与 SMMU program-then-lock（进行中，见 `m4-smmu` 分支）。
 
 ## 文档
 

@@ -36,11 +36,20 @@
 - guest 构建链（sibling repos `guests`/`service-vm`）：kernel 6.18.68 + 静态 BusyBox + initramfs + ext2 rootfs + 工件锁；`tools/test-m3.py` 提供 `normal` 与 `sa004` 两种端到端验收；Makefile/CI 增加 `m3-end-to-end` job。
 - SA-004 验证：共享页权限/Device 属性的主机静态断言、50 次 net stress、服务 VM 停机 drop、非 owner 越权写 fault；AOU-019..022、ADR-004 M3 实现备注。
 
+### Added (Phase 1 M5)
+
+- 4-VM 参考配置 `crates/platform-qemu-virt/config/m5.toml`：仪表/ADAS/服务 VM 绑定 pCPU0–2，Android Linux 替代 VM 以 2 vCPU@pCPU3 运行，形成 5 vCPU / 4 pCPU 超配；`m5-measure.toml` 打开 TDM 测量。
+- 多 vCPU：`Vm` 持有每 vCPU 的 `GuestContext` 与 halted 位图；`VmId` 增加 `vmid`；PSCI `CPU_ON`/`AFFINITY_INFO`/`CPU_OFF` 支持次级 vCPU；`VMPIDR`、GICR 帧与 DT CPU 节点按 vCPU 展开。
+- TDM 调度：`Scheduler` 支持每 pCPU 的静态槽位表（vm/vcpu/budget），按槽位选择 vCPU 并以预算重装 CNTHP；`tdm_measure` 输出 `[tdm-measure]` 样本。
+- 测量与验收：`tools/test-m5.py`（boot/tdm/test-run）、`make test-m5`、`doc/m5-tdm-report.md`；QEMU TCG 下 3713 个样本的预算/抖动数据（仅指示性）。
+- 平台契约冻结：`doc/platform-trait-freeze.md`（`platform-trait-1.0.0`）、`tools/check-platform-boundary.py`；需求追踪 `tools/traceability.py` + `doc/traceability-report.md`（83 项，23 doctest / 60 书面豁免）。
+- 文档：AOU-023/024、NOTES §8、架构定型声明、requirements E1 更新为 83 段（23 doctest/60 降级）、CI 增加 traceability/platform-boundary 与 M5 验收步骤、夜间触发。
+
 ### Changed
 
 - 移除 Phase 0 的固定 `VM0/VM1` 分区常量与 `MemoryLayout` 校验；QEMU `make build` 仅交叉编译运行时 crates（host 配置工具不参与裸机构建）。
 - `test-inject` 脚本从默认配置解析首个 VM 的 `ram_base`，并使用软件断点以兼容本机 QEMU gdbstub。
-- 文档：README、NOTES、requirements E1 表、AoU（AOU-004/005/007/011 更新 + AOU-013）同步 M1 状态；M2 更新 README/NOTES、requirements E1 计数（21 doctest/57 降级/78 段）、AoU（AOU-004 retired；新增 AOU-014..018）；M3 更新 README/NOTES/ADR-004/AoU（AOU-013 retired；新增 AOU-019..022），requirements E1 计数更新为 21 doctest/60 降级/81 段。
+- 文档：README、NOTES、requirements E1 表、AoU（AOU-004/005/007/011 更新 + AOU-013）同步 M1 状态；M2 更新 README/NOTES、requirements E1 计数（21 doctest/57 降级/78 段）、AoU（AOU-004 retired；新增 AOU-014..018）；M3 更新 README/NOTES/ADR-004/AoU（AOU-013 retired；新增 AOU-019..022），requirements E1 计数更新为 21 doctest/60 降级/81 段；M5 更新 E1 为 23 doctest/60 降级/83 段。
 - M3 的 EL2 共享页实现目前仍镜像一部分 virtio feature/queue 寄存器（ADR-004 已知偏差，AOU-020）；服务 VM 后端故障恢复仅覆盖停机 drop；完整 FP save/restore 尚未实现（AOU-019 依赖静态 1:1 绑定）。
 
 ### Fixed

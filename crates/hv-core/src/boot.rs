@@ -333,7 +333,12 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
                 mask |= 1u32 << index;
             }
         }
-        let sched = Scheduler::new_bound(vm_count, mask);
+        let tdm = if config.smp {
+            config.tdm.iter().find(|t| t.pcpu as usize == core)
+        } else {
+            None
+        };
+        let sched = Scheduler::new_bound_tdm(vm_count, mask, tdm);
         unsafe {
             core::ptr::write_volatile(sched_ptr(core), sched);
             core::ptr::write_volatile(last_reload_ptr(core), (0, 0));
@@ -540,15 +545,23 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
         } else {
             vm_cfg.descriptor_base
         };
+        let mut contexts = [GuestContext::new_entry(0, 0, 0); crate::config::MAX_VCPUS_PER_VM];
+        contexts[0] = GuestContext::new_entry(entry, x0, partition.guest_stack_addr());
+        let vcpu_halted = if vm_cfg.vcpus > 1 {
+            (((1u32 << vm_cfg.vcpus) - 1) & !1u32) as u8
+        } else {
+            0
+        };
         let vm = Vm {
             id,
             partition,
-            context: GuestContext::new_entry(entry, x0, partition.guest_stack_addr()),
+            contexts,
+            vcpu_halted,
             halted: false,
             cntvoff: platform.read_cntpct(),
         };
         unsafe {
-            (*gic_state_ptr(index)).reset();
+            (*gic_state_ptr(index)).reset_with_vcpus(vm_cfg.vcpus);
             let vms = core::ptr::addr_of_mut!((*hv).vms).cast::<Option<Vm>>();
             core::ptr::write_volatile(vms.add(index), Some(vm));
         }
@@ -638,22 +651,24 @@ unsafe fn enter_core(core: usize) -> ! {
         idle();
     }
     let first = sched.current();
-    unsafe { enter_vm(core, first) }
+    let first_vcpu = sched.current_vcpu();
+    unsafe { enter_vm(core, first, first_vcpu) }
 }
 
 /// Enters VM `id` on `core`, setting stage-2, virtual timer offset and TPIDR.
 ///
 /// # Safety
 /// `HV` and `core`'s scheduler must be initialized; `id` must be a live VM.
-unsafe fn enter_vm(core: usize, id: VmId) -> ! {
+unsafe fn enter_vm(core: usize, id: VmId, vcpu: u8) -> ! {
     let p = unsafe { platform() };
     let vm = unsafe { &mut *vm_ptr(id.index()) };
-    let ctx = &mut vm.context as *mut GuestContext;
+    let ctx = &mut vm.contexts[vcpu as usize] as *mut GuestContext;
     let table = unsafe { core::ptr::addr_of!(VM_STAGE2[id.index()].0) as u64 };
     unsafe {
         arch::sysregs::set_vttbr(id.vmid(), table);
         arch::sysregs::set_current_context(ctx as u64);
         arch::sysregs::set_cntvoff(vm.cntvoff);
+        arch::sysregs::set_vmpidr(vcpu as u64);
     }
     let (before, after) = p.timer_reload();
     unsafe {
@@ -759,13 +774,17 @@ unsafe fn emulate_gic(ctx: *mut GuestContext, esr: u64) -> bool {
 /// program the emulated distributor; for them the hypervisor keeps the earlier
 /// M2 behavior of delivering the virtual timer unconditionally.
 fn guest_irq_enabled(id: VmId, intid: u32) -> bool {
+    guest_irq_enabled_vcpu(id, 0, intid)
+}
+
+fn guest_irq_enabled_vcpu(id: VmId, vcpu: u8, intid: u32) -> bool {
     // SAFETY: `platform()` is initialized before any trap and lives for boot.
     let config = unsafe { platform() }.config();
     if config.vms[id.index()].kind != VmKind::Linux {
         return true;
     }
     // SAFETY: `id` is a valid VM index and its GIC state lives for the VM.
-    unsafe { (*gic_state_ptr(id.index())).irq_enabled(intid) }
+    unsafe { (*gic_state_ptr(id.index())).irq_enabled_for(vcpu as usize, intid) }
 }
 
 /// Emulates a trapped `MRS` of an ID register (TID3 trap): PFR0 is sanitized to
@@ -834,41 +853,64 @@ unsafe fn handle_psci(ctx: *mut GuestContext, id: u64) -> u64 {
     };
     let arg1 = unsafe { (*ctx).x[1] };
     let arg2 = unsafe { (*ctx).x[2] };
+    let arg3 = unsafe { (*ctx).x[3] };
     match base & 0xFFFF {
         // PSCI_VERSION: report v1.0.
         0x0000 => 0x0001_0000,
         // CPU_SUSPEND: not supported.
         0x0001 => u64::MAX,
-        // CPU_OFF: stop this VM's vCPU, leave other VMs running.
+        // CPU_OFF: stop the calling vCPU. vCPU0 stops the VM (M1/M2/M3
+        // semantics); a secondary vCPU is merely taken offline.
         0x0002 => unsafe {
             let core = arch::sysregs::current_core();
             let current = sched_ref(core).current();
-            vm_ptr(current.index());
-            (*vm_ptr(current.index())).halted = true;
+            let vcpu = sched_ref(core).current_vcpu();
+            let vm = &mut *vm_ptr(current.index());
+            if vcpu == 0 {
+                vm.halted = true;
+            } else {
+                vm.vcpu_halted |= 1u8 << vcpu;
+            }
             let p = platform();
             p.puts("[Murus] vm");
             put_dec(p, current.index() as u64);
+            p.puts(" vcpu=");
+            put_dec(p, vcpu as u64);
             p.puts(" CPU_OFF\n");
             switch_next(core);
         },
-        // CPU_ON: vCPUs beyond vCPU0 are not dispatched by this Phase 1 core;
-        // vCPU0 is already on.
-        0x0003 => {
-            if arg1 == 0 {
+        // CPU_ON: bring a configured secondary vCPU online at the entry and
+        // context_id supplied by the guest (PSCI 1.0 semantics).
+        0x0003 => unsafe {
+            let core = arch::sysregs::current_core();
+            let current = sched_ref(core).current();
+            let vm = &mut *vm_ptr(current.index());
+            let cfg = &platform().config().vms[current.index()];
+            let target = arg1;
+            if target >= cfg.vcpus as u64 {
+                (-2i64) as u64
+            } else if target == 0 || (vm.vcpu_halted & (1u8 << target)) == 0 {
                 (-4i64) as u64
             } else {
-                (-2i64) as u64
-            }
-        }
-        // AFFINITY_INFO: vCPU0 is ON; other target affinities are invalid.
-        0x0004 => {
-            if arg1 == 0 {
-                let _ = arg2;
+                vm.contexts[target as usize] = GuestContext::new_entry(arg2, arg3, 0);
+                vm.vcpu_halted &= !(1u8 << target);
                 0
-            } else {
-                (-2i64) as u64
             }
-        }
+        },
+        // AFFINITY_INFO: report ON (0) or OFF (2) for a configured vCPU.
+        0x0004 => unsafe {
+            let core = arch::sysregs::current_core();
+            let current = sched_ref(core).current();
+            let vm = vm_ref(current.index());
+            let cfg = &platform().config().vms[current.index()];
+            if arg1 >= cfg.vcpus as u64 || arg2 != 0 {
+                (-2i64) as u64
+            } else if vm.halted || (vm.vcpu_halted & (1u8 << arg1)) != 0 {
+                2
+            } else {
+                0
+            }
+        },
         // SYSTEM_OFF: power down this VM only; other VMs keep running.
         0x0008 => unsafe {
             let core = arch::sysregs::current_core();
@@ -947,10 +989,18 @@ unsafe fn reset_vm(index: usize) {
             vm_cfg.descriptor_base
         };
         let vm = &mut *vm_ptr(index);
-        vm.context = GuestContext::new_entry(entry, x0, partition.guest_stack_addr());
+        for ctx in vm.contexts.iter_mut() {
+            *ctx = GuestContext::new_entry(0, 0, 0);
+        }
+        vm.contexts[0] = GuestContext::new_entry(entry, x0, partition.guest_stack_addr());
+        vm.vcpu_halted = if vm_cfg.vcpus > 1 {
+            (((1u32 << vm_cfg.vcpus) - 1) & !1u32) as u8
+        } else {
+            0
+        };
         vm.halted = false;
         vm.cntvoff = p.read_cntpct();
-        (*gic_state_ptr(index)).reset();
+        (*gic_state_ptr(index)).reset_with_vcpus(vm_cfg.vcpus);
     }
 }
 
@@ -987,10 +1037,13 @@ unsafe fn inject_vtimer_if_needed(id: VmId) {
     {
         crate::virtio::request_irq(id.index(), virtio_intid);
     }
-    if !guest_irq_enabled(id, arch::sysregs::VGIC_VTIMER_INTID) {
+    let core = unsafe { arch::sysregs::current_core() };
+    let vcpu = unsafe { sched_ref(core).current_vcpu() };
+    if !guest_irq_enabled_vcpu(id, vcpu, arch::sysregs::VGIC_VTIMER_INTID) {
         return;
     }
-    let ctx = &vm.context;
+    let vcpu = vcpu as usize;
+    let ctx = &vm.contexts[vcpu];
     if ctx.cntv_ctl_el0 & 0x3 != 0x1 {
         return;
     }
@@ -1258,10 +1311,42 @@ unsafe fn switch_next(core: usize) -> ! {
         }
 
         let from = sched.current();
+        let from_vcpu = sched.current_vcpu();
         let from_counter =
             core::ptr::read_volatile(vm_ref(from.index()).partition.counter_addr() as *const u64);
         let cntpct = p.read_cntpct();
         let (reload_before, reload_after) = *last_reload_ptr(core);
+        if p.config().tdm_measure {
+            if let Some(tdm) = sched.tdm() {
+                if let Some(slot) = tdm
+                    .slots
+                    .iter()
+                    .find(|s| s.vm as usize == from.index() && s.vcpu == from_vcpu)
+                {
+                    let freq = p.counter_freq();
+                    let ticks = cntpct.wrapping_sub(reload_after);
+                    let actual_us = ticks
+                        .checked_mul(1_000_000)
+                        .and_then(|v| v.checked_div(freq))
+                        .unwrap_or(0);
+                    log_lock();
+                    p.puts("[tdm-measure] core=");
+                    put_dec(p, core as u64);
+                    p.puts(" vm=");
+                    put_dec(p, from.index() as u64);
+                    p.puts(" vcpu=");
+                    put_dec(p, from_vcpu as u64);
+                    p.puts(" budget_us=");
+                    put_dec(p, slot.budget_us as u64);
+                    p.puts(" actual_us=");
+                    put_dec(p, actual_us);
+                    p.puts(" ticks=");
+                    put_dec(p, ticks);
+                    p.putc(b'\n');
+                    log_unlock();
+                }
+            }
+        }
         if should_log_switch() {
             log_lock();
             p.puts("[switch ");
@@ -1270,6 +1355,8 @@ unsafe fn switch_next(core: usize) -> ! {
             put_dec(p, core as u64);
             p.puts(" vm=");
             put_dec(p, from.index() as u64);
+            p.puts(" vcpu=");
+            put_dec(p, from_vcpu as u64);
             p.puts(" counter=");
             put_dec(p, from_counter);
             p.puts(" cntpct=");
@@ -1282,8 +1369,11 @@ unsafe fn switch_next(core: usize) -> ! {
             log_unlock();
         }
 
-        let to = sched.pick_next_live(|id| vm_ref(id.index()).halted);
-        let Some(to) = to else {
+        let to = sched.pick_next_live_slot(|id, vcpu| {
+            let vm = vm_ref(id.index());
+            vm.halted || (vm.vcpu_halted & (1u8 << vcpu)) != 0
+        });
+        let Some((to, to_vcpu)) = to else {
             // No runnable VM on this core. In a test run this is a failure;
             // production mode parks the core while other cores keep running.
             #[cfg(feature = "test-run")]
@@ -1300,7 +1390,7 @@ unsafe fn switch_next(core: usize) -> ! {
             }
         };
 
-        sched.record_switch(to);
+        sched.record_switch_slot(to, to_vcpu);
 
         // Deterministic test exit: every core that owns VMs must complete
         // TEST_SWITCHES rounds; the last core to finish ends QEMU.
@@ -1318,18 +1408,33 @@ unsafe fn switch_next(core: usize) -> ! {
             }
         }
 
-        // Reload the EL2 timer as the last step before ERET.
-        let (before, after) = p.timer_reload();
+        // Reload the EL2 timer as the last step before ERET. For a TDM slot
+        // use its configured budget; otherwise keep the M2 1 ms quantum.
+        let budget_us = sched
+            .tdm()
+            .and_then(|t| {
+                t.slots
+                    .iter()
+                    .find(|s| s.vm as usize == to.index() && s.vcpu == to_vcpu)
+                    .map(|s| s.budget_us)
+            })
+            .unwrap_or(0);
+        let (before, after) = if budget_us != 0 {
+            p.timer_reload_us(budget_us)
+        } else {
+            p.timer_reload()
+        };
         *last_reload_ptr(core) = (before, after);
 
         // Enter the selected VM with this core's context pointer and vTimer
         // offset, then restore the guest context.
         let vm = &mut *vm_ptr(to.index());
-        let ctx = &mut vm.context as *mut GuestContext;
+        let ctx = &mut vm.contexts[to_vcpu as usize] as *mut GuestContext;
         let table = core::ptr::addr_of!(VM_STAGE2[to.index()].0) as u64;
         arch::sysregs::set_vttbr(to.vmid(), table);
         arch::sysregs::set_current_context(ctx as u64);
         arch::sysregs::set_cntvoff(vm.cntvoff);
+        arch::sysregs::set_vmpidr(to_vcpu as u64);
         arch::context::restore_sysregs(&*ctx);
         inject_vtimer_if_needed(to);
         arch::context::restore_and_eret(ctx);

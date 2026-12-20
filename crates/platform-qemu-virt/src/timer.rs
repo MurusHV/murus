@@ -6,9 +6,6 @@
 //! it as PPI 26. Each expiry reloads `CNTHP_CVAL_EL2` (absolute) for the next
 //! quantum.
 
-/// Number of milliseconds in one scheduling quantum.
-const MS_PERIOD: u64 = 1000;
-
 /// Arms the EL2 physical timer and enables its interrupt.
 ///
 /// # Safety
@@ -44,7 +41,15 @@ pub unsafe fn init() {
 /// No runnable example (AArch64 inline assembly, host-incompatible); exercised
 /// by `make test-run` under QEMU.
 pub unsafe fn reload() -> (u64, u64) {
-    let ticks = cntfrq() / MS_PERIOD;
+    unsafe { reload_us(1000) }
+}
+
+/// Reloads the timer for an arbitrary microsecond budget (M5 TDM).
+///
+/// # Safety
+/// Must be called at EL2 with the timer accessible.
+pub unsafe fn reload_us(micros: u32) -> (u64, u64) {
+    let ticks = (cntfrq() * micros as u64) / 1_000_000;
     let before = unsafe { read_cntpct() };
     unsafe {
         core::arch::asm!("msr cnthp_cval_el2, {v}", v = in(reg) before + ticks);
@@ -75,11 +80,22 @@ pub unsafe fn read_cntpct() -> u64 {
 ///
 /// # Safety
 /// Reading `CNTFRQ_EL0` is always permitted at EL2.
-fn cntfrq() -> u64 {
+pub fn cntfrq() -> u64 {
     let v: u64;
     // SAFETY: reading CNTFRQ_EL0 is always permitted at EL2.
     unsafe {
         core::arch::asm!("mrs {v}, cntfrq_el0", v = out(reg) v);
     }
     v
+}
+
+/// Public wrapper for the platform crate counter frequency.
+///
+/// # Safety
+///
+/// No additional safety requirements: the caller must be running at EL2 (where
+/// `CNTFRQ_EL0` is accessible); this wrapper performs no other privileged
+/// side effects.
+pub unsafe fn cntfrq_public() -> u64 {
+    cntfrq()
 }

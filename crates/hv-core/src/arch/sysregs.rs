@@ -286,6 +286,28 @@ pub unsafe fn current_core() -> usize {
     (mpidr & 0xFF) as usize
 }
 
+/// Sets the guest-visible MPIDR affinity (`VMPIDR_EL2`) for vCPU `vcpu`.
+///
+/// M3 guests see affinity 0. M5 time-shares the vCPUs of one Linux VM on a
+/// physical core, so each vCPU must see its own affinity to match the DT CPU
+/// node and the emulated GICv3 redistributor.
+///
+/// # Safety
+///
+/// Must run at EL2 with the caller's vCPU context active; the guest must not
+/// be executing on another physical core with the same affinity.
+pub unsafe fn set_vmpidr(vcpu: u64) {
+    unsafe {
+        core::arch::asm!(
+            "msr vmpidr_el2, {0}",
+            in(reg) vcpu,
+            options(nostack, preserves_flags)
+        );
+    }
+}
+
+/// Sets TPIDR_EL2 to the current guest context pointer.
+///
 /// Sets `TPIDR_EL2`, the per-core pointer to the current guest context.
 ///
 /// The trap-entry assembly reads this register instead of a global context

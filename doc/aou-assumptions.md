@@ -248,3 +248,15 @@
 
 * 新增「对环境/硬件的承诺」时，追加新的 `AOU-xxx` 条目；改动既有假设时，**标记 retired 并保留历史**（规则同 [`requirements.md`](./requirements.md) §3 需求状态机）。
 * 每条假设的「证据 ID」字段在 Phase 1 证据体系建立后回填，Phase 0 只保证「为什么成立」这一推理成立。
+
+## AOU-023 4-VM 固定基线与 pCPU3 TDM（M5）
+
+**假设**：QEMU `-smp 4` 下按固定参考表运行 4 VM：仪表 1 vCPU@pCPU0、ADAS 1 vCPU@pCPU1、服务 VM 1 vCPU@pCPU2 独占，Android Linux 替代 2 vCPU@pCPU3 分时；5 vCPU on 4 pCPU，安全 vCPU 永不进入 TDM。pCPU3 的静态预算为 `{vm=3,vcpu=0,1000us}`、`{vm=3,vcpu=1,1000us}`，period=2000us。
+
+**为什么成立**：M1 验证器保证 TDM 槽位合法、安全 vCPU 不在表中；M5 调度器按槽位选择 vCPU 并验证 vCPU1 经 PSCI CPU_ON 上线。**证据**：`m5.toml`、`config::validate`、`Scheduler::pick_next_live_slot`、`make test-m5`（boot/tdm/test-run）、`doc/m5-tdm-report.md`。**失效后果**：超配预算或 vCPU 绑定错误会被验证器/测试拒绝；真板性能不受此假设保证。
+
+## AOU-024 QEMU TCG 时间测量仅作指示性数字（M5）
+
+**假设**：Phase 1 的 TDM 实际分配、抖动、退出与注入延迟均在 QEMU TCG（本机 Darwin x86_64、QEMU 11.1.3）测得；TCG 定时器粒度与主机调度使实测值显著大于配置预算。该数字只证明机制可观测与预算装载，不作为硬实时/真板性能结论。
+
+**为什么成立**：prompt-phase1 明确 TCG 下只记录实测值；M5 报告标注「占位 guest 测得」并给出环境。**证据**：`doc/m5-tdm-report.md`、`tools/test-m5.py tdm`、`tdm_measure` 日志。**失效后果**：若把它作为实时性承诺会误导 Phase 2；Phase 2 必须在真板复测。

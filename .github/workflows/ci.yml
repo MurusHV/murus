@@ -7,6 +7,9 @@ on:
     branches: [main, develop]
   pull_request:
   workflow_dispatch:
+  schedule:
+    # Nightly build: QEMU-based acceptance remains covered outside PRs too.
+    - cron: '17 2 * * *'
 
 env:
   CARGO_TERM_COLOR: always
@@ -66,6 +69,13 @@ jobs:
       # Doctests are mandatory: a doc example that drifts from the code fails.
       - name: Doctests
         run: cargo test --doc --workspace
+
+      # M5 delivery: every # Examples requirement is covered by a doctest or a
+      # written waiver, and the platform crate respects the frozen boundary.
+      - name: Requirement traceability
+        run: python3 tools/traceability.py --check
+      - name: Platform trait reverse-dependency check
+        run: python3 tools/check-platform-boundary.py
 
       # FP/SIMD/SVE disassembly hard gate (0 instructions in executable
       # sections; exit code 0 required).
@@ -316,3 +326,10 @@ jobs:
       - name: SA-004 end-to-end
         working-directory: ${{ github.workspace }}/murus
         run: python3 tools/test-m3.py sa004
+
+      - name: M5 4-VM TDM acceptance
+        working-directory: ${{ github.workspace }}/murus
+        run: |
+          python3 tools/test-m5.py boot
+          python3 tools/test-m5.py tdm
+          python3 tools/test-m5.py test-run

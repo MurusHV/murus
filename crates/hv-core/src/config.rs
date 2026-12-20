@@ -43,7 +43,7 @@ pub const MAX_VIRTIO_DEVICES: usize = 16;
 ///
 /// # Examples
 ///
-/// This constant is part of the stage-2 layout; its use is covered by the
+/// No runnable example (stage-2 layout constant); its use is covered by the
 /// boot-time M3 end-to-end test rather than a standalone doctest.
 pub const VIRTIO_SERVICE_ALIAS_OFFSET: u64 = 0x0100_0000;
 
@@ -51,9 +51,8 @@ pub const VIRTIO_SERVICE_ALIAS_OFFSET: u64 = 0x0100_0000;
 ///
 /// # Examples
 ///
-/// The offset is exercised by the M3 boot mapping test; no standalone
-/// executable example is provided because it targets the AArch64 stage-2
-/// layout.
+/// No runnable example (AArch64 stage-2 layout helper); the offset is
+/// exercised by the M3 boot mapping test instead.
 pub const fn virtio_alias_base(reg_base: u64) -> u64 {
     reg_base + VIRTIO_SERVICE_ALIAS_OFFSET
 }
@@ -66,8 +65,9 @@ pub const fn virtio_alias_base(reg_base: u64) -> u64 {
 ///
 /// # Examples
 ///
-/// 主机单测 `virtio_stage2_attributes_are_device_and_read_only_for_frontends`
-/// 覆盖 frontend 只读、service 可写、alias 只读三种组合；QEMU 映射由
+/// No runnable example (host unit test covered): 主机单测
+/// `virtio_stage2_attributes_are_device_and_read_only_for_frontends` 覆盖
+/// frontend 只读、service 可写、alias 只读三种组合；QEMU 映射由
 /// `tools/test-m3.py` 验证。
 pub const fn virtio_stage2_attributes(service: bool, alias: bool) -> (Access, bool) {
     let access = if service && !alias {
@@ -236,6 +236,10 @@ pub struct Config {
     /// Test-only: append the SA-004 service-halt fault-injection bootarg to
     /// Linux guests. Production configurations must leave this false.
     pub sa004_test: bool,
+    /// Test-only: emit per-switch TDM budget/actual measurements to the
+    /// serial log so the M5 edge-overcommit report can be generated from
+    /// `CNTPCT_EL0` records.
+    pub tdm_measure: bool,
     /// VMs.
     pub vms: &'static [VmConfig],
     /// Interrupt routes.
@@ -908,6 +912,7 @@ mod tests {
             ram_size: 0x8000_0000,
             smp: false,
             sa004_test: false,
+            tdm_measure: false,
             vms: &[],
             irq_routes: &[],
             virtio: &[],

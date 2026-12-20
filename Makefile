@@ -54,7 +54,7 @@ QEMU_ARGS     := -M virt,virtualization=on,gic-version=3 \
                  -display none -monitor none \
                  -serial stdio -serial file:$(VM_UART_LOG)
 
-.PHONY: all build run test debug test-run test-inject test-inject-nested test-m3 test-m3-sa004 clean
+.PHONY: all build run test debug test-run test-inject test-inject-nested test-m3 test-m3-sa004 test-m5 clean
 
 all: build
 
@@ -81,6 +81,11 @@ debug: build
 # semihosting SYS_EXIT after every active core reaches TEST_SWITCHES(=12)
 # rounds, ending QEMU with the guest's exit code; 0 = TEST PASS. `make run`/`make build` remain
 # feature-free and run forever (B5: separate termination for run vs test-run).
+test-m5:
+	python3 tools/test-m5.py boot
+	python3 tools/test-m5.py tdm
+	python3 tools/test-m5.py test-run
+
 test-run:
 	$(CARGO) build --release --target $(TARGET) \
 		-p murus-platform-qemu-virt --features test-run

@@ -1,0 +1,40 @@
+<!-- SPDX-FileCopyrightText: 2026 Murus contributors -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+# Phase 1 架构定型声明
+
+本声明记录 Phase 1（M1–M5）末已经冻结的机制、保留到 Phase 2 实测的项目，以及当前已知偏差。详细设计、FMEA/FTA 与完整测试规格按 prompt-phase1 的文档计划在 Phase 2 初完成。
+
+## 已冻结
+
+- **静态分区与配置驱动**：VM/分区/中断/virtio/MMIO/TDM/启动组全部由构建期配置生成；运行时核心无 TOML/DTB 解析器，配置哈希在启动日志打印；非法配置在启动前以稳定错误码拒绝。
+- **SMP 与固定绑定**：pCPU 固定绑定；pCPU0–2 上仪表/ADAS/服务 VM 独占；pCPU3 上 Android 2 vCPU 按静态 TDM 预算轮转；安全 vCPU 不进入 TDM。
+- **vGICv3/vTimer**：`ICH_LR` 虚拟中断注入、维护中断 PPI 25、溢出 `PendingQueue`、`CNTVOFF` 偏移模型与虚拟定时器 PPI 27；guest CPU 接口寄存器模拟。
+- **Linux guest 平台**：host 构建期生成 DTB（const 数据）；GICD/GICR MMIO 模拟；PL011、PSCI、定时器；Linux 6.18.68 占位镜像。
+- **virtio-mmio 转发边界**：核心只做寄存器页权限/写转发、队列寄存器影子与中断；virtqueue 共享内存直通；blk/net/vsock 设备子集；共享页 owner 只读、服务 VM 可写 canonical、alias 只读；越权/停机 drop 语义经 SA-004 验证。
+- **SMMU program-then-lock（Phase 1 QEMU 级）**：五步在 QEMU SMMUv3 模型上执行，服务 VM 两阶段（无中断 EL1 shim → 核心审计/锁定 → Linux）；不声称真板攻击面结论。
+- **TDM**：M1 最小格式与 M5 测量共用；静态预算、`CNTPCT_EL0` 记录、报告脚本；M5 报告见 [m5-tdm-report.md](./m5-tdm-report.md)。
+- **platform trait**：`platform-trait-1.0.0`，签名/语义/版本见 [platform-trait-freeze.md](./platform-trait-freeze.md)，反向依赖检查 CI 化。
+- **安全/需求证据链**：E1 覆盖表、unsafe 落点清单、fp-audit 零命中、AOU/ADR/NOTES/CHANGELOG、需求追踪报告。
+
+## 已知偏差（已在 AOU/ADR 记录）
+
+- **FP/SIMD**：guest 直通，未实现每 VM 的完整向量寄存器 save/restore；依赖 1:1 静态绑定前提（AOU-019）。Linux guest 稳定运行，`fp-audit` 仍要求 EL2 自身 0 条 FP/SIMD 指令。
+- **virtio 寄存器语义**：EL2 仍镜像 feature/queue 寄存器以维持 M3 最小转发链（ADR-004 实现备注）；M4 未改变 virtio-mmio 边界。
+- **QEMU TCG 时间**：TDM/中断延迟数字只作指示性测量，见 M5 报告；不作为真板实时性结论。
+- **gdb 测试**：本机 `make test-inject` 受 aarch64 gdb Python 3.14 动态库缺失影响，CI 使用 Linux runner；CI 门禁保留。
+
+## 保留至 Phase 2
+
+- RK3588S 真板移植、SMMU 真板攻击面/别名/EL3 通道枚举、真实 Android/ADAS/仪表用户态、GICv4/ITS、性能基准、真实 guest 抖动复核。
+- SMMU 真板最终裁决与核心所有权回退验证。
+- 真板上的 TDM/中断时延与安全手册、HARA/TARA。
+
+## 相关文档
+
+- [requirements.md](./requirements.md) — 需求规范/E1
+- [aou-assumptions.md](./aou-assumptions.md) — 假设及 retired
+- [architecture-decisions.md](./architecture-decisions.md) — ADR-001..008 及 Phase 1 增量
+- [NOTES.md](../NOTES.md) — Phase 1 实测结论
+- [platform-trait-freeze.md](./platform-trait-freeze.md) — 冻结 trait
+- [m5-tdm-report.md](./m5-tdm-report.md) — 超配测量
+- [traceability-report.md](./traceability-report.md) — 需求追踪矩阵

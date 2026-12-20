@@ -100,3 +100,14 @@ b.ne not_el2       // 非 EL2 → 打印错误 + 停机
 * **FP/SIMD**：M3 起 `CPTR_EL2=0`，guest Linux 直接使用 FP/SIMD；EL2 本身仍不执行 FP/SIMD（`fp-audit` 0 命中）。当前依赖静态 1:1 绑定保证每个物理核只有一个 VM；完整 save/restore 仍是后续项（AOU-019）。
 * **验证**：`tools/test-m3.py normal` 断言三方 VM 启动、rootfs 挂载、net/vsock 测试；`sa004` 断言 `[adas] SA-004-1 stress: PASS`、`[adas] SA-004-2 service halt observed`、`[Murus] virtio write dropped: service backend halted`、`[adas] SA-004-2 guest still alive`、`[adas] SA-004-3 unauthorized alias write` 与预期 `[Murus] guest fault vm1`。证据：`EVID-M3-BOOT`、`EVID-SA004-1/2/3`。主机测试 21 个，交叉构建、`make test-run/test-inject`、`fp-audit`、`unsafe_check`（177 处集合相等）保持通过；CI 新增 `m3-end-to-end` job（检出 guests/service-vm、构建 Linux 工件后跑 normal/sa004）。
 * **已知缺口**：EL2 当前仍解释 virtio feature/queue 寄存器以维护共享页（与 ADR-004「核心不解析语义」的偏差，见 ADR-004 实现备注）；服务 VM 的后端故障恢复仅覆盖停机丢弃；尚未接入宿主 PCIe/SMMU（M4）与 4-VM/TDM 验收（M5）；完整 FP save/restore 未实现。
+
+## 8. Phase 1 M5 实现记录（2026-12）
+
+* **4-VM 参考配置**：`crates/platform-qemu-virt/config/m5.toml` 固定仪表 1 vCPU@pCPU0（128MB）、ADAS 1 vCPU@pCPU1（256MB）、服务 VM 1 vCPU@pCPU2（256MB）、Android Linux 替代 2 vCPU@pCPU3（1GB）；共 5 vCPU / 4 pCPU。Android 的两个 vCPU 通过 PSCI CPU_ON 上线，`VMPIDR`、GICR 帧与 DT CPU 节点按 vCPU 展开；启动日志确认 `[android] CPU1: Booted` 与 `smp: Brought up 1 node, 2 CPUs`。
+* **TDM 执行**：pCPU3 `period_us=2000`，槽位 `{vm=3,vcpu=0,1000us}`、`{vm=3,vcpu=1,1000us}`；`Scheduler` 选择当前槽位并在每次切换后用槽位预算重装 CNTHP。安全 vCPU 不在表中（M1 验证器保证）。
+* **测量**：`m5-measure.toml` 打开 `tdm_measure`；本次 QEMU TCG 运行 2460 个样本（vCPU0 1363 / vCPU1 1097）。预算 1000us 下 vCPU0 均值 6.66ms、p50 6.65ms、p99 16.49ms；vCPU1 均值 6.57ms、p50 7.00ms、p99 13.76ms。QEMU 11.1.3 / Darwin x86_64 TCG 环境，详细统计与限制见 `doc/m5-tdm-report.md`；数字标注「占位 guest 测得」，不作为真板实时性结论。
+* **确定性退出与测试**：`make test-m5`（`tools/test-m5.py`）依次运行 boot（4 VM、Android 2 CPU、ADAS net/vsock PASS）、tdm（vCPU0/1 均有样本）、test-run（`TEST PASS`，4 VM）。test-run 需 QEMU `-semihosting-config enable=on,target=native`；`TEST PASS` 到 QEMU 退出实测约 15ms。
+* **platform trait 冻结**：`platform-trait-1.0.0` 记录于 `doc/platform-trait-freeze.md`；`tools/check-platform-boundary.py` 静态检查平台只引用 `Platform`/`El2Irq`/`config`/`boot`；CI 化。
+* **需求追踪**：`tools/traceability.py` 扫描带 `# Examples` 的公开项，生成 `doc/traceability-report.md` 并在 CI 执行 `--check`；当前 83 个需求条目全部有 doctest 或书面豁免（23 doctest + 60 书面豁免）。
+* **宿主/依赖**：本机 QEMU 11.1.3（Darwin x86_64），交叉 Rust 1.99.1；Linux guest 工件来自 `tarball/m3`，M5 不重新构建 guest 侧。
+* **门禁**：主机测试 21 项（doctest 23）、交叉/主机 clippy、`fp-audit`、`unsafe_check`（189 处集合相等）、REUSE（95/95）、`make build`、`make test-run`、`make test-m3`、`make test-m5` 通过；`test-inject` 受本机 gdb Python 3.14 动态库缺失影响未复跑（历史 M2 通过）。

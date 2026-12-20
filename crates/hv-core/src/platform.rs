@@ -77,9 +77,22 @@ pub trait Platform {
     /// quantum is measured from now and is not shortened by EL2-side printing.
     fn timer_reload(&self) -> (u64, u64);
 
+    /// Reloads the EL2 physical timer for a `micros`-microsecond quantum.
+    ///
+    /// M5 TDM schedules one configured budget per slot; the default keeps the
+    /// M2 1 ms quantum for implementations that do not support finer budgets.
+    fn timer_reload_us(&self, _micros: u32) -> (u64, u64) {
+        self.timer_reload()
+    }
+
     /// Reads the physical counter (`CNTPCT_EL0`), used for switch-log
     /// observability (N-7).
     fn read_cntpct(&self) -> u64;
+
+    /// Returns `CNTFRQ_EL0` (counter ticks per second), or 0 if unavailable.
+    fn counter_freq(&self) -> u64 {
+        0
+    }
 
     /// Deterministic exit: ends QEMU via the semihosting `SYS_EXIT` call in
     /// test builds, or `PSCI SYSTEM_OFF`/`SYSTEM_RESET` in production builds.

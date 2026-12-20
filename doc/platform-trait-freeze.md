@@ -1,0 +1,71 @@
+<!-- SPDX-FileCopyrightText: 2026 Murus contributors -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+# Platform trait 冻结记录（platform-trait-1.0.0）
+
+**冻结版本**：`platform-trait-1.0.0`（Phase 1 末首次冻结，2026-12-20）。依据 ADR-002：platform crate 只通过 hv-core 公开的最小 trait 集与配置类型交互，不得反向依赖核心内部类型。
+
+## Stable 契约
+
+以下签名与语义在 Phase 1 之后保持兼容；EVOLUTION 项允许在不改变既有签名/语义前提下追加默认方法或新枚举变体（平台实现必须处理）。
+
+```rust
+pub enum El2Irq {
+    Timer,
+    Maintenance,
+    Spi(u32),
+    Spurious,
+}
+
+pub trait Platform {
+    fn puts(&self, s: &str);
+    fn putc(&self, b: u8);
+    fn config(&self) -> &'static crate::config::Config;
+    fn vm_uart_putc(&self, vm_index: usize, byte: u8);
+    fn init_interrupts(&self);
+    fn init_core_interrupts(&self, core: usize);
+    fn start_secondary(&self, core: usize, entry: u64) -> i64;
+    fn on_el2_irq(&self) -> El2Irq;
+    fn timer_reload(&self) -> (u64, u64);
+    fn timer_reload_us(&self, micros: u32) -> (u64, u64) { ... } // 默认回退 timer_reload
+    fn read_cntpct(&self) -> u64;
+    fn counter_freq(&self) -> u64 { 0 }                           // 默认不可用
+    fn exit(&self, status: u64) -> !;
+}
+```
+
+| 方法 | 语义 | 调用上下文 |
+| --- | --- | --- |
+| `puts` / `putc` | 轮询写平台控制台，不依赖中断。 | EL2，任意阶段；由核心日志锁串行化。 |
+| `config` | 返回构建期生成的 `'static Config`。 | EL2，任意阶段；只读。 |
+| `vm_uart_putc` | 将 guest 虚拟 PL011 的一个字节交给平台共享后端（平台负责 VM 标签格式）。 | EL2，MMIO trap 路径；不得阻塞等待 FIFO。 |
+| `init_interrupts` | 初始化 CPU0 的 GIC 分发器/重分发器、EL2 物理定时器。 | CPU0 启动，在 EL2 系统寄存器配置之后、VM 启动之前。 |
+| `init_core_interrupts` | 初始化指定核的 GICR/CPU interface 与 CNTHP。 | 每个 secondary 核启动后（及 CPU0 可行时）。 |
+| `start_secondary` | 通过平台 PSCI conduit 启动 secondary 到 `entry`，返回 PSCI 状态。 | 仅 CPU0 启动阶段。 |
+| `on_el2_irq` | 确认并 EOI 一次 EL2 物理 IRQ，分类返回；M4 的 `Spi(u32)` 用于宿主 PCIe INTx 路由。 | EL2 IRQ 入口；不允许调用会再次进入同一中断路径的阻塞操作。 |
+| `timer_reload` | 重装 EL2 物理定时器 1ms，返回重装前后 `CNTPCT_EL0`。 | 每次切换上下文末尾（ERET 之前）。 |
+| `timer_reload_us` | 以配置的 TDM 预算重装定时器；默认回退 1ms。 | M5 TDM 切换末尾；核心在重装前已选定槽位。 |
+| `read_cntpct` | 读取物理计数器，用于 CNTVOFF 与切换观测。 | EL2 任意阶段。 |
+| `counter_freq` | 返回 `CNTFRQ_EL0` 频率；0 表示不可用。 | M5 测量/换算；不要求平台硬编码。 |
+| `exit` | 生产形态走 PSCI SYSTEM_OFF/RESET；`test-run` 走 semihosting。 | 致命错误或确定性测试退出；永不返回。 |
+
+## 允许演化（EVOLUTION）
+
+1. 新增带默认实现的 trait 方法（旧平台无需改动）。
+2. 新增 `El2Irq` 变体；已有 `Timer`/`Maintenance`/`Spurious` 语义不变；平台必须显式处理新变体。
+3. `config::Config` 只能追加带默认值的字段；构建期生成器与平台同时更新。
+
+不兼容变更必须提升主版本（`platform-trait-2.0.0`）并在 ADR/CHANGELOG 记录。
+
+## 反向依赖检查
+
+CI 执行：
+
+```console
+python3 tools/check-platform-boundary.py
+```
+
+检查范围：`crates/platform-qemu-virt/src` 与 `crates/smmu-shim/src` 中所有 `murus_hv_core::<root>` 引用；仅允许冻结根 `Platform`、`El2Irq`、`config`、`boot`（核心入口 `boot::run`）。`hv-core` 其余公共模块视为核心内部，平台不得引用。检查通过即作为 ADR-002 的静态断言证据。
+
+## Changelog
+
+- `platform-trait-1.0.0`（2026-12-20）：Phase 1 首次冻结；包含 M2 SMP/vGIC、M3 virtio/DTB、M4 `El2Irq::Spi`、M5 TDM 计时接口。
