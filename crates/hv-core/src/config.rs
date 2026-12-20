@@ -172,7 +172,12 @@ pub struct VirtioDevice {
     pub doorbell: u64,
     /// Interrupt ID routed to the owning VM.
     pub irq: u32,
+    /// Virtio-net MAC address (ignored for non-net devices).
+    pub mac: [u8; 6],
 }
+
+/// Default virtio-net MAC address.
+pub const DEFAULT_NET_MAC: [u8; 6] = [0x52, 0x54, 0x00, 0x12, 0x34, 0x56];
 
 /// Maximum number of host PCIe devices behind the SMMU (M4).
 pub const MAX_PCIE_DEVICES: usize = 8;

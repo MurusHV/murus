@@ -5,7 +5,6 @@
 Murus 是一个面向车载 ARM 平台的 **Type-1（裸机、EL2 常驻）Hypervisor**，采用**静态分区分离内核**路线，以 Rust `no_std` 实现，许可证 [Apache-2.0](./LICENSE)。
 
 本仓库当前处于 **Phase 1（M1–M5 已完成，待推送/发布）**：在 QEMU（aarch64 `virt` 机型，`-smp 4`）上验证配置驱动的多 VM 分区隔离、构建期配置验证器、定稿 guest 镜像格式、每 VM 虚拟 PL011 与 VM 标签汇聚日志、真实关机/复位路径、每核调度与 PSCI、vGICv3/vTimer 虚拟中断、Linux guest 的 GICv3/DTB 引导，以及 virtio-mmio（blk/net/vsock）经服务 VM 的转发链和 QEMU 上的确定性验收测试；M4 的宿主 PCIe/SMMU program-then-lock 与 M5 的 4-VM/TDM 边缘超配、platform trait 冻结已落地（QEMU 级验证，真板留 Phase 2）。长期目标是 certification-ready 的开源项目（对齐 [Ferrocene](https://ferrocene.dev/) 认证子集，见 [`doc/ferrocene-certified-subset.md`](./doc/ferrocene-certified-subset.md)）。
-本仓库当前处于 **Phase 1（M1、M2、M3 已落地，M4 SMMU 机制原型已落地，M5 进行中）**：在 QEMU（aarch64 `virt` 机型，`-smp 4`）上验证配置驱动的多 VM 分区隔离、构建期配置验证器、定稿 guest 镜像格式、每 VM 虚拟 PL011 与 VM 标签汇聚日志、真实关机/复位路径、每核调度与 PSCI、vGICv3/vTimer 虚拟中断、Linux guest 的 GICv3/DTB 引导、virtio-mmio（blk/net/vsock）经服务 VM 的转发链，以及 QEMU smmuv3 下服务 VM 的两阶段启动与 program-then-lock 五步原型；4-VM/TDM 属于后续里程碑。长期目标是 certification-ready 的开源项目（对齐 [Ferrocene](https://ferrocene.dev/) 认证子集，见 [`doc/ferrocene-certified-subset.md`](./doc/ferrocene-certified-subset.md)）。
 
 版本号以 `Cargo.toml` 的 `[workspace.package] version` 与 git tag 为准；`main` 只接收 `release/*` 与 `hotfix/*` 的合并，日常开发在 `develop`（流程见 [`CONTRIBUTING.md`](./CONTRIBUTING.md)）。
 
@@ -92,7 +91,7 @@ CI（[`.github/workflows/ci.yml`](./.github/workflows/ci.yml)）与本机命令�
 | 集成测试 | `make test-run` | `TEST PASS (switches = 12)`，3 个 VM 的日志标签均出现，QEMU 退出码 0 |
 | 故障注入回归 | `make test-inject` | `guest fault` + `TEST FAIL (vm halted = 0x1…)`，QEMU 退出码 4 |
 | 许可证/依赖策略 | `cargo deny check`（[`deny.toml`](./deny.toml)） | advisories/bans/licenses/sources 全 ok |
-| unsafe 落点清单 | `python3 tools/unsafe_check.py` | 源码扫描落点与 [`tools/unsafe-inventory.tsv`](./tools/unsafe-inventory.tsv) 集合相等（当前 83 处） |
+| unsafe 落点清单 | `python3 tools/unsafe_check.py` | 源码扫描落点与 [`tools/unsafe-inventory.tsv`](./tools/unsafe-inventory.tsv) 集合相等（当前 238 处） |
 | unsafe 圈禁 | `cargo geiger --manifest-path "$PWD/crates/guest-stub/Cargo.toml" --output-format Json` | 递归取全部 `forbids_unsafe` 均为 `true` |
 | 许可合规 | `python3 -m reuse lint` | 全部文件带 SPDX 头与版权信息，rc=0 |
 
@@ -174,8 +173,8 @@ tools/
 * 4-VM 参考配置（5 vCPU / 4 pCPU）：Android Linux 替代 VM 以 2 vCPU@pCPU3 按 2000us 周期、1000us/槽静态 TDM 运行，其余 VM 独占 pCPU0–2；
 * 每 vCPU 上下文、`VMPIDR`/GICR/DT CPU 节点展开、PSCI CPU_ON，以及 TDM 槽位调度与每预算 CNTHP 重装；
 * `tools/test-m5.py`（boot/tdm/test-run）；TDM 预算/抖动测量报告见 `doc/m5-tdm-report.md`（QEMU TCG 指示性数据）；
-* 平台契约冻结 `doc/platform-trait-freeze.md`、架构定型声明、`tools/check-platform-boundary.py`、需求追踪 `tools/traceability.py`（83 项全部覆盖）；
-* 文档：AOU-023/024、NOTES §8、requirements E1（23 doctest/60 降级/83 段）、CI 夜间与 M5 验收。
+* 平台契约冻结 `doc/platform-trait-freeze.md`、架构定型声明、`tools/check-platform-boundary.py`、需求追踪 `tools/traceability.py`（89 项全部覆盖）；
+* 文档：AOU-027/028、NOTES §8、requirements E1（25 doctest/64 降级/89 段）、CI 夜间与 M5 验收。
 
 **M4 已实现（QEMU smmuv3 机制原型）：**
 
@@ -184,22 +183,21 @@ tools/
 * program-then-lock 五步：仅 shim stage-2 映射 SMMU MMIO；配置完成后审计；枚举 QEMU 可见通道（单 MMIO 窗；EL3/别名/power/clock/reset 记 N/A）；锁定切到 locked stage-2（PCIe ECAM/MMIO 映射、SMMU MMIO 为 `Access::None`）并 `TLBI`+`DSB/ISB`；shim 随后实测一次 SMMU 写触发 stage-2 fault，EL2 断言 SMMU 状态未变后切换到 Linux（x0=DTB）；
 * PCIe FDT 节点仅在锁定后的 service Linux DT 中出现（3 个 ranges、7 cells/window）；guest DT 不含 SMMU 节点或 iommu-map；host PCIe legacy INTx 映射 SPI 35..38；
 * `tools/test-m4.py normal`（五步、锁定后写 fault、shim→Linux 顺序、service Linux PCIe 枚举/绑定、host virtio-blk 出 `[vda]`）与 `sa003`（注入越权流表项，审计捕获并拒绝锁定）；Makefile `test-m4`/`test-m4-sa003`、CI `m4-end-to-end` job；
-* 文档：AOU-023..026、ADR-003 M4 实现备注、NOTES §8、E1 计数 86 段（23 doctest + 63 降级）、unsafe 清单 212 处。
+* 宿主数据面：`service-vm/daemon/murus-service.c` 通过 host ext2 块设备、socket netdev、Unix chardev（作为 vsock 宿主桥等价物）提供后端；`make test-m4` 验证 ADAS rootfs 挂载、net/vsock 端到端、host blk/net/serial 枚举；virtio feature 与控制队列（MAC、MTU、FLUSH/CONFIG_WCE/DISCARD/WRITE_ZEROS）已补齐最小需求。
+* 文档：AOU-023..026、ADR-003 M4 实现备注、NOTES §8、E1 计数 89 段（25 doctest + 64 降级）、unsafe 清单 238 处。
 
 **M4 已知边界（如实记录）：**
 
 * 当前流表为静态 bypass：service 的 host PCIe SID（0x8/0x10/0x18）为 bypass，其余 SID 为 abort；SMMUv3 已完成编程与锁定，但尚未对 host PCIe DMA 做 stage-2 翻译/隔离（QEMU 11.1.3 模型功能子集，Phase 2 真板补全转换与攻击面枚举，见 AOU-023）；
-* guest virtio-net 外部连通、vsock 宿主通信、guest virtio-blk 经宿主 PCIe 后端的数据面尚未端到端验证；服务 VM 用户态仍是 M3 的内部 loopback/echo 后端；host 设备可被 service Linux 枚举并绑定 virtio-pci（blk 显示 `[vda]`），serial/net 的绑定日志在 18s 测试窗口内未稳定出现；
-* 锁定后 SMMU MMIO 在服务 VM stage-2 为 `Access::None`（写/读均陷入 EL2 并作为 guest fault 记录），shim 的写探测由 EL2 捕获并验证状态未变；host PCIe 设备的 DMA/MSI 集成与 service VM 用户态扩展（未修改 sibling `service-vm`）留待后续。
+* 宿主数据面已通过 `make test-m4` 端到端验证：service Linux 绑定 host `virtio-blk-pci`/`virtio-net-pci`/`virtio-serial-pci`，ADAS virtio-net 经 socket netdev 连通、virtio-vsock 经串行 chardev 宿主桥连通、rootfs 挂载成功；QEMU 11.1.3 无 `vhost-vsock-pci`，使用等价串行通道；
+* 锁定后 SMMU MMIO 在服务 VM stage-2 为 `Access::None`（写/读均陷入 EL2 并作为 guest fault 记录），shim 的写探测由 EL2 捕获并验证状态未变；宿主 PCIe DMA 真正启用 stage-2 翻译/隔离仍需 Phase 2 真板工作（静态 bypass 的 QEMU 模型子集）。
 
-**已知缺口 / 后续里程碑：**
+**已知缺口 / 后续（Phase 1 之后的真实缺口）：**
 
-* M3 偏差：EL2 当前仍镜像 feature/queue 寄存器以维护共享页（ADR-004 已知偏差）；服务 VM 后端故障恢复仅覆盖停机 drop；完整 FP save/restore 未实现（当前依赖静态 1:1 绑定）；
-* M2 剩余缺口：vGIC 优先级/抢占、SPI/SGI 注入、多 vCPU/CPU_ON 次级 vCPU、虚拟 UART 中断（M5 已补多 vCPU/CPU_ON）；
-* M4：服务 VM 宿主 PCIe 设备与 SMMU program-then-lock（进行中，见 `m4-smmu` 分支）。
-* M2 剩余缺口：vGIC 优先级/抢占、SPI/SGI 注入、多 vCPU/CPU_ON 次级 vCPU、虚拟 UART 中断；
-* M4 剩余：host PCIe 数据面端到端（guest net 外连、vsock 宿主通信、guest blk 经宿主后端）与 SMMU 完整 stage-2 转换（当前为静态 bypass）；
-* M5：4-VM 参考配置与 TDM 边缘超配测量（TDM 预算表与验证器已按最小格式实现）。
+* M4 流表仍为静态 bypass，host PCIe DMA 未做 stage-2 翻译/隔离（QEMU 模型子集，Phase 2 真板补全，见 AOU-023）；
+* M3 EL2 仍镜像 virtio feature/queue 寄存器以维护共享页（ADR-004 已知偏差，AOU-020）；
+* guest FP/SIMD 采用静态 1:1 绑定下直通（AOU-019），未做完整每 VM 上下文 save/restore；
+* `test-inject` 受本机 gdb Python 3.14 动态库缺失影响未复跑；CI 已配置 `test-inject`/nightly 路径。
 
 ## 文档
 

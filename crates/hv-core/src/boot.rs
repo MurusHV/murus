@@ -141,6 +141,9 @@ unsafe fn gic_state_ptr(index: usize) -> *mut GicState {
 
 /// Set once any guest fault is observed; test runs turn this into exit code 4.
 static FAULTED: AtomicBool = AtomicBool::new(false);
+/// Host PCIe INTx SPIs 35..38 whose virtual interrupt has been delivered and
+/// whose physical line is masked until the guest EOIs it. Bit (intid-35).
+static HOST_SPI_PENDING: AtomicU32 = AtomicU32::new(0);
 
 /// Per-core EL2 trap nesting depth.
 ///
@@ -897,6 +900,15 @@ unsafe fn enter_vm(core: usize, id: VmId, vcpu: u8) -> ! {
         arch::sysregs::set_cntvoff(vm.cntvoff);
         arch::sysregs::set_vmpidr(vcpu as u64);
     }
+    for route in p.config().irq_routes {
+        if route.intid >= 35
+            && route.intid <= 38
+            && route.vm == id.index() as u8
+            && HOST_SPI_PENDING.load(Ordering::SeqCst) & (1u32 << (route.intid - 35)) == 0
+        {
+            p.gic_enable_spi(route.intid, core);
+        }
+    }
     let (before, after) = p.timer_reload();
     unsafe {
         *last_reload_ptr(core) = (before, after);
@@ -1270,15 +1282,24 @@ unsafe fn smmu_config_done(core: usize, ctx: *mut GuestContext) {
     // Read the stream table the shim programmed from the owner's memory.
     let table_ptr = smmu_cfg.stream_table_base as *const u8;
     let table = unsafe { core::slice::from_raw_parts(table_ptr, smmu_cfg.stream_table.len()) };
-    let mut regs = [0u32; smmu::AUDIT_REGISTER_COUNT];
+    // Do not zero-initialize this array with an ordinary aggregate literal:
+    // LLVM may lower it to NEON stores, which are forbidden at EL2 (fp-audit).
+    let mut regs_buf = core::mem::MaybeUninit::<[u32; smmu::AUDIT_REGISTER_COUNT]>::uninit();
+    let regs_ptr = regs_buf.as_mut_ptr() as *mut u32;
     let mut i = 0usize;
     while i < smmu::AUDIT_REGISTER_COUNT {
-        regs[i] = unsafe { read_smmu_reg(smmu_cfg.base, smmu::AUDIT_REGISTER_OFFSETS[i]) };
+        unsafe {
+            core::ptr::write_volatile(
+                regs_ptr.add(i),
+                read_smmu_reg(smmu_cfg.base, smmu::AUDIT_REGISTER_OFFSETS[i]),
+            );
+        }
         i += 1;
     }
+    let regs = unsafe { &*regs_buf.as_ptr() };
 
     let actual_table_hash = smmu::fnv1a64(table);
-    let actual_state_hash = smmu::state_hash(table, &regs);
+    let actual_state_hash = smmu::state_hash(table, regs);
     let table_ok =
         smmu::validate_stream_table(table, smmu_cfg.log2size, smmu_cfg.hash, pcie_cfg.devices)
             .is_ok();
@@ -1294,7 +1315,15 @@ unsafe fn smmu_config_done(core: usize, ctx: *mut GuestContext) {
         j += 1;
     }
 
-    let expected = smmu::expected_registers(smmu_cfg.stream_table_base, smmu_cfg.log2size);
+    let mut expected_buf = core::mem::MaybeUninit::<[u32; smmu::AUDIT_REGISTER_COUNT]>::uninit();
+    unsafe {
+        smmu::expected_registers_into(
+            expected_buf.as_mut_ptr() as *mut u32,
+            smmu_cfg.stream_table_base,
+            smmu_cfg.log2size,
+        );
+    }
+    let expected = unsafe { &*expected_buf.as_ptr() };
     let mut regs_ok = true;
     let mut k = smmu::ID_REGISTER_COUNT;
     while k < smmu::AUDIT_REGISTER_COUNT {
@@ -1365,8 +1394,12 @@ unsafe fn smmu_config_done(core: usize, ctx: *mut GuestContext) {
     let window_ticks = p
         .read_cntpct()
         .wrapping_sub(SMMU_WINDOW_START.load(Ordering::SeqCst));
-    let stored = unsafe { &mut *core::ptr::addr_of_mut!(SMMU_LOCKED_REGS) };
-    *stored = regs;
+    let stored = core::ptr::addr_of_mut!(SMMU_LOCKED_REGS) as *mut u32;
+    let mut z = 0usize;
+    while z < smmu::AUDIT_REGISTER_COUNT {
+        unsafe { core::ptr::write_volatile(stored.add(z), regs[z]) };
+        z += 1;
+    }
     SMMU_LOCKED.store(true, Ordering::SeqCst);
     unsafe { (*ctx).x[0] = 0 };
     log_lock();
@@ -1706,10 +1739,6 @@ pub unsafe extern "C" fn hv_sync_handler(ctx: *mut GuestContext) -> ! {
         put_hex(p, arch::sysregs::read_far_el2());
         p.puts(" hpfar=");
         put_hex(p, arch::sysregs::read_hpfar_el2());
-        let vttbr: u64;
-        unsafe { core::arch::asm!("mrs {}, vttbr_el2", out(reg) vttbr) };
-        p.puts(" vttbr=");
-        put_hex(p, vttbr);
         p.putc(b'\n');
         log_unlock();
         (*vm_ptr(current.index())).halted = true;
@@ -1754,19 +1783,19 @@ pub unsafe extern "C" fn hv_irq_handler(ctx: *mut GuestContext) -> ! {
             El2Irq::Maintenance => {
                 let completed = arch::sysregs::vgic_completed_intids();
                 arch::sysregs::vgic_handle_maintenance();
-                {
-                    let p = platform();
-                    for id in completed {
-                        if id != 0 {
-                            p.puts("[vgic dbg] done=");
-                            put_dec(p, id as u64);
-                            p.puts("\n");
-                        }
-                    }
-                }
+                let current = sched_ref(core).current();
                 for id in completed {
                     if (35..=38).contains(&id) {
-                        arch::sysregs::el2_phys_eoi(id as u64);
+                        HOST_SPI_PENDING.fetch_and(!(1u32 << (id - 35)), Ordering::SeqCst);
+                        let mut owner = false;
+                        for route in p.config().irq_routes {
+                            if route.intid == id && route.vm as usize == current.index() {
+                                owner = true;
+                            }
+                        }
+                        if owner {
+                            p.gic_enable_spi(id, core);
+                        }
                     }
                 }
                 #[cfg(feature = "test-run")]
@@ -1785,19 +1814,8 @@ pub unsafe extern "C" fn hv_irq_handler(ctx: *mut GuestContext) -> ! {
             El2Irq::Spi(intid) => {
                 // M4: forward a routed SPI (host PCIe legacy INTx) to the VM
                 // that owns it as a virtual Group 1 IRQ.
-                {
-                    let p = platform();
-                    p.puts("[irq spi] intid=");
-                    put_dec(p, intid as u64);
-                    p.puts("\n");
-                }
                 let current = sched_ref(core).current();
                 let config = p.config();
-                p.puts("[spi dbg] core=");
-                put_dec(p, core as u64);
-                p.puts(" cur=");
-                put_dec(p, current.index() as u64);
-                p.puts("\n");
                 let mut routed = false;
                 for route in config.irq_routes {
                     if route.intid == intid && route.vm as usize == current.index() {
@@ -1805,11 +1823,14 @@ pub unsafe extern "C" fn hv_irq_handler(ctx: *mut GuestContext) -> ! {
                         break;
                     }
                 }
+                if (35..=38).contains(&intid) {
+                    p.gic_disable_spi(intid);
+                }
                 if routed {
                     let injected = arch::sysregs::vgic_inject_virtual(intid, 0xA0);
-                    p.puts("[spi dbg] inj=");
-                    put_dec(p, injected as u64);
-                    p.puts("\n");
+                    if (35..=38).contains(&intid) {
+                        HOST_SPI_PENDING.fetch_or(1u32 << (intid - 35), Ordering::SeqCst);
+                    }
                     if !injected {
                         let pending = &mut *pending_ptr(current.index());
                         let _ = pending.push(intid);

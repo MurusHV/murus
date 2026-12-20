@@ -274,8 +274,8 @@
 - **背景**：M5 要求固定 4-VM 基线（5 vCPU / 4 pCPU）验证静态 TDM 预算执行、测量边缘超配，并冻结 platform trait；M4 的 SMMU 原型与 4-VM 配置同时落地。
 - **决定**：
   1. 固定参考配置 `crates/platform-qemu-virt/config/m5.toml`：仪表/ADAS/服务 VM 独占 pCPU0–2，Android Linux 替代 VM 的 2 vCPU 在 pCPU3 上按 `period_us=2000`、每槽 `budget_us=1000` 静态分时；安全 vCPU 永不入表。
-  2. TDM 调度器按槽位选择 vCPU，并在每次切换末尾以槽位预算重装 CNTHP；测量用 `tdm_measure` 记录 `CNTPCT_EL0`，报告脚本产出预算偏差/抖动分布；QEMU TCG 数字仅作指示，不作为真板实时性结论（AOU-023/024）。
+  2. TDM 调度器按槽位选择 vCPU，并在每次切换末尾以槽位预算重装 CNTHP；测量用 `tdm_measure` 记录 `CNTPCT_EL0`，报告脚本产出预算偏差/抖动分布；QEMU TCG 数字仅作指示，不作为真板实时性结论（AOU-027/028）。
   3. platform trait 以 `platform-trait-1.0.0` 冻结：`Platform` 方法集 + `El2Irq` 枚举；允许带默认方法/枚举变体的最小演化；`tools/check-platform-boundary.py` 在 CI 静态断言 platform 只引用 `Platform`/`El2Irq`/`config`/`boot`。
-  4. 需求追踪工具 `tools/traceability.py` 作为 M5 交付，生成 `doc/traceability-report.md`；当前覆盖 83 个 `# Examples` 公共项（23 doctest + 60 书面豁免），未覆盖即 CI 失败。
+  4. 需求追踪工具 `tools/traceability.py` 作为 M5 交付，生成 `doc/traceability-report.md`；当前覆盖 89 个 `# Examples` 公共项（25 doctest + 64 书面豁免），未覆盖即 CI 失败。
 - **后果**：M5 验收以 QEMU 机制与报告证据为准；真实 guest/真板时延与性能留 Phase 2 复核。EL2 镜像 virtio feature/queue 的 M3 偏差未在 M5 消除，保留到 Phase 2。
 - **证据**：`doc/m5-tdm-report.md`、`doc/platform-trait-freeze.md`、`doc/architecture-freeze.md`、`doc/phase2-preflight.md`、`tools/test-m5.py`、`.github/workflows/ci.yml`。

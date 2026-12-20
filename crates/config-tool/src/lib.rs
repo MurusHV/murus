@@ -518,6 +518,19 @@ pub fn load_with_shim(
     let irq_static = leak_slice(routes);
 
     // Virtio devices.
+    fn parse_mac(s: &str) -> Result<[u8; 6], Error> {
+        let parts: Vec<&str> = s.split(':').collect();
+        if parts.len() != 6 {
+            return Err(Error::parse("`mac` must have six colon-separated octets"));
+        }
+        let mut out = [0u8; 6];
+        for (i, part) in parts.iter().enumerate() {
+            out[i] = u8::from_str_radix(part, 16)
+                .map_err(|_| Error::parse("`mac` contains an invalid hex octet"))?;
+        }
+        Ok(out)
+    }
+
     let mut virtio: Vec<VirtioDevice> = Vec::new();
     if let Some(list) = root.get("virtio") {
         let list = list
@@ -536,6 +549,13 @@ pub fn load_with_shim(
                 queue_size: req_u64(t, "queue_size", &ctx)?,
                 doorbell: req_u64(t, "doorbell", &ctx)?,
                 irq: req_u64(t, "irq", &ctx)? as u32,
+                mac: match t.get("mac") {
+                    Some(v) => parse_mac(
+                        v.as_str()
+                            .ok_or_else(|| Error::parse("`mac` must be a string"))?,
+                    )?,
+                    None => murus_hv_core::config::DEFAULT_NET_MAC,
+                },
             });
         }
     }
@@ -921,8 +941,9 @@ pub fn generate_code(config: &Config, image_files: &[PathBuf]) -> String {
     ));
     for d in config.virtio {
         s.push_str(&format!(
-            "    murus_hv_core::config::VirtioDevice {{ vm: {}, name: {:?}, reg_base: {:#x}, reg_size: {:#x}, queue_base: {:#x}, queue_size: {:#x}, doorbell: {:#x}, irq: {} }},\n",
-            d.vm, d.name, d.reg_base, d.reg_size, d.queue_base, d.queue_size, d.doorbell, d.irq
+            "    murus_hv_core::config::VirtioDevice {{ vm: {}, name: {:?}, reg_base: {:#x}, reg_size: {:#x}, queue_base: {:#x}, queue_size: {:#x}, doorbell: {:#x}, irq: {}, mac: [{:#04x}, {:#04x}, {:#04x}, {:#04x}, {:#04x}, {:#04x}] }},\n",
+            d.vm, d.name, d.reg_base, d.reg_size, d.queue_base, d.queue_size, d.doorbell, d.irq,
+            d.mac[0], d.mac[1], d.mac[2], d.mac[3], d.mac[4], d.mac[5]
         ));
     }
     s.push_str("];\n");

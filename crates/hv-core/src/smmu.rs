@@ -154,15 +154,44 @@ pub const ID_REGISTER_COUNT: usize = 3;
 /// The three read-only identification registers are left as zero because they
 /// are implementation-defined; the EL2 audit compares them against the
 /// pre-shim snapshot instead of this table.
+/// Fills `out` with the expected audited register values.
+///
+/// # Safety
+/// `out` must point to an writable array of `AUDIT_REGISTER_COUNT` `u32`s.
+pub unsafe fn expected_registers_into(out: *mut u32, stream_table_base: u64, log2size: u8) {
+    let mut i = 0usize;
+    while i < AUDIT_REGISTER_COUNT {
+        unsafe { core::ptr::write_volatile(out.add(i), 0) };
+        i += 1;
+    }
+    unsafe {
+        core::ptr::write_volatile(out.add(3), SHIM_CR0);
+        core::ptr::write_volatile(out.add(4), SHIM_CR0);
+        core::ptr::write_volatile(out.add(8), QEMU_GBPA_RESET);
+        core::ptr::write_volatile(out.add(12), (stream_table_base & 0xFFFF_FFFF) as u32);
+        core::ptr::write_volatile(out.add(13), (stream_table_base >> 32) as u32);
+        core::ptr::write_volatile(out.add(14), STRTAB_CFG_FMT_LINEAR | (log2size as u32));
+    }
+}
+
+/// Returns the build-time expected value of every audited register for the
+/// given stream-table placement.
+///
+/// The three read-only identification registers are left as zero because they
+/// are implementation-defined; the EL2 audit compares them against the
+/// pre-shim snapshot instead of this table.
 pub fn expected_registers(stream_table_base: u64, log2size: u8) -> [u32; AUDIT_REGISTER_COUNT] {
-    let mut regs = [0u32; AUDIT_REGISTER_COUNT];
-    regs[3] = SHIM_CR0; // CR0: translation enabled, no queues.
-    regs[4] = SHIM_CR0; // CR0ACK mirrors CR0 once the update is complete.
-    regs[8] = QEMU_GBPA_RESET; // GBPA reset value (see QEMU_GBPA_RESET).
-    regs[12] = (stream_table_base & 0xFFFF_FFFF) as u32;
-    regs[13] = (stream_table_base >> 32) as u32;
-    regs[14] = STRTAB_CFG_FMT_LINEAR | (log2size as u32);
-    regs
+    let mut refresh = core::mem::MaybeUninit::<[u32; AUDIT_REGISTER_COUNT]>::uninit();
+    // SAFETY: `refresh` has room for the full audited register array, and the
+    // helper initializes every element before `assume_init`.
+    unsafe {
+        expected_registers_into(
+            refresh.as_mut_ptr() as *mut u32,
+            stream_table_base,
+            log2size,
+        );
+        refresh.assume_init()
+    }
 }
 
 /// Returns the build-time expected state hash over the stream table and every

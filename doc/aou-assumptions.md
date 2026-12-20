@@ -248,7 +248,7 @@
 
 **假设**：QEMU 11.1.3 的 `iommu=smmuv3` 是功能子集：只有单一 MMIO 窗（0x09050000/0x20000），覆盖 PCIe root complex 而不覆盖 guest virtio-mmio；支持静态线性流表与 SMMUEN/STRTAB 编程，无 EL3/安全固件、无 MMIO 别名窗、无 power/clock/reset 控制寄存器。M4 原型对 service VM 的 host PCIe SID（0x8/0x10/0x18）配置为 bypass、其余 SID 为 abort，验证的是「shim 编程 + EL2 全量审计 + 锁定 + 写 fault」机制，不是 host PCIe DMA 隔离本身；Phase 2 真板必须重新枚举攻击面并落地完整 stage-2 转换。
 
-**为什么选择**：QEMU 模型只用于验证五步时序与审计/锁定回归；bypass 流表确保 QEMU 下 host PCIe 设备仍可被 service Linux 枚举（数据面未启用）。QEMU 无 EL3/别名/power 通道，故这些项在原型中显式记 N/A 而非静默忽略。
+**为什么选择**：QEMU 模型只用于验证五步时序与审计/锁定回归；bypass 流表确保 QEMU 下 host PCIe 设备仍可被 service Linux 枚举并用于 M4 数据面验证；但该流表不提供 host PCIe DMA 的 stage-2 隔离。QEMU 无 EL3/别名/power 通道，故这些项在原型中显式记 N/A 而非静默忽略。
 
 **证据 ID**：`EVID-M4-SMMU-WINDOW`、`EVID-M4-SA003-1`、`EVID-M4-SA003-3`（`tools/test-m4.py normal|sa003`；`[smmu] enumerate channels: ... alias=N/A ... secure_el3=N/A ... power_clock_reset=N/A`）。
 
@@ -276,11 +276,11 @@
 
 ## AOU-026 服务 VM 宿主 PCIe 数据面边界（M4）
 
-**假设**：QEMU 11.1.3 无 `vhost-vsock-pci`，M4 用 `virtio-blk-pci`（host ext2 disk）、`virtio-net-pci`（socket netdev）与 `virtio-serial-pci`+Unix chardev 作为 host-facing PCIe 设备示例；guest 前端仍是 virtio-mmio 经服务 VM 转发。host PCIe 设备由 service Linux 枚举并绑定 virtio-pci，但 guest virtio-net 外部连通、vsock 宿主通信、guest virtio-blk 经宿主 PCIe 后端的数据面尚未实现/端到端验证；服务 VM 用户态仍是 M3 的内部 loopback/echo 后端，未修改 sibling `service-vm`。
+**假设**：QEMU 11.1.3 无 `vhost-vsock-pci`，M4 用 `virtio-blk-pci`（host ext2 disk）、`virtio-net-pci`（socket netdev）与 `virtio-serial-pci`+Unix chardev 作为 host-facing PCIe 设备示例；guest 前端仍是 virtio-mmio 经服务 VM 转发。host PCIe 设备由 service Linux 枚举并绑定 virtio-pci；服务 VM 用户态 `murus-service` 使用 host ext2 块设备、socket netdev、Unix chardev（作为 vsock 宿主桥等价物）实现后端。`make test-m4` 验证 ADAS rootfs 挂载及 net/vsock 端到端；QEMU 11.1.3 无 `vhost-vsock-pci` 的限制保留。host PCIe DMA 仍使用静态 bypass 流表（AOU-023），不是完整 SMMU 隔离。
 
-**为什么选择**：M4 的可验证范围聚焦 SMMU 五步与平台 PCIe 暴露；数据面需要服务 VM 用户态后端改造（转发到 host PCIe 设备），留待后续集成。QEMU 11.1.3 的 `vhost-vsock-pci` 缺失使 vsock 宿主通道改用串行字符设备等价路径，并在文档中标注。
+**为什么选择**：M4 的可验证范围聚焦 SMMU 五步与平台 PCIe 暴露，通过服务 VM 用户态后端完成 host 设备数据面，同时保留 QEMU 模型子集的明确限制；QEMU 11.1.3 的 `vhost-vsock-pci` 缺失使 vsock 宿主通道改用串行字符设备等价路径，并在文档中标注。
 
-**证据 ID**：`EVID-M4-PCIE`（service Linux 枚举与 virtio-pci 绑定）；`EVID-M3-BOOT`（guest 内部后端回归仍通过）。
+**证据 ID**：`EVID-M4-HOST-DATA`（`make test-m4`：`[adas] net test: PASS`、`[adas] vsock test: PASS`、rootfs 挂载）、`EVID-M4-PCIE`（service Linux 枚举与 virtio-pci 绑定）、`EVID-M3-BOOT`（guest 内部后端回归仍通过）。
 
 ---
 
@@ -289,13 +289,13 @@
 * 新增「对环境/硬件的承诺」时，追加新的 `AOU-xxx` 条目；改动既有假设时，**标记 retired 并保留历史**（规则同 [`requirements.md`](./requirements.md) §3 需求状态机）。
 * 每条假设的「证据 ID」字段在 Phase 1 证据体系建立后回填，Phase 0 只保证「为什么成立」这一推理成立。
 
-## AOU-023 4-VM 固定基线与 pCPU3 TDM（M5）
+## AOU-027 4-VM 固定基线与 pCPU3 TDM（M5）
 
 **假设**：QEMU `-smp 4` 下按固定参考表运行 4 VM：仪表 1 vCPU@pCPU0、ADAS 1 vCPU@pCPU1、服务 VM 1 vCPU@pCPU2 独占，Android Linux 替代 2 vCPU@pCPU3 分时；5 vCPU on 4 pCPU，安全 vCPU 永不进入 TDM。pCPU3 的静态预算为 `{vm=3,vcpu=0,1000us}`、`{vm=3,vcpu=1,1000us}`，period=2000us。
 
 **为什么成立**：M1 验证器保证 TDM 槽位合法、安全 vCPU 不在表中；M5 调度器按槽位选择 vCPU 并验证 vCPU1 经 PSCI CPU_ON 上线。**证据**：`m5.toml`、`config::validate`、`Scheduler::pick_next_live_slot`、`make test-m5`（boot/tdm/test-run）、`doc/m5-tdm-report.md`。**失效后果**：超配预算或 vCPU 绑定错误会被验证器/测试拒绝；真板性能不受此假设保证。
 
-## AOU-024 QEMU TCG 时间测量仅作指示性数字（M5）
+## AOU-028 QEMU TCG 时间测量仅作指示性数字（M5）
 
 **假设**：Phase 1 的 TDM 实际分配、抖动、退出与注入延迟均在 QEMU TCG（本机 Darwin x86_64、QEMU 11.1.3）测得；TCG 定时器粒度与主机调度使实测值显著大于配置预算。该数字只证明机制可观测与预算装载，不作为硬实时/真板性能结论。
 

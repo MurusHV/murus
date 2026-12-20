@@ -25,6 +25,8 @@ pub trait Platform {
     fn init_core_interrupts(&self, core: usize);
     fn start_secondary(&self, core: usize, entry: u64) -> i64;
     fn on_el2_irq(&self) -> El2Irq;
+    fn gic_enable_spi(&self, intid: u32, core: usize) {}
+    fn gic_disable_spi(&self, intid: u32) {}
     fn timer_reload(&self) -> (u64, u64);
     fn timer_reload_us(&self, micros: u32) -> (u64, u64) { ... } // 默认回退 timer_reload
     fn read_cntpct(&self) -> u64;
@@ -42,6 +44,7 @@ pub trait Platform {
 | `init_core_interrupts` | 初始化指定核的 GICR/CPU interface 与 CNTHP。 | 每个 secondary 核启动后（及 CPU0 可行时）。 |
 | `start_secondary` | 通过平台 PSCI conduit 启动 secondary 到 `entry`，返回 PSCI 状态。 | 仅 CPU0 启动阶段。 |
 | `on_el2_irq` | 确认并 EOI 一次 EL2 物理 IRQ，分类返回；M4 的 `Spi(u32)` 用于宿主 PCIe INTx 路由。 | EL2 IRQ 入口；不允许调用会再次进入同一中断路径的阻塞操作。 |
+| `gic_enable_spi` / `gic_disable_spi` | 宿主 PCIe INTx 转发时临时停用/在 guest EOI 后恢复物理 SPI；默认实现为空。`Spi(u32)` 处理路径先 EOI 物理中断并 disable 物理 SPI，再注入虚拟中断；维护中断按已完成的虚拟 INTID 恢复对应 SPI。 | EL2 IRQ 入口/维护中断；不得改变 guest 可见的 vGIC 状态。 |
 | `timer_reload` | 重装 EL2 物理定时器 1ms，返回重装前后 `CNTPCT_EL0`。 | 每次切换上下文末尾（ERET 之前）。 |
 | `timer_reload_us` | 以配置的 TDM 预算重装定时器；默认回退 1ms。 | M5 TDM 切换末尾；核心在重装前已选定槽位。 |
 | `read_cntpct` | 读取物理计数器，用于 CNTVOFF 与切换观测。 | EL2 任意阶段。 |
@@ -68,4 +71,4 @@ python3 tools/check-platform-boundary.py
 
 ## Changelog
 
-- `platform-trait-1.0.0`（2026-12-20）：Phase 1 首次冻结；包含 M2 SMP/vGIC、M3 virtio/DTB、M4 `El2Irq::Spi`、M5 TDM 计时接口。
+- `platform-trait-1.0.0`（2026-12-20）：Phase 1 首次冻结；包含 M2 SMP/vGIC、M3 virtio/DTB、M4 `El2Irq::Spi` 与物理 SPI 转发握手（`gic_enable_spi`/`gic_disable_spi`）、M5 TDM 计时接口。

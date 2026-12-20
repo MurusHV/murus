@@ -71,6 +71,18 @@ pub trait Platform {
     /// the same guest; [`El2Irq::Spurious`] resumes the same guest.
     fn on_el2_irq(&self) -> El2Irq;
 
+    /// Enables (or re-enables) and routes a shared peripheral interrupt to
+    /// `core`. Used when a host INTx line is forwarded to a VM: the physical
+    /// line is disabled while the guest handles the virtual interrupt and
+    /// re-enabled after the guest completes it.
+    fn gic_enable_spi(&self, _intid: u32, _core: usize) {}
+
+    /// Disables a shared peripheral interrupt in the physical distributor.
+    /// Used to deactivate a forwarded host INTx line before injecting its
+    /// virtual counterpart, so an active physical interrupt cannot block the
+    /// vGIC maintenance PPI.
+    fn gic_disable_spi(&self, _intid: u32) {}
+
     /// Reloads the EL2 physical timer for the next 1 ms quantum and returns the
     /// physical counter (`CNTPCT_EL0`) before and after the reload.
     ///

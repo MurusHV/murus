@@ -49,8 +49,13 @@ const REG_CONFIG: usize = 0x100;
 const REG_DEVICE_FEATURES_SEL: usize = 0x014;
 /// End of the standard virtio-mmio register window.
 const REG_END: usize = 0x110;
-/// Net feature bits advertised in the low word: MAC and link status.
-const NET_FEATURES_LOW: u32 = (1 << 5) | (1 << 16);
+/// Net feature bits advertised in the low word: MTU, MAC, link status and
+/// control-MAC-address. Linux only uses the control path when a control queue
+/// is offered; advertising the feature documents the stable MAC semantics.
+const NET_FEATURES_LOW: u32 = (1 << 3) | (1 << 5) | (1 << 16) | (1 << 17) | (1 << 23);
+/// Block feature bits required by the M3 contract: FLUSH, CONFIG_WCE,
+/// DISCARD, and WRITE_ZEROS. The backend implements all four request types.
+const BLK_FEATURES_LOW: u32 = (1 << 9) | (1 << 11) | (1 << 13) | (1 << 14);
 /// Every v2 device advertises VIRTIO_F_VERSION_1 in the high word.
 const FEATURES_HIGH: u32 = 1;
 /// Queue state shadows start here; the service VM backend reads them.
@@ -105,7 +110,8 @@ pub(crate) fn page_pa(index: usize) -> u64 {
 fn feature_words(name: &str) -> (u32, u32) {
     let low = match name {
         "net" => NET_FEATURES_LOW,
-        "blk" | "vsock" => 0,
+        "blk" => BLK_FEATURES_LOW,
+        "vsock" => 0,
         _ => 0,
     };
     (low, FEATURES_HIGH)
@@ -173,8 +179,14 @@ pub(crate) unsafe fn init(config: &Config) {
         match dev.name {
             "blk" => write_bytes(base, REG_CONFIG, 8, BLK_CAPACITY_SECTORS),
             "net" => {
-                // Fixed MAC 52:54:00:12:34:56, link up, one queue pair, MTU 1500.
-                write_bytes(base, REG_CONFIG, 6, 0x5634_1200_5452);
+                // Configured MAC, link up, one queue pair, MTU 1500.
+                let mac = (dev.mac[5] as u64) << 40
+                    | (dev.mac[4] as u64) << 32
+                    | (dev.mac[3] as u64) << 24
+                    | (dev.mac[2] as u64) << 16
+                    | (dev.mac[1] as u64) << 8
+                    | dev.mac[0] as u64;
+                write_bytes(base, REG_CONFIG, 6, mac);
                 write_bytes(base, REG_CONFIG + 6, 2, 1); // VIRTIO_NET_S_LINK_UP
                 write_bytes(base, REG_CONFIG + 8, 2, 1); // max_virtqueue_pairs
                 write_bytes(base, REG_CONFIG + 10, 2, 1500);
@@ -206,7 +218,7 @@ pub(crate) fn take_pending(vm: usize) -> u32 {
 fn queue_count(name: &str) -> usize {
     match name {
         "blk" => 1,
-        "net" => 2,
+        "net" => 3,
         "vsock" => 3,
         _ => 0,
     }

@@ -4,48 +4,50 @@
 
 由 `python3 tools/traceability.py --report doc/traceability-report.md` 生成。
 
-- 需求条目（含 `# Examples` 的公共项）：83
-- doctest 覆盖：23
-- 书面豁免：60
+- 需求条目（含 `# Examples` 的公共项）：89
+- doctest 覆盖：25
+- 书面豁免：64
 - 未覆盖：0
 
 | 需求 ID | 说明 | 测试 / 豁免 |
 | --- | --- | --- |
-| `murus_config::code_string` | `crates/config-tool/src/lib.rs:74` | 书面豁免（No runnable example） |
-| `murus_config::fnv1a64` | `crates/config-tool/src/lib.rs:162` | 书面豁免（No runnable example） |
-| `murus_config::load` | `crates/config-tool/src/lib.rs:293` | 书面豁免（No runnable example） |
-| `murus_config::generate` | `crates/config-tool/src/lib.rs:628` | 书面豁免（No runnable example） |
-| `murus_config::generate_code` | `crates/config-tool/src/lib.rs:672` | 书面豁免（No runnable example） |
+| `murus_config::code_string` | `crates/config-tool/src/lib.rs:76` | 书面豁免（No runnable example） |
+| `murus_config::fnv1a64` | `crates/config-tool/src/lib.rs:168` | 书面豁免（No runnable example） |
+| `murus_config::load` | `crates/config-tool/src/lib.rs:299` | 书面豁免（No runnable example） |
+| `murus_config::load_with_shim` | `crates/config-tool/src/lib.rs:330` | 书面豁免（No runnable example） |
+| `murus_config::generate` | `crates/config-tool/src/lib.rs:806` | 书面豁免（No runnable example） |
+| `murus_config::generate_with_shim` | `crates/config-tool/src/lib.rs:831` | 书面豁免（No runnable example） |
+| `murus_config::generate_code` | `crates/config-tool/src/lib.rs:874` | 书面豁免（No runnable example） |
 | `murus_hv_core::arch::boot::secondary_entry_address` | `crates/hv-core/src/arch/boot.rs:76` | 书面豁免（No runnable example） |
 | `murus_hv_core::arch::boot::kernel_main` | `crates/hv-core/src/arch/boot.rs:90` | 书面豁免（No runnable example） |
 | `murus_hv_core::arch::context::save_sysregs` | `crates/hv-core/src/arch/context.rs:14` | 书面豁免（No runnable example） |
 | `murus_hv_core::arch::context::restore_sysregs` | `crates/hv-core/src/arch/context.rs:56` | 书面豁免（No runnable example） |
 | `murus_hv_core::arch::context::restore_and_eret` | `crates/hv-core/src/arch/context.rs:129` | 书面豁免（No runnable example） |
-| `murus_hv_core::arch::sysregs::configure_el2` | `crates/hv-core/src/arch/sysregs.rs:122` | 书面豁免（No runnable example） |
-| `murus_hv_core::arch::sysregs::set_vttbr` | `crates/hv-core/src/arch/sysregs.rs:162` | 书面豁免（No runnable example） |
-| `murus_hv_core::arch::sysregs::read_esr` | `crates/hv-core/src/arch/sysregs.rs:197` | 书面豁免（No runnable example） |
-| `murus_hv_core::arch::sysregs::read_elr_el2` | `crates/hv-core/src/arch/sysregs.rs:210` | 书面豁免（No runnable example） |
-| `murus_hv_core::arch::sysregs::read_far_el2` | `crates/hv-core/src/arch/sysregs.rs:223` | 书面豁免（No runnable example） |
-| `murus_hv_core::arch::sysregs::read_hpfar_el2` | `crates/hv-core/src/arch/sysregs.rs:236` | 书面豁免（No runnable example） |
-| `murus_hv_core::arch::sysregs::current_core` | `crates/hv-core/src/arch/sysregs.rs:272` | 书面豁免（No runnable example） |
-| `murus_hv_core::arch::sysregs::set_current_context` | `crates/hv-core/src/arch/sysregs.rs:304` | 书面豁免（No runnable example） |
-| `murus_hv_core::arch::sysregs::set_cntvoff` | `crates/hv-core/src/arch/sysregs.rs:324` | 书面豁免（No runnable example） |
-| `murus_hv_core::arch::sysregs::publish_writes` | `crates/hv-core/src/arch/sysregs.rs:338` | 书面豁免（No runnable example） |
-| `murus_hv_core::arch::sysregs::configure_vgic` | `crates/hv-core/src/arch/sysregs.rs:361` | 书面豁免（No runnable example） |
-| `murus_hv_core::arch::sysregs::vgic_inject_virtual` | `crates/hv-core/src/arch/sysregs.rs:388` | 书面豁免（No runnable example） |
-| `murus_hv_core::arch::sysregs::vgic_handle_maintenance` | `crates/hv-core/src/arch/sysregs.rs:441` | 书面豁免（No runnable example） |
+| `murus_hv_core::arch::sysregs::configure_el2` | `crates/hv-core/src/arch/sysregs.rs:125` | 书面豁免（No runnable example） |
+| `murus_hv_core::arch::sysregs::set_vttbr` | `crates/hv-core/src/arch/sysregs.rs:165` | 书面豁免（No runnable example） |
+| `murus_hv_core::arch::sysregs::read_esr` | `crates/hv-core/src/arch/sysregs.rs:200` | 书面豁免（No runnable example） |
+| `murus_hv_core::arch::sysregs::read_elr_el2` | `crates/hv-core/src/arch/sysregs.rs:213` | 书面豁免（No runnable example） |
+| `murus_hv_core::arch::sysregs::read_far_el2` | `crates/hv-core/src/arch/sysregs.rs:226` | 书面豁免（No runnable example） |
+| `murus_hv_core::arch::sysregs::read_hpfar_el2` | `crates/hv-core/src/arch/sysregs.rs:239` | 书面豁免（No runnable example） |
+| `murus_hv_core::arch::sysregs::current_core` | `crates/hv-core/src/arch/sysregs.rs:275` | 书面豁免（No runnable example） |
+| `murus_hv_core::arch::sysregs::set_current_context` | `crates/hv-core/src/arch/sysregs.rs:312` | 书面豁免（No runnable example） |
+| `murus_hv_core::arch::sysregs::set_cntvoff` | `crates/hv-core/src/arch/sysregs.rs:332` | 书面豁免（No runnable example） |
+| `murus_hv_core::arch::sysregs::publish_writes` | `crates/hv-core/src/arch/sysregs.rs:346` | 书面豁免（No runnable example） |
+| `murus_hv_core::arch::sysregs::configure_vgic` | `crates/hv-core/src/arch/sysregs.rs:369` | 书面豁免（No runnable example） |
+| `murus_hv_core::arch::sysregs::vgic_inject_virtual` | `crates/hv-core/src/arch/sysregs.rs:396` | 书面豁免（No runnable example） |
+| `murus_hv_core::arch::sysregs::vgic_handle_maintenance` | `crates/hv-core/src/arch/sysregs.rs:487` | 书面豁免（No runnable example） |
 | `murus_hv_core::arch::vectors::install` | `crates/hv-core/src/arch/vectors.rs:118` | 书面豁免（No runnable example） |
-| `murus_hv_core::boot::run` | `crates/hv-core/src/boot.rs:256` | 书面豁免（No runnable example） |
+| `murus_hv_core::boot::run` | `crates/hv-core/src/boot.rs:281` | 书面豁免（No runnable example） |
 | `murus_hv_core::config::VIRTIO_SERVICE_ALIAS_OFFSET` | `crates/hv-core/src/config.rs:36` | 书面豁免（No runnable example） |
 | `murus_hv_core::config::virtio_alias_base` | `crates/hv-core/src/config.rs:50` | 书面豁免（No runnable example） |
 | `murus_hv_core::config::virtio_stage2_attributes` | `crates/hv-core/src/config.rs:60` | 书面豁免（No runnable example） |
-| `murus_hv_core::config::partition` | `crates/hv-core/src/config.rs:258` | 书面豁免（No runnable example） |
-| `murus_hv_core::config::entry` | `crates/hv-core/src/config.rs:274` | 书面豁免（No runnable example） |
-| `murus_hv_core::config::counter_addr` | `crates/hv-core/src/config.rs:284` | 书面豁免（No runnable example） |
-| `murus_hv_core::config::ipc_addr` | `crates/hv-core/src/config.rs:293` | 书面豁免（No runnable example） |
-| `murus_hv_core::config::guest_stack_addr` | `crates/hv-core/src/config.rs:302` | 书面豁免（No runnable example） |
-| `murus_hv_core::config::as_u16` | `crates/hv-core/src/config.rs:390` | 书面豁免（No runnable example） |
-| `murus_hv_core::config::validate` | `crates/hv-core/src/config.rs:479` | 书面豁免（No runnable example） |
+| `murus_hv_core::config::partition` | `crates/hv-core/src/config.rs:374` | 书面豁免（No runnable example） |
+| `murus_hv_core::config::entry` | `crates/hv-core/src/config.rs:390` | 书面豁免（No runnable example） |
+| `murus_hv_core::config::counter_addr` | `crates/hv-core/src/config.rs:400` | 书面豁免（No runnable example） |
+| `murus_hv_core::config::ipc_addr` | `crates/hv-core/src/config.rs:409` | 书面豁免（No runnable example） |
+| `murus_hv_core::config::guest_stack_addr` | `crates/hv-core/src/config.rs:418` | 书面豁免（No runnable example） |
+| `murus_hv_core::config::as_u16` | `crates/hv-core/src/config.rs:514` | 书面豁免（No runnable example） |
+| `murus_hv_core::config::validate` | `crates/hv-core/src/config.rs:607` | 书面豁免（No runnable example） |
 | `murus_hv_core::image::as_u16` | `crates/hv-core/src/image.rs:81` | 书面豁免（No runnable example） |
 | `murus_hv_core::image::crc32` | `crates/hv-core/src/image.rs:121` | 书面豁免（No runnable example） |
 | `murus_hv_core::image::validate` | `crates/hv-core/src/image.rs:139` | 书面豁免（No runnable example） |
@@ -61,14 +63,16 @@
 | `murus_hv_core::scheduler::new` | `crates/hv-core/src/scheduler.rs:35` | doctest（`cargo test --doc`） |
 | `murus_hv_core::scheduler::new_bound` | `crates/hv-core/src/scheduler.rs:60` | doctest（`cargo test --doc`） |
 | `murus_hv_core::scheduler::new_bound_tdm` | `crates/hv-core/src/scheduler.rs:93` | doctest（`cargo test --doc`） |
-| `murus_hv_core::scheduler::current_vcpu` | `crates/hv-core/src/scheduler.rs:116` | doctest（`cargo test --doc`） |
-| `murus_hv_core::scheduler::has_vms` | `crates/hv-core/src/scheduler.rs:175` | doctest（`cargo test --doc`） |
-| `murus_hv_core::scheduler::current` | `crates/hv-core/src/scheduler.rs:187` | doctest（`cargo test --doc`） |
-| `murus_hv_core::scheduler::switches` | `crates/hv-core/src/scheduler.rs:198` | doctest（`cargo test --doc`） |
-| `murus_hv_core::scheduler::rounds` | `crates/hv-core/src/scheduler.rs:209` | doctest（`cargo test --doc`） |
-| `murus_hv_core::scheduler::pick_next_live` | `crates/hv-core/src/scheduler.rs:220` | doctest（`cargo test --doc`） |
-| `murus_hv_core::scheduler::record_switch` | `crates/hv-core/src/scheduler.rs:254` | doctest（`cargo test --doc`） |
-| `murus_hv_core::scheduler::should_exit` | `crates/hv-core/src/scheduler.rs:274` | doctest（`cargo test --doc`） |
+| `murus_hv_core::scheduler::current_vcpu` | `crates/hv-core/src/scheduler.rs:112` | doctest（`cargo test --doc`） |
+| `murus_hv_core::scheduler::has_vms` | `crates/hv-core/src/scheduler.rs:171` | doctest（`cargo test --doc`） |
+| `murus_hv_core::scheduler::current` | `crates/hv-core/src/scheduler.rs:183` | doctest（`cargo test --doc`） |
+| `murus_hv_core::scheduler::switches` | `crates/hv-core/src/scheduler.rs:194` | doctest（`cargo test --doc`） |
+| `murus_hv_core::scheduler::rounds` | `crates/hv-core/src/scheduler.rs:205` | doctest（`cargo test --doc`） |
+| `murus_hv_core::scheduler::pick_next_live` | `crates/hv-core/src/scheduler.rs:216` | doctest（`cargo test --doc`） |
+| `murus_hv_core::scheduler::record_switch` | `crates/hv-core/src/scheduler.rs:250` | doctest（`cargo test --doc`） |
+| `murus_hv_core::scheduler::should_exit` | `crates/hv-core/src/scheduler.rs:270` | doctest（`cargo test --doc`） |
+| `murus_hv_core::smmu::fnv1a64` | `crates/hv-core/src/smmu.rs:185` | doctest（`cargo test --doc`） |
+| `murus_hv_core::smmu::expected_word0` | `crates/hv-core/src/smmu.rs:203` | doctest（`cargo test --doc`） |
 | `murus_hv_core::stage2::new` | `crates/hv-core/src/stage2.rs:86` | 书面豁免（No runnable example） |
 | `murus_hv_core::stage2::build` | `crates/hv-core/src/stage2.rs:115` | 书面豁免（No runnable example） |
 | `murus_hv_core::vm::from_index` | `crates/hv-core/src/vm.rs:19` | doctest（`cargo test --doc`） |
@@ -77,15 +81,17 @@
 | `murus_hv_core::vm::next` | `crates/hv-core/src/vm.rs:55` | doctest（`cargo test --doc`） |
 | `murus_hv_core::vm::new_entry` | `crates/hv-core/src/vm.rs:158` | doctest（`cargo test --doc`） |
 | `platform_qemu_virt::gic::init` | `crates/platform-qemu-virt/src/gic.rs:38` | 书面豁免（No runnable example） |
-| `platform_qemu_virt::gic::init_core` | `crates/platform-qemu-virt/src/gic.rs:70` | 书面豁免（No runnable example） |
-| `platform_qemu_virt::gic::ack` | `crates/platform-qemu-virt/src/gic.rs:116` | 书面豁免（No runnable example） |
-| `platform_qemu_virt::gic::eoi` | `crates/platform-qemu-virt/src/gic.rs:133` | 书面豁免（No runnable example） |
-| `platform_qemu_virt::semihosting_exit` | `crates/platform-qemu-virt/src/lib.rs:321` | 书面豁免（No runnable example） |
+| `platform_qemu_virt::gic::init_core` | `crates/platform-qemu-virt/src/gic.rs:74` | 书面豁免（No runnable example） |
+| `platform_qemu_virt::gic::enable_spi` | `crates/platform-qemu-virt/src/gic.rs:120` | 书面豁免（No runnable example） |
+| `platform_qemu_virt::gic::disable_spi` | `crates/platform-qemu-virt/src/gic.rs:164` | 书面豁免（No runnable example） |
+| `platform_qemu_virt::gic::ack` | `crates/platform-qemu-virt/src/gic.rs:191` | 书面豁免（No runnable example） |
+| `platform_qemu_virt::gic::eoi` | `crates/platform-qemu-virt/src/gic.rs:208` | 书面豁免（No runnable example） |
+| `platform_qemu_virt::semihosting_exit` | `crates/platform-qemu-virt/src/lib.rs:362` | 书面豁免（No runnable example） |
 | `platform_qemu_virt::murus_early_abort` | `crates/platform-qemu-virt/src/main.rs:35` | 书面豁免（No runnable example） |
 | `platform_qemu_virt::murus_platform_run` | `crates/platform-qemu-virt/src/main.rs:55` | 书面豁免（No runnable example） |
-| `platform_qemu_virt::timer::init` | `crates/platform-qemu-virt/src/timer.rs:10` | 书面豁免（No runnable example） |
-| `platform_qemu_virt::timer::reload` | `crates/platform-qemu-virt/src/timer.rs:27` | 书面豁免（No runnable example） |
-| `platform_qemu_virt::timer::read_cntpct` | `crates/platform-qemu-virt/src/timer.rs:62` | 书面豁免（No runnable example） |
+| `platform_qemu_virt::timer::init` | `crates/platform-qemu-virt/src/timer.rs:9` | 书面豁免（No runnable example） |
+| `platform_qemu_virt::timer::reload` | `crates/platform-qemu-virt/src/timer.rs:26` | 书面豁免（No runnable example） |
+| `platform_qemu_virt::timer::read_cntpct` | `crates/platform-qemu-virt/src/timer.rs:61` | 书面豁免（No runnable example） |
 | `platform_qemu_virt::uart::init` | `crates/platform-qemu-virt/src/uart.rs:50` | 书面豁免（No runnable example） |
 | `platform_qemu_virt::uart::init_at` | `crates/platform-qemu-virt/src/uart.rs:75` | 书面豁免（No runnable example） |
 | `platform_qemu_virt::uart::putc` | `crates/platform-qemu-virt/src/uart.rs:92` | 书面豁免（No runnable example） |

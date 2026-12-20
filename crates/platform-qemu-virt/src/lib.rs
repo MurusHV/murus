@@ -135,23 +135,6 @@ impl Platform for QemuVirt {
                 }
             }
             timer::init();
-            let st = gic::debug_spi_state(35);
-            let p = self;
-            p.puts("[gicdbg] ctlr=");
-            p.putc(b'0' + ((st[0] >> 6) & 1) as u8);
-            p.putc(b'0' + ((st[0] >> 5) & 1) as u8);
-            p.putc(b'0' + ((st[0] >> 4) & 1) as u8);
-            p.putc(b'0' + ((st[0] >> 1) & 1) as u8);
-            p.puts("grp=");
-            p.putc(b'0' + ((st[2] >> 3) & 1) as u8);
-            p.puts(" en=");
-            p.putc(b'0' + ((st[3] >> 3) & 1) as u8);
-            p.puts(" pend=");
-            p.putc(b'0' + ((st[4] >> 3) & 1) as u8);
-            p.puts(" route=");
-            let core = st[5] & 0xff;
-            p.putc(b'0' + core as u8);
-            p.puts("\n");
         }
     }
 
@@ -192,7 +175,7 @@ impl Platform for QemuVirt {
         // SAFETY: only reached from the EL2 IRQ handler while an IRQ is active.
         unsafe {
             let intid = gic::ack();
-            if intid < 1023 && !(35..=38).contains(&intid) {
+            if intid < 1023 {
                 gic::eoi(intid);
             }
             match intid {
@@ -205,6 +188,33 @@ impl Platform for QemuVirt {
         #[cfg(not(target_arch = "aarch64"))]
         {
             El2Irq::Spurious
+        }
+    }
+
+    /// Enables/re-enables a forwarded SPI on `core`.
+    fn gic_enable_spi(&self, intid: u32, core: usize) {
+        #[cfg(target_arch = "aarch64")]
+        // SAFETY: called at EL2 from the interrupt/maintenance handler or
+        // initial interrupt setup.
+        unsafe {
+            gic::enable_spi(intid, core);
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            let _ = (intid, core);
+        }
+    }
+
+    /// Disables a forwarded SPI in the physical distributor.
+    fn gic_disable_spi(&self, intid: u32) {
+        #[cfg(target_arch = "aarch64")]
+        // SAFETY: called at EL2 from the SPI handler.
+        unsafe {
+            gic::disable_spi(intid);
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            let _ = intid;
         }
     }
 

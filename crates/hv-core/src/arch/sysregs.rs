@@ -456,7 +456,7 @@ pub unsafe fn vgic_completed_intids() -> [u32; 4] {
     let mut out = [0u32; 4];
     let vtr: u64 = mrs!("ich_vtr_el2");
     let num_lrs = ((vtr & 0x1F) as usize) + 1;
-    for i in 0..num_lrs.min(4) {
+    for (i, slot) in out.iter_mut().enumerate().take(num_lrs.min(4)) {
         let lr = match i {
             0 => mrs!("ich_lr0_el2"),
             1 => mrs!("ich_lr1_el2"),
@@ -465,7 +465,7 @@ pub unsafe fn vgic_completed_intids() -> [u32; 4] {
             _ => break,
         };
         if (lr >> 62) == 0 && (lr & (1u64 << 41)) != 0 {
-            out[i] = (lr & 0xFFFF_FFFF) as u32;
+            *slot = (lr & 0xFFFF_FFFF) as u32;
         }
     }
     out

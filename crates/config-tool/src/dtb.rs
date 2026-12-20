@@ -352,7 +352,7 @@ pub fn build_linux_dtb(config: &Config, index: usize, buf: &mut [u8]) -> Option<
         return None;
     }
     if vm.name == "service" {
-        if !append_bytes(args, &mut args_len, b" murus.role=service initcall_debug") {
+        if !append_bytes(args, &mut args_len, b" murus.role=service") {
             return None;
         }
         for dev in config.virtio {
@@ -380,14 +380,8 @@ pub fn build_linux_dtb(config: &Config, index: usize, buf: &mut [u8]) -> Option<
             return None;
         }
     }
-    // Phase 1 has no vGIC ITS/LPI model. Host PCIe devices therefore use
-    // legacy INTx (SPIs 35..38), not MSI-X.
-    if config.pcie.is_some()
-        && vm.name == "service"
-        && !append_bytes(args, &mut args_len, b" pci=nomsi")
-    {
-        return None;
-    }
+    // Phase 1 has no vGIC ITS/LPI model. Guest PCIe devices use legacy INTx
+    // (SPIs 35..38); do not force pci=nomsi globally.
     w.property_str("bootargs", core::str::from_utf8(&args[..args_len]).ok()?);
     w.property_str("stdout-path", "serial0:115200n8");
     if !w.end_node() {

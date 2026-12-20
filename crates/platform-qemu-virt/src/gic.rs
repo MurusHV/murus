@@ -160,19 +160,31 @@ pub unsafe fn enable_spi(intid: u32, core: usize) {
     unsafe { core::arch::asm!("dsb ishst", "isb") };
 }
 
-/// Temporary debug: returns distributor/SPI state for `intid`.
-pub unsafe fn debug_spi_state(intid: u32) -> [u32; 6] {
-    let id = intid as usize;
-    let word = id / 32;
-    let ctlr = read_mmio32(GICD_BASE as usize + 0x0000);
-    let typer = read_mmio32(GICD_BASE as usize + 0x0004);
-    let group = read_mmio32(GICD_BASE as usize + 0x0080 + 4 * word);
-    let enable = read_mmio32(GICD_BASE as usize + 0x0100 + 4 * word);
-    let pending = read_mmio32(GICD_BASE as usize + 0x0200 + 4 * word);
-    let router = (GICD_BASE as usize + 0x6000 + 8 * id) as *const u64;
-    let router_full = unsafe { core::ptr::read_volatile(router) };
-    let router_aff0 = (router_full & 0xff) as u32;
-    [ctlr, typer, group, enable, pending, router_aff0]
+/// Disables a shared peripheral interrupt in the physical distributor.
+///
+/// Used when a host INTx SPI is forwarded to a VM: the physical line is
+/// deactivated immediately so the vGIC maintenance PPI is not blocked, while
+/// the guest handles the virtual interrupt. [`enable_spi`] re-enables it after
+/// the guest completion.
+///
+/// # Safety
+/// Must be called at EL2 on the routed core; the distributor must be enabled.
+///
+/// # Examples
+///
+/// No runnable example (MMIO, host-incompatible); exercised by `make test-m4`.
+pub unsafe fn disable_spi(intid: u32) {
+    if !(32..1020).contains(&intid) {
+        return;
+    }
+    let word = (intid as usize) / 32;
+    let bit = 1u32 << (intid as usize % 32);
+    // GICD_ISENABLER (0x100) is write-1-to-set; to clear the enable bit the
+    // write must go to GICD_ICENABLER (0x180).
+    let disable_off = GICD_BASE as usize + 0x0180 + 4 * word;
+    write_mmio32(disable_off, bit);
+    // SAFETY: barrier after GIC register update.
+    unsafe { core::arch::asm!("dsb ishst", "isb") };
 }
 
 /// Acknowledges the current group 1 interrupt and returns its INTID.
