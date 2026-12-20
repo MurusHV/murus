@@ -13,10 +13,13 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # Pin the CI QEMU package: prompt Phase 1 requires a fixed QEMU version
+  # (the development workspace uses 11.1.3; CI uses Ubuntu 24.04's 8.2.2).
+  QEMU_PACKAGE_VERSION: '1:8.2.2+ds-0ubuntu1'
 
 jobs:
   build-and-test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
@@ -34,7 +37,11 @@ jobs:
       - name: Install QEMU, clang, and gdb-multiarch (system aarch64)
         run: |
           sudo apt-get update
-          sudo apt-get install -y qemu-system-arm clang gdb-multiarch
+          sudo apt-get install -y \
+            "qemu-system-arm=$QEMU_PACKAGE_VERSION" \
+            "qemu-system-data=$QEMU_PACKAGE_VERSION" \
+            clang gdb-multiarch
+          qemu-system-aarch64 --version
 
       # Cross-compilation exercises the `aarch64` code paths (the arch layer and
       # platform MMIO) that a host build would cfg-gate. `missing_docs` is
@@ -279,8 +286,8 @@ jobs:
   # The guest repos are separate checkouts because the M3 deliverables live in
   # `guests` and `service-vm`, not in the hypervisor repository.
   m3-end-to-end:
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/develop')
-    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/develop')
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - name: Checkout hypervisor
@@ -312,9 +319,12 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            qemu-system-arm gcc-aarch64-linux-gnu \
+            "qemu-system-arm=$QEMU_PACKAGE_VERSION" \
+            "qemu-system-data=$QEMU_PACKAGE_VERSION" \
+            gcc-aarch64-linux-gnu \
             make bc flex bison libssl-dev libelf-dev \
             python3 xz-utils cpio e2fsprogs
+          qemu-system-aarch64 --version
 
       - name: Install aarch64 musl cross toolchain
         run: |
@@ -343,8 +353,8 @@ jobs:
           python3 tools/test-m5.py tdm
           python3 tools/test-m5.py test-run
   m4-end-to-end:
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/develop')
-    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/develop')
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - name: Checkout hypervisor
@@ -376,9 +386,12 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            qemu-system-arm gcc-aarch64-linux-gnu \
+            "qemu-system-arm=$QEMU_PACKAGE_VERSION" \
+            "qemu-system-data=$QEMU_PACKAGE_VERSION" \
+            gcc-aarch64-linux-gnu \
             make bc flex bison libssl-dev libelf-dev \
             python3 xz-utils cpio e2fsprogs
+          qemu-system-aarch64 --version
 
       - name: Install aarch64 musl cross toolchain
         run: |

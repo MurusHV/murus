@@ -9,18 +9,21 @@
 |---|---|---|---|
 | M1 配置/镜像/FP/UART/关机 | 完成 | `make test-run`、`make test-inject`（CI）、负向配置 fixtures、`make test-m3` 中使用同一配置链 | FP 上下文：M4 静态 1:1 配置采用 AOU-019 的直接放行；M5 TDM vCPU 分时由 EL1 helper 保存/恢复（AOU-029）。本机 gdb 环境限制见 M2 行。 |
 | M2 SMP/vGIC/vTimer | 完成 | `make test-run`（4 核）、PSCI/vTimer/vGIC/维护中断断言、`test-inject-nested` 在 CI 配置 | 本机 `test-inject` 受 aarch64 gdb 的 Python 3.14 动态库缺失影响未复跑；CI 已配置该路径。 |
-| M3 Linux guest + virtio + 服务 VM | 完成 | `make test-m3`、`test-m3-sa004`、musl BusyBox/服务 daemon/vsock-test 工件、host 生成 DTB | owner 读写全部触发 EL2；EL2 只转发原始写并用服务 mailbox 通知服务 VM，feature/queue 语义与每队列视图由服务 VM 维护（ADR-004 偏差消除，AOU-020）。 |
+| M3 Linux guest + virtio + 服务 VM | 完成 | `make test-m3`、`test-m3-sa004`、musl BusyBox/服务 daemon/vsock-test 工件、host 生成 DTB | owner 寄存器页按 prompt 要求以只读映射，写全部触发 EL2 并用服务 mailbox 转发；feature/queue 语义与每队列视图由服务 VM 维护（ADR-004 偏差消除，AOU-020）。 |
 | M4 SMMU program-then-lock + host PCIe | 完成 | `make test-m4`（host blk/net/vsock 数据面）、`test-m4-sa003`、锁定 stage-2 STE、全量流表/寄存器审计、锁定后 SMMU MMIO fault | QEMU 11.1.3 smmuv3 模型为功能子集；Phase 2 真板需重新枚举别名/EL3/power/clock/reset 通道（已在 AOU/ADR 记录）。 |
 | M5 4-VM/TDM/测量/trait 冻结/跟踪矩阵 | 完成 | `make test-m5`（含 TDM 测量）、`tools/trace-requirements.py`、`platform-trait-freeze.md`、`architecture-freeze.md`、`m5-tdm-report.md` | TDM 测量为 QEMU TCG 指示性数据，不代表真板时延；prompt 已允许。 |
 
 ## 横切门禁（2026-12-20 最终代码）
 
 - `cargo fmt --all --check`、`cargo clippy`（host + bare-metal runtime）、`cargo test --workspace --exclude murus-platform-qemu-virt`、`cargo test --doc --workspace`：通过。
-- `make fp-audit`：0 命中；`make unsafe-check`：集合一致（265 处）；M5 EL1 FP helper（`arch/fp.rs`、`fp_helper.bin`）在 M5 TDM 测试中覆盖。
+- `tools/fp-audit.sh`：0 命中；`python3 tools/unsafe_check.py`：集合一致（265 处）；M5 EL1 FP helper（`arch/fp.rs`、`fp_helper.bin`）在 M5 TDM 测试中覆盖。
 - `python3 tools/check-platform-boundary.py`：通过；`tools/trace-requirements.py` 无非豁免未覆盖段。
 - `python3 -m reuse lint`：通过。
 - 端到端：`test-run`、`test-m3`、`test-m3-sa004`、`test-m4`、`test-m4-sa003`、`test-m5` 均通过。
-- 未推送远端；`murus`、`guests`、`service-vm` 均在本地 `develop` 提交。
+- CI 固定 `runs-on: ubuntu-24.04`，并通过 `QEMU_PACKAGE_VERSION` 固定 QEMU 8.2.2 包版本；nightly `schedule` 事件同时覆盖 M3/M4/M5 端到端作业（`.github/workflows/ci.yml`）。
+- 本地开发环境的 QEMU 为 11.1.3；CI 固定为 8.2.2，两者的版本均在运行日志中记录。
+- 六个仓库均配置 `origin` 多 pushurl（Gitee fetch + Gitee/GitHub push），同时保留命名 remote；未推送任何提交。
+- `murus`、`guests`、`service-vm`、`manifest` 的当前改动均在本地 `develop` 提交。
 
 ## 仍待处理
 

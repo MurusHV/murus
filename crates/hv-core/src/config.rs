@@ -59,7 +59,7 @@ pub const fn virtio_alias_base(reg_base: u64) -> u64 {
 
 /// Stage-2 access and memory-attribute policy for a virtio register page frame.
 ///
-/// The owner frontend has no direct access (every load/store traps); the service
+/// The owner frontend is read-only (every store traps); the service
 /// notification alias is read-only; only the service VM's canonical backend
 /// view is writable. Every virtio mapping is Device-nGnRnE (the fourth argument
 /// of [`crate::stage2::Stage2Region::new`]).
@@ -67,14 +67,13 @@ pub const fn virtio_alias_base(reg_base: u64) -> u64 {
 /// # Examples
 ///
 /// No runnable example (host unit test covered): 主机单测
-/// `virtio_stage2_attributes_trap_frontends` 覆盖 frontend 无直接映射、
-/// service 可写、alias 只读三种组合；QEMU 映射由 `tools/test-m3.py` 验证。
+/// `virtio_stage2_attributes` 覆盖 owner 只读、service 可写、alias 只读
+/// 三种组合；QEMU 映射由 `tools/test-m3.py` 验证。
 pub const fn virtio_stage2_attributes(service: bool, alias: bool) -> (Access, bool) {
     let access = if !service {
-        // Owner frontends have no direct mapping: every load and store traps
-        // and is forwarded through the service mailbox. The backend keeps the
-        // canonical and notification-alias views.
-        Access::None
+        // Prompt M3: the owner's register page is read-only; every store traps
+        // and is forwarded through the service mailbox. Reads are direct.
+        Access::ReadOnly
     } else if !alias {
         Access::ReadWrite
     } else {
@@ -1233,8 +1232,11 @@ mod tests {
     use crate::partition::Access;
 
     #[test]
-    fn virtio_stage2_attributes_trap_frontends() {
-        assert_eq!(virtio_stage2_attributes(false, false), (Access::None, true));
+    fn virtio_stage2_attributes_policy() {
+        assert_eq!(
+            virtio_stage2_attributes(false, false),
+            (Access::ReadOnly, true)
+        );
         assert_eq!(
             virtio_stage2_attributes(true, true),
             (Access::ReadOnly, true)

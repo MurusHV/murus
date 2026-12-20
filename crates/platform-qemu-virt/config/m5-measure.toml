@@ -121,6 +121,7 @@ queue_base = 0x59f10000
 queue_size = 0x10000
 doorbell = 0x0b001050
 irq = 49
+mac = "52:54:00:12:34:56"
 
 [[virtio]]
 vm = "adas"

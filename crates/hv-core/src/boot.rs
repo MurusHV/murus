@@ -617,7 +617,7 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
                     device,
                 ));
             } else if dev.vm as usize == index {
-                // Frontend view: no direct access; every load/store traps.
+                // Frontend view: read-only; every store traps to EL2.
                 push(Stage2Region::new(
                     dev.reg_base,
                     page,
