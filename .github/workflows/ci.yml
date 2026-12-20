@@ -13,9 +13,10 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
-  # Pin the CI QEMU package: prompt Phase 1 requires a fixed QEMU version
-  # (the development workspace uses 11.1.3; CI uses QEMU 10.2.1's 8.2.2).
-  QEMU_PACKAGE_VERSION: '1:10.2.1+ds-1ubuntu3.3'
+  # Ubuntu 26.04 provides QEMU 10.2.1; let apt resolve the current package
+  # revision, then assert the upstream version below. The development
+  # workspace uses 11.1.3.
+  QEMU_UPSTREAM_VERSION: '10.2.1'
 
 jobs:
   build-and-test:
@@ -37,11 +38,16 @@ jobs:
       - name: Install QEMU, clang, and gdb-multiarch (system aarch64)
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
-            "qemu-system-arm=$QEMU_PACKAGE_VERSION" \
-            "qemu-system-data=$QEMU_PACKAGE_VERSION" \
-            clang gdb-multiarch
-          qemu-system-aarch64 --version
+          out=$(sudo apt-get install -y \
+            qemu-system-arm qemu-system-data \
+            clang gdb-multiarch 2>&1) || {
+            printf '%s\n' "$out" | tail -30
+            printf '%s\n' "$out" | grep -E '^E:|^Package|no installation candidate|depends' | tail -8 | while IFS= read -r line; do echo "::error::$line"; done
+            exit 1
+          }
+          printf '%s\n' "$out"
+          qemu-system-aarch64 --version | tee /tmp/qemu-version.txt
+          grep -q "version $QEMU_UPSTREAM_VERSION" /tmp/qemu-version.txt
 
       # Cross-compilation exercises the `aarch64` code paths (the arch layer and
       # platform MMIO) that a host build would cfg-gate. `missing_docs` is
@@ -321,13 +327,18 @@ jobs:
       - name: Install M3 build and QEMU dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
-            "qemu-system-arm=$QEMU_PACKAGE_VERSION" \
-            "qemu-system-data=$QEMU_PACKAGE_VERSION" \
+          out=$(sudo apt-get install -y \
+            qemu-system-arm qemu-system-data \
             gcc-aarch64-linux-gnu \
             make bc flex bison libssl-dev libelf-dev \
-            python3 xz-utils cpio e2fsprogs
-          qemu-system-aarch64 --version
+            python3 xz-utils cpio e2fsprogs 2>&1) || {
+            printf '%s\n' "$out" | tail -30
+            printf '%s\n' "$out" | grep -E '^E:|^Package|no installation candidate|depends' | tail -8 | while IFS= read -r line; do echo "::error::$line"; done
+            exit 1
+          }
+          printf '%s\n' "$out"
+          qemu-system-aarch64 --version | tee /tmp/qemu-version.txt
+          grep -q "version $QEMU_UPSTREAM_VERSION" /tmp/qemu-version.txt
 
       - name: Install aarch64 musl cross toolchain
         run: |
@@ -392,13 +403,18 @@ jobs:
       - name: Install M3 build and QEMU dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
-            "qemu-system-arm=$QEMU_PACKAGE_VERSION" \
-            "qemu-system-data=$QEMU_PACKAGE_VERSION" \
+          out=$(sudo apt-get install -y \
+            qemu-system-arm qemu-system-data \
             gcc-aarch64-linux-gnu \
             make bc flex bison libssl-dev libelf-dev \
-            python3 xz-utils cpio e2fsprogs
-          qemu-system-aarch64 --version
+            python3 xz-utils cpio e2fsprogs 2>&1) || {
+            printf '%s\n' "$out" | tail -30
+            printf '%s\n' "$out" | grep -E '^E:|^Package|no installation candidate|depends' | tail -8 | while IFS= read -r line; do echo "::error::$line"; done
+            exit 1
+          }
+          printf '%s\n' "$out"
+          qemu-system-aarch64 --version | tee /tmp/qemu-version.txt
+          grep -q "version $QEMU_UPSTREAM_VERSION" /tmp/qemu-version.txt
 
       - name: Install aarch64 musl cross toolchain
         run: |
