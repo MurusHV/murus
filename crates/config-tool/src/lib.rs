@@ -702,10 +702,13 @@ pub fn load_with_shim(
             SMMU_STREAM_TABLE_LOG2SIZE as u64,
         )? as u8;
         let mut table_bytes = vec![0u8; SMMU_STREAM_TABLE_SIZE];
+        let s2_vmid = (owner_vm as u16) + 1;
         for sid in 0..SMMU_MAX_STREAMS {
-            let word0 = smmu::expected_word0(pcie.devices, sid);
-            table_bytes[sid * SMMU_STE_SIZE..sid * SMMU_STE_SIZE + 8]
-                .copy_from_slice(&word0.to_le_bytes());
+            let entry = smmu::expected_entry(pcie.devices, sid, s2_vmid);
+            for (word, value) in entry.iter().enumerate() {
+                let start = sid * SMMU_STE_SIZE + word * 8;
+                table_bytes[start..start + 8].copy_from_slice(&value.to_le_bytes());
+            }
         }
         let hash = fnv1a64(&table_bytes);
         let expected_regs = smmu::expected_registers(stream_table_base, log2size);

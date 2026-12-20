@@ -186,17 +186,17 @@ io_size = 0x10000
 [[pcie.device]]
 name = "blk"
 rid = 0x08
-bypass = true
+bypass = false
 
 [[pcie.device]]
 name = "net"
 rid = 0x10
-bypass = true
+bypass = false
 
 [[pcie.device]]
 name = "serial"
 rid = 0x18
-bypass = true
+bypass = false
 
 # M4 SA-003-1 test configuration: the shim corrupts one stream-table entry
 # after copying it, so EL2's full audit must detect the mismatch and refuse

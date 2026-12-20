@@ -60,4 +60,16 @@ SECTIONS
      * region. */
     ASSERT(ALIGN(__bss_end, 8) == __bss_end, "BSS end must be 8-byte aligned")
     ASSERT(. <= __stack_base, "image overlaps the per-core stack region")
+
+    /* M4: the SMMU stream table is built at host build time, so its stage-2
+     * STEs need a fixed page-table root. Reserve the 64 KiB pool here; the
+     * service VM's locked stage-2 builder fills it before the SMMU is enabled.
+     * It must not be part of BSS (the early BSS zeroing must not overwrite it
+     * after the table has been built), and it is outside the per-core stacks. */
+    .stage2_locked 0x4F100000 (NOLOAD) : ALIGN(4096) {
+        __smmu_locked_stage2 = .;
+        KEEP(*(.stage2_locked))
+        . = ALIGN(4096);
+    }
+    ASSERT(__smmu_locked_stage2 == 0x4F100000, "SMMU locked stage-2 root moved")
 }

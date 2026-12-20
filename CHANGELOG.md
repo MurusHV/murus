@@ -47,7 +47,7 @@
 ### Added (Phase 1 M4)
 
 - QEMU SMMUv3 平台：`-M virt,virtualization=on,gic-version=3,iommu=smmuv3` 配置 `crates/platform-qemu-virt/config/m4.toml`（service/ADAS/instrument 三 VM；服务 VM 宿主 `virtio-blk-pci`/`virtio-net-pci`/`virtio-serial-pci` + Unix chardev，全部位于 SMMUv3 之后）；config schema 新增 `pcie`/`smmu`/`shim` 段与对应校验、错误码。
-- 服务 VM 两阶段启动：新增 `crates/smmu-shim`（no_std、无堆、单线程、IRQ 屏蔽）；构建期静态流表（64 项：service host SID bypass、其余 abort）随镜像加载，shim 编程后经 `HVC #2` 通知 EL2；EL2 全量审计（64 个流表项、21 个寄存器、只读 ID 快照与组合哈希）→ 锁定（切到 locked stage-2：PCIe ECAM/32/64-bit MMIO/IO 映射、SMMU MMIO `Access::None`，`TLBI`+`DSB/ISB`）→ shim 实测一次 SMMU 写触发 fault 并确认寄存器不变 → 切换 Linux；`HVC #3` 报告 shim 失败；审计失败拒绝锁定并保持 Linux 不进入（SA-003-1）。
+- 服务 VM 两阶段启动：新增 `crates/smmu-shim`（no_std、无堆、单线程、IRQ 屏蔽）；构建期静态流表（64 项：service host SID 为 stage-2 STE，其余 abort，S2TTB 固定到 locked stage-2 root）随镜像加载，shim 编程后经 `HVC #2` 通知 EL2；EL2 全量审计（64 个流表项、21 个寄存器、只读 ID 快照与组合哈希）→ 锁定（切到 locked stage-2：PCIe ECAM/32/64-bit MMIO/IO 映射、SMMU MMIO `Access::None`，`TLBI`+`DSB/ISB`）→ shim 实测一次 SMMU 写触发 fault 并确认寄存器不变 → 切换 Linux；`HVC #3` 报告 shim 失败；审计失败拒绝锁定并保持 Linux 不进入（SA-003-1）。
 - QEMU 宿主 PCIe 设备与 guest DT：Linux service DT 增加 `pcie@10000000` 节点（ECAM 0x4010000000、32-bit MMIO 0x10000000、IO 0x3eff0000、64-bit CPU 地址经 IPA 别名 0x0e0000000；3 个 ranges、7 cells/window）；guest DT 不包含 SMMU 节点/iommu-map；stage-2 输出地址提升为 40-bit（`VTCR_EL2.PS=0b010`）；host legacy INTx 映射 SPI 35..38。
 - 测试/CI：`tools/test-m4.py normal|sa003`、`make test-m4`/`test-m4-sa003`、CI `m4-end-to-end` job；断言五步记录、锁定后写 fault、shim→Linux 顺序、service Linux PCIe 枚举与 virtio-pci 绑定、host virtio-blk 出 `[vda]`，SA-003 注入时审计失败且不进入 Linux。
 - 宿主数据面：service VM `murus-service` 接入 host ext2 块设备、socket netdev 与 Unix chardev（vsock 宿主桥），补齐 virtio-net/blk feature、控制队列与配置 MAC；`make test-m4` 验证 ADAS net/vsock 端到端及 rootfs 挂载。
@@ -59,7 +59,7 @@
 - `test-inject` 脚本从默认配置解析首个 VM 的 `ram_base`，并使用软件断点以兼容本机 QEMU gdbstub。
 - 文档：README、NOTES、requirements E1 表、AoU（AOU-004/005/007/011 更新 + AOU-013）同步 M1 状态；M2 更新 README/NOTES、requirements E1 计数（21 doctest/57 降级/78 段）、AoU（AOU-004 retired；新增 AOU-014..018）；M3 更新 README/NOTES/ADR-004/AoU（AOU-013 retired；新增 AOU-019..022），requirements E1 计数更新为 21 doctest/60 降级/81 段；M5 更新 E1 为 25 doctest/64 降级/89 段。
 - 文档：README、NOTES、requirements E1 表、AoU（AOU-004/005/007/011 更新 + AOU-013）同步 M1 状态；M2 更新 README/NOTES、requirements E1 计数（21 doctest/57 降级/78 段）、AoU（AOU-004 retired；新增 AOU-014..018）；M3 更新 README/NOTES/ADR-004/AoU（AOU-013 retired；新增 AOU-019..022），requirements E1 计数更新为 21 doctest/60 降级/81 段；M4 更新 README/NOTES/ADR-003/AoU（新增 AOU-023..026），requirements E1 计数更新为 25 doctest/64 降级/89 段。
-- M3 的 EL2 共享页实现目前仍镜像一部分 virtio feature/queue 寄存器（ADR-004 已知偏差，AOU-020）；服务 VM 后端故障恢复仅覆盖停机 drop；完整 FP save/restore 尚未实现（AOU-019 依赖静态 1:1 绑定）。
+- M3 的 EL2 共享页实现目前仍镜像一部分 virtio feature/queue 寄存器（ADR-004 已知偏差，AOU-020）；服务 VM 后端故障恢复仅覆盖停机 drop；完整 FP save/restore 尚未实现（AOU-019 依赖静态 1:1 绑定）。M4 host PCIe SID 已启用 stage-2 STE（固定 locked stage-2 root）。
 
 ### Fixed
 

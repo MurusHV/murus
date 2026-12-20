@@ -186,17 +186,17 @@ io_size = 0x10000
 [[pcie.device]]
 name = "blk"
 rid = 0x08
-bypass = true
+bypass = false
 
 [[pcie.device]]
 name = "net"
 rid = 0x10
-bypass = true
+bypass = false
 
 [[pcie.device]]
 name = "serial"
 rid = 0x18
-bypass = true
+bypass = false
 
 # SMMUv3 MMIO at 0x0905_0000 (QEMU virt with iommu=smmuv3), linear 64-entry
 # stream table staged in the service partition. The shim copies the expected

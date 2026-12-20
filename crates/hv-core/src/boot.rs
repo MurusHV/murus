@@ -80,6 +80,7 @@ static mut VM_STAGE2: [Stage2Table; MAX_VMS] = [Stage2Table([0; STAGE2_SIZE]); M
 /// Post-lock stage-2 table of the SMMU owner VM (M4): the host PCIe windows
 /// are mapped read-write and the SMMUv3 MMIO window is mapped [`Access::None`].
 /// Built once at boot from the same regions as the shim table plus PCIe.
+#[link_section = ".stage2_locked"]
 static mut SMMU_LOCKED_STAGE2: Stage2Table = Stage2Table([0; STAGE2_SIZE]);
 
 /// Set once EL2 has audited and locked the SMMU (post-lock probe enabled).
@@ -1300,9 +1301,14 @@ unsafe fn smmu_config_done(core: usize, ctx: *mut GuestContext) {
 
     let actual_table_hash = smmu::fnv1a64(table);
     let actual_state_hash = smmu::state_hash(table, regs);
-    let table_ok =
-        smmu::validate_stream_table(table, smmu_cfg.log2size, smmu_cfg.hash, pcie_cfg.devices)
-            .is_ok();
+    let table_ok = smmu::validate_stream_table(
+        table,
+        smmu_cfg.log2size,
+        smmu_cfg.hash,
+        pcie_cfg.devices,
+        (smmu_cfg.owner_vm as u16) + 1,
+    )
+    .is_ok();
     let table_hash_ok = actual_table_hash == smmu_cfg.hash;
 
     let snap = unsafe { &*core::ptr::addr_of!(SMMU_ID_SNAPSHOT) };

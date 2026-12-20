@@ -201,6 +201,18 @@ pub const GUEST_DTB_MAX_SIZE: u64 = 8192;
 pub const SMMU_STE_ABORT_WORD0: u64 = 0x1;
 /// Stream table entry for a bypassed stream ID (VALID=1, CONFIG=0b100).
 pub const SMMU_STE_BYPASS_WORD0: u64 = 0x9;
+/// Stream table entry for a stage-2 translated stream (VALID=1, CONFIG=0b110).
+pub const SMMU_STE_STAGE2_WORD0: u64 = 0xD;
+/// Stage-2 VTCR fields used by both the CPU and the SMMU for the locked
+/// service-VM page tables (`VTCR_EL2_INIT`, 4 KiB granule, 32-bit IPA, 40-bit PA).
+pub const SMMU_STE_STAGE2_VTCR: u64 = 0x23560;
+/// Fixed physical address of the locked service-VM stage-2 root table (M4).
+///
+/// The stream table is built at host build time, so the SMMU entry needs a
+/// build-time-known page-table root. The linker places `SMMU_LOCKED_STAGE2`
+/// in a dedicated 64 KiB section at this address (see the platform linker
+/// script and `boot.rs`).
+pub const SMMU_STE_STAGE2_S2TTB: u64 = 0x4F10_0000;
 
 /// One host PCIe device behind the SMMUv3 (M4).
 #[derive(Debug, Clone, Copy)]
@@ -211,7 +223,8 @@ pub struct PcieDevice {
     /// the QEMU `virt` topology (`iommu-map` maps RID 1:1 to SID).
     pub rid: u16,
     /// `true`: stream bypasses translation (allowed device); `false`: the
-    /// stream aborts unless explicitly configured otherwise.
+    /// stream is translated through the service VM's locked stage-2 table.
+    /// Stream IDs that are not listed abort.
     pub bypass: bool,
 }
 
@@ -1096,6 +1109,7 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
             smmu.log2size,
             smmu.hash,
             pcie.devices,
+            u16::from(smmu.owner_vm) + 1,
         )
         .is_err()
         {
@@ -1637,9 +1651,11 @@ mod tests {
     fn m4_stream_table() -> &'static [u8] {
         let mut table = vec![0u8; SMMU_STREAM_TABLE_SIZE];
         for sid in 0..SMMU_MAX_STREAMS {
-            let word0 = crate::smmu::expected_word0(M4_DEVICES, sid);
-            table[sid * SMMU_STE_SIZE..sid * SMMU_STE_SIZE + 8]
-                .copy_from_slice(&word0.to_le_bytes());
+            let entry = crate::smmu::expected_entry(M4_DEVICES, sid, 3);
+            for (word, value) in entry.iter().enumerate() {
+                let start = sid * SMMU_STE_SIZE + word * 8;
+                table[start..start + 8].copy_from_slice(&value.to_le_bytes());
+            }
         }
         Box::leak(table.into_boxed_slice())
     }
@@ -1751,9 +1767,11 @@ mod tests {
         // Semantically corrupted entry (extra bypass) with matching hash.
         let mut table = vec![0u8; SMMU_STREAM_TABLE_SIZE];
         for sid in 0..SMMU_MAX_STREAMS {
-            let word0 = crate::smmu::expected_word0(M4_DEVICES, sid);
-            table[sid * SMMU_STE_SIZE..sid * SMMU_STE_SIZE + 8]
-                .copy_from_slice(&word0.to_le_bytes());
+            let entry = crate::smmu::expected_entry(M4_DEVICES, sid, 3);
+            for (word, value) in entry.iter().enumerate() {
+                let start = sid * SMMU_STE_SIZE + word * 8;
+                table[start..start + 8].copy_from_slice(&value.to_le_bytes());
+            }
         }
         table[0x30 * SMMU_STE_SIZE..0x30 * SMMU_STE_SIZE + 8]
             .copy_from_slice(&SMMU_STE_BYPASS_WORD0.to_le_bytes());

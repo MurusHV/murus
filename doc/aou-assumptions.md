@@ -246,11 +246,11 @@
 
 ## AOU-023 QEMU SMMUv3 模型边界与 program-then-lock 原型范围（M4）
 
-**假设**：QEMU 11.1.3 的 `iommu=smmuv3` 是功能子集：只有单一 MMIO 窗（0x09050000/0x20000），覆盖 PCIe root complex 而不覆盖 guest virtio-mmio；支持静态线性流表与 SMMUEN/STRTAB 编程，无 EL3/安全固件、无 MMIO 别名窗、无 power/clock/reset 控制寄存器。M4 原型对 service VM 的 host PCIe SID（0x8/0x10/0x18）配置为 bypass、其余 SID 为 abort，验证的是「shim 编程 + EL2 全量审计 + 锁定 + 写 fault」机制，不是 host PCIe DMA 隔离本身；Phase 2 真板必须重新枚举攻击面并落地完整 stage-2 转换。
+**假设**：QEMU 11.1.3 的 `iommu=smmuv3` 是功能子集：只有单一 MMIO 窗（0x09050000/0x20000），覆盖 PCIe root complex 而不覆盖 guest virtio-mmio；支持静态线性流表、SMMUEN/STRTAB 编程与 stage-2 转换，无 EL3/安全固件、无 MMIO 别名窗、无 power/clock/reset 控制寄存器。M4 原型对 service VM 的 host PCIe SID（0x8/0x10/0x18）生成 stage-2 STE：S2VTCR 与 40-bit PA、S2VMID=3、S2TTB 指向链接期固定在 0x4F100000 的 locked stage-2 root；未列出的 SID 仍为 abort。流表在 host 构建期生成，因此锁定后的 root 地址也必须构建期确定；EL2 在服务 VM 进入 locked stage-2 后沿用同一页表作为 SMMU S2 翻译表。QEMU 仍无 EL3/别名/power 通道，这些项显式记 N/A；Phase 2 真板必须重新枚举攻击面并验证硬件 SMMU 语义。
 
-**为什么选择**：QEMU 模型只用于验证五步时序与审计/锁定回归；bypass 流表确保 QEMU 下 host PCIe 设备仍可被 service Linux 枚举并用于 M4 数据面验证；但该流表不提供 host PCIe DMA 的 stage-2 隔离。QEMU 无 EL3/别名/power 通道，故这些项在原型中显式记 N/A 而非静默忽略。
+**为什么选择**：构建期把 S2TTB 固定到专用 64 KiB 段（`SMMU_STE_STAGE2_S2TTB = 0x4F10_0000`，链接脚本 `.stage2_locked`）才能与构建期流表一致；服务 VM 的 locked stage-2 同时服务 CPU 与 SMMU 的 host PCIe DMA。M4 端到端测试覆盖 stage-2 转换下的 host blk/net/serial 数据面；QEMU 无 EL3/别名/power 通道，故这些项显式记 N/A 而非静默忽略。
 
-**证据 ID**：`EVID-M4-SMMU-WINDOW`、`EVID-M4-SA003-1`、`EVID-M4-SA003-3`（`tools/test-m4.py normal|sa003`；`[smmu] enumerate channels: ... alias=N/A ... secure_el3=N/A ... power_clock_reset=N/A`）。
+**证据 ID**：`EVID-M4-SMMU-WINDOW`、`EVID-M4-SA003-1`、`EVID-M4-SA003-3`、`EVID-M4-S2-STE`（`tools/test-m4.py normal|sa003`；SID 0x8/0x10/0x18 STEs 为 S2；`[smmu] enumerate channels: ... alias=N/A ... secure_el3=N/A ... power_clock_reset=N/A`）。
 
 ---
 
@@ -276,7 +276,7 @@
 
 ## AOU-026 服务 VM 宿主 PCIe 数据面边界（M4）
 
-**假设**：QEMU 11.1.3 无 `vhost-vsock-pci`，M4 用 `virtio-blk-pci`（host ext2 disk）、`virtio-net-pci`（socket netdev）与 `virtio-serial-pci`+Unix chardev 作为 host-facing PCIe 设备示例；guest 前端仍是 virtio-mmio 经服务 VM 转发。host PCIe 设备由 service Linux 枚举并绑定 virtio-pci；服务 VM 用户态 `murus-service` 使用 host ext2 块设备、socket netdev、Unix chardev（作为 vsock 宿主桥等价物）实现后端。`make test-m4` 验证 ADAS rootfs 挂载及 net/vsock 端到端；QEMU 11.1.3 无 `vhost-vsock-pci` 的限制保留。host PCIe DMA 仍使用静态 bypass 流表（AOU-023），不是完整 SMMU 隔离。
+**假设**：QEMU 11.1.3 无 `vhost-vsock-pci`，M4 用 `virtio-blk-pci`（host ext2 disk）、`virtio-net-pci`（socket netdev）与 `virtio-serial-pci`+Unix chardev 作为 host-facing PCIe 设备示例；guest 前端仍是 virtio-mmio 经服务 VM 转发。host PCIe 设备由 service Linux 枚举并绑定 virtio-pci；服务 VM 用户态 `murus-service` 使用 host ext2 块设备、socket netdev、Unix chardev（作为 vsock 宿主桥等价物）实现后端。`make test-m4` 验证 ADAS rootfs 挂载及 net/vsock 端到端；QEMU 11.1.3 无 `vhost-vsock-pci` 的限制保留。host PCIe DMA 使用 AOU-023 的 stage-2 STE 与固定 locked stage-2 root。
 
 **为什么选择**：M4 的可验证范围聚焦 SMMU 五步与平台 PCIe 暴露，通过服务 VM 用户态后端完成 host 设备数据面，同时保留 QEMU 模型子集的明确限制；QEMU 11.1.3 的 `vhost-vsock-pci` 缺失使 vsock 宿主通道改用串行字符设备等价路径，并在文档中标注。
 

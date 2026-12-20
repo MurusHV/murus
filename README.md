@@ -188,13 +188,12 @@ tools/
 
 **M4 已知边界（如实记录）：**
 
-* 当前流表为静态 bypass：service 的 host PCIe SID（0x8/0x10/0x18）为 bypass，其余 SID 为 abort；SMMUv3 已完成编程与锁定，但尚未对 host PCIe DMA 做 stage-2 翻译/隔离（QEMU 11.1.3 模型功能子集，Phase 2 真板补全转换与攻击面枚举，见 AOU-023）；
+* host PCIe SID（0x8/0x10/0x18）使用 stage-2 STE：指向链接期固定在 0x4F100000 的 locked stage-2 root（S2VMID 3、40-bit PA），其余 SID 为 abort；构建期流表与锁定 root 地址一致。宿主 PCIe DMA 经服务 VM 的 stage-2 翻译，`make test-m4 normal` 覆盖 stage-2 下的 blk/net/serial 数据面；
 * 宿主数据面已通过 `make test-m4` 端到端验证：service Linux 绑定 host `virtio-blk-pci`/`virtio-net-pci`/`virtio-serial-pci`，ADAS virtio-net 经 socket netdev 连通、virtio-vsock 经串行 chardev 宿主桥连通、rootfs 挂载成功；QEMU 11.1.3 无 `vhost-vsock-pci`，使用等价串行通道；
-* 锁定后 SMMU MMIO 在服务 VM stage-2 为 `Access::None`（写/读均陷入 EL2 并作为 guest fault 记录），shim 的写探测由 EL2 捕获并验证状态未变；宿主 PCIe DMA 真正启用 stage-2 翻译/隔离仍需 Phase 2 真板工作（静态 bypass 的 QEMU 模型子集）。
+* 锁定后 SMMU MMIO 在服务 VM stage-2 为 `Access::None`（写/读均陷入 EL2 并作为 guest fault 记录），shim 的写探测由 EL2 捕获并验证状态未变；host PCIe DMA 已由 stage-2 STE 翻译，QEMU 模型与 Phase 2 真板的差异见 AOU-023；
 
 **已知缺口 / 后续（Phase 1 之后的真实缺口）：**
 
-* M4 流表仍为静态 bypass，host PCIe DMA 未做 stage-2 翻译/隔离（QEMU 模型子集，Phase 2 真板补全，见 AOU-023）；
 * M3 EL2 仍镜像 virtio feature/queue 寄存器以维护共享页（ADR-004 已知偏差，AOU-020）；
 * guest FP/SIMD 采用静态 1:1 绑定下直通（AOU-019），未做完整每 VM 上下文 save/restore；
 * `test-inject` 受本机 gdb Python 3.14 动态库缺失影响未复跑；CI 已配置 `test-inject`/nightly 路径。

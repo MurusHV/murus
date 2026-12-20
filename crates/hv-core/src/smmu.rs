@@ -16,14 +16,18 @@
 //! * **abort** — word 0 = [`crate::config::SMMU_STE_ABORT_WORD0`] (VALID=1,
 //!   CONFIG=0b000); an unknown stream ID must fault rather than bypass;
 //! * **bypass** — word 0 = [`crate::config::SMMU_STE_BYPASS_WORD0`] (VALID=1,
-//!   CONFIG=0b100); only host PCIe devices explicitly listed in the
-//!   configuration get this entry (they are the service VM's own devices).
+//!   CONFIG=0b100); used only by explicitly configured bypass devices;
+//! * **stage-2 translation** — word 0 = [`crate::config::SMMU_STE_STAGE2_WORD0`]
+//!   (VALID=1, CONFIG=0b110); word 2 carries S2VTCR/S2AA64/S2PTW/S2R/S2VMID and
+//!   word 3 points at the fixed locked stage-2 root
+//!   [`crate::config::SMMU_STE_STAGE2_S2TTB`].
 //!
-//! The remaining 7 words of each entry stay zero, which is the reset value for
-//! the fields we do not program.
+//! Words 4..7 stay zero. The configured devices are either bypass (no
+//! translation) or stage-2 translated; all other streams abort.
 
 use crate::config::{
-    PcieDevice, SMMU_MAX_STREAMS, SMMU_STE_BYPASS_WORD0, SMMU_STE_SIZE, SMMU_STREAM_TABLE_LOG2SIZE,
+    PcieDevice, SMMU_MAX_STREAMS, SMMU_STE_ABORT_WORD0, SMMU_STE_BYPASS_WORD0, SMMU_STE_SIZE,
+    SMMU_STE_STAGE2_S2TTB, SMMU_STE_STAGE2_VTCR, SMMU_STE_STAGE2_WORD0, SMMU_STREAM_TABLE_LOG2SIZE,
     SMMU_STREAM_TABLE_SIZE,
 };
 
@@ -229,11 +233,31 @@ pub fn fnv1a64(bytes: &[u8]) -> u64 {
     hash
 }
 
-/// Returns the expected stream table entry word 0 for `sid`.
+/// Returns the expected first four words of the stream table entry for `sid`.
 ///
-/// A stream ID listed as a bypass device yields
-/// [`SMMU_STE_BYPASS_WORD0`]; every other stream ID (including streams owned by
-/// a non-bypass device) yields [`crate::config::SMMU_STE_ABORT_WORD0`].
+/// A listed bypass device yields [`SMMU_STE_BYPASS_WORD0`]; a listed
+/// non-bypass device yields a stage-2 STE pointing at the locked service-VM
+/// stage-2 root ([`SMMU_STE_STAGE2_S2TTB`]). Every unlisted stream ID aborts.
+/// `s2_vmid` is the 16-bit VMID placed in the S2 STE (normally the owner
+/// VM's AArch64 VMID, index + 1).
+pub fn expected_entry(devices: &[PcieDevice], sid: usize, s2_vmid: u16) -> [u64; 4] {
+    for dev in devices {
+        if dev.rid as usize == sid {
+            if dev.bypass {
+                return [SMMU_STE_BYPASS_WORD0, 0, 0, 0];
+            }
+            let word2 = ((SMMU_STE_STAGE2_VTCR & 0x7_FFFF) << 32)
+                | (1 << 51)  // S2AA64
+                | (1 << 54)  // S2PTW
+                | (1 << 58)  // S2R
+                | (u64::from(s2_vmid) & 0xFFFF);
+            return [SMMU_STE_STAGE2_WORD0, 0, word2, SMMU_STE_STAGE2_S2TTB];
+        }
+    }
+    [SMMU_STE_ABORT_WORD0, 0, 0, 0]
+}
+
+/// Returns the expected stream table entry word 0 for `sid`.
 ///
 /// # Examples
 ///
@@ -242,20 +266,11 @@ pub fn fnv1a64(bytes: &[u8]) -> u64 {
 /// use murus_hv_core::smmu::expected_word0;
 /// use murus_hv_core::config::{SMMU_STE_ABORT_WORD0, SMMU_STE_BYPASS_WORD0};
 /// let devices = [PcieDevice { name: "blk", rid: 0x8, bypass: true }];
-/// assert_eq!(expected_word0(&devices, 0x8), SMMU_STE_BYPASS_WORD0);
-/// assert_eq!(expected_word0(&devices, 0x9), SMMU_STE_ABORT_WORD0);
+/// assert_eq!(expected_word0(&devices, 0x8, 3), SMMU_STE_BYPASS_WORD0);
+/// assert_eq!(expected_word0(&devices, 0x9, 3), SMMU_STE_ABORT_WORD0);
 /// ```
-pub fn expected_word0(devices: &[PcieDevice], sid: usize) -> u64 {
-    for dev in devices {
-        if dev.rid as usize == sid {
-            return if dev.bypass {
-                SMMU_STE_BYPASS_WORD0
-            } else {
-                crate::config::SMMU_STE_ABORT_WORD0
-            };
-        }
-    }
-    crate::config::SMMU_STE_ABORT_WORD0
+pub fn expected_word0(devices: &[PcieDevice], sid: usize, s2_vmid: u16) -> u64 {
+    expected_entry(devices, sid, s2_vmid)[0]
 }
 
 /// Checks that `table` is exactly the stream table described by the config.
@@ -268,6 +283,7 @@ pub fn validate_stream_table(
     log2size: u8,
     hash: u64,
     devices: &[PcieDevice],
+    s2_vmid: u16,
 ) -> Result<(), &'static str> {
     if table.len() != SMMU_STREAM_TABLE_SIZE {
         return Err("stream table length");
@@ -294,20 +310,24 @@ pub fn validate_stream_table(
     }
     for sid in 0..SMMU_MAX_STREAMS {
         let base = sid * SMMU_STE_SIZE;
-        let word0 = u64::from_le_bytes([
-            table[base],
-            table[base + 1],
-            table[base + 2],
-            table[base + 3],
-            table[base + 4],
-            table[base + 5],
-            table[base + 6],
-            table[base + 7],
-        ]);
-        if word0 != expected_word0(devices, sid) {
-            return Err("stream table entry mismatch");
+        let expected = expected_entry(devices, sid, s2_vmid);
+        for (word, value) in expected.iter().enumerate() {
+            let start = base + word * 8;
+            let actual = u64::from_le_bytes([
+                table[start],
+                table[start + 1],
+                table[start + 2],
+                table[start + 3],
+                table[start + 4],
+                table[start + 5],
+                table[start + 6],
+                table[start + 7],
+            ]);
+            if actual != *value {
+                return Err("stream table entry mismatch");
+            }
         }
-        for &byte in &table[base + 8..base + SMMU_STE_SIZE] {
+        for &byte in &table[base + 32..base + SMMU_STE_SIZE] {
             if byte != 0 {
                 return Err("stream table entry word mismatch");
             }
@@ -324,9 +344,11 @@ mod tests {
     fn table_with(devices: &[PcieDevice]) -> Vec<u8> {
         let mut table = vec![0u8; SMMU_STREAM_TABLE_SIZE];
         for sid in 0..SMMU_MAX_STREAMS {
-            let word0 = expected_word0(devices, sid);
-            table[sid * SMMU_STE_SIZE..sid * SMMU_STE_SIZE + 8]
-                .copy_from_slice(&word0.to_le_bytes());
+            let entry = expected_entry(devices, sid, 3);
+            for (word, value) in entry.iter().enumerate() {
+                let start = sid * SMMU_STE_SIZE + word * 8;
+                table[start..start + 8].copy_from_slice(&value.to_le_bytes());
+            }
         }
         table
     }
@@ -361,13 +383,14 @@ mod tests {
             &table,
             SMMU_STREAM_TABLE_LOG2SIZE,
             fnv1a64(&table),
-            &devices
+            &devices,
+            3
         )
         .is_ok());
-        assert_eq!(expected_word0(&devices, 0x8), SMMU_STE_BYPASS_WORD0);
-        assert_eq!(expected_word0(&devices, 0x9), SMMU_STE_ABORT_WORD0);
-        assert_eq!(expected_word0(&devices, 0x10), SMMU_STE_BYPASS_WORD0);
-        assert_eq!(expected_word0(&devices, 0x18), SMMU_STE_BYPASS_WORD0);
+        assert_eq!(expected_word0(&devices, 0x8, 3), SMMU_STE_BYPASS_WORD0);
+        assert_eq!(expected_word0(&devices, 0x9, 3), SMMU_STE_ABORT_WORD0);
+        assert_eq!(expected_word0(&devices, 0x10, 3), SMMU_STE_BYPASS_WORD0);
+        assert_eq!(expected_word0(&devices, 0x18, 3), SMMU_STE_BYPASS_WORD0);
     }
 
     #[test]
@@ -379,16 +402,16 @@ mod tests {
         }];
         let mut table = table_with(&devices);
         let hash = fnv1a64(&table);
-        assert!(validate_stream_table(&table, 6, hash, &devices).is_ok());
+        assert!(validate_stream_table(&table, 6, hash, &devices, 3).is_ok());
 
         // Corrupt an entry that must abort (SA-003-1 style unauthorized STE):
         // the cached hash catches it.
         let off = 0x20 * SMMU_STE_SIZE;
         table[off..off + 8].copy_from_slice(&SMMU_STE_BYPASS_WORD0.to_le_bytes());
-        assert!(validate_stream_table(&table, 6, hash, &devices).is_err());
+        assert!(validate_stream_table(&table, 6, hash, &devices, 3).is_err());
         // Even with a matching hash, the semantic entry check rejects it.
         let new_hash = fnv1a64(&table);
-        assert!(validate_stream_table(&table, 6, new_hash, &devices).is_err());
+        assert!(validate_stream_table(&table, 6, new_hash, &devices, 3).is_err());
     }
 
     #[test]
@@ -399,6 +422,37 @@ mod tests {
             bypass: true,
         }];
         let table = table_with(&devices);
-        assert!(validate_stream_table(&table, 6, fnv1a64(&table), &devices).is_err());
+        assert!(validate_stream_table(&table, 6, fnv1a64(&table), &devices, 3).is_err());
+    }
+
+    #[test]
+    fn stage2_entry_points_to_locked_root() {
+        use crate::config::{
+            SMMU_STE_ABORT_WORD0, SMMU_STE_STAGE2_S2TTB, SMMU_STE_STAGE2_VTCR,
+            SMMU_STE_STAGE2_WORD0,
+        };
+        let devices = [PcieDevice {
+            name: "blk",
+            rid: 0x8,
+            bypass: false,
+        }];
+        let entry = expected_entry(&devices, 0x8, 3);
+        assert_eq!(entry[0], SMMU_STE_STAGE2_WORD0);
+        assert_eq!(entry[1], 0);
+        assert_eq!(
+            entry[2],
+            ((SMMU_STE_STAGE2_VTCR & 0x7_FFFF) << 32) | (1 << 51) | (1 << 54) | (1 << 58) | 3
+        );
+        assert_eq!(entry[3], SMMU_STE_STAGE2_S2TTB);
+        assert_eq!(expected_entry(&devices, 0x9, 3)[0], SMMU_STE_ABORT_WORD0);
+        let table = table_with(&devices);
+        assert!(validate_stream_table(
+            &table,
+            SMMU_STREAM_TABLE_LOG2SIZE,
+            fnv1a64(&table),
+            &devices,
+            3
+        )
+        .is_ok());
     }
 }
