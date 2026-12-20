@@ -92,9 +92,11 @@ const VTCR_EL2_SH0: u64 = 0b11 << 12;
 /// TG0 = 0b00 (4 KB granule).
 const VTCR_EL2_TG0: u64 = 0b00 << 14;
 /// PS = 0b000 (32-bit physical address; 2 GB RAM is sufficient).
-const VTCR_EL2_PS: u64 = 0b000 << 16;
+// 40-bit stage-2 output address (Cortex-A72 maximum): host PCIe ECAM and
+// 64-bit MMIO live above 4 GiB, so the old 32-bit PA limit cannot address them.
+const VTCR_EL2_PS: u64 = 0b010 << 16;
 
-/// VTCR_EL2 initial value: `0x3560` (HA=0, HD=0: AF is pinned to 1 by software).
+/// VTCR_EL2 initial value: `0x23560` (PS=40-bit, HA=0, HD=0: AF is pinned to 1 by software).
 ///
 /// Note: `VTCR_EL2.DS` (bit 32) is part of FEAT_LPA2 and is RES0 on Cortex-A72;
 /// it is intentionally left 0. Even where FEAT_LPA2 exists, `DS` only affects

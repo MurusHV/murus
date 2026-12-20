@@ -1315,6 +1315,8 @@ unsafe fn smmu_config_done(core: usize, ctx: *mut GuestContext) {
     let window_ticks = p
         .read_cntpct()
         .wrapping_sub(SMMU_WINDOW_START.load(Ordering::SeqCst));
+    // Debug: dump the locked stage-2 descriptors for the ECAM, 32-bit MMIO
+    // and SMMU windows so we can verify the post-lock table contents.
     let stored = unsafe { &mut *core::ptr::addr_of_mut!(SMMU_LOCKED_REGS) };
     *stored = regs;
     SMMU_LOCKED.store(true, Ordering::SeqCst);
