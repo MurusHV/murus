@@ -112,25 +112,41 @@ jobs:
       - name: Assert integration output
         run: |
           set -euo pipefail
-          grep -q "running at EL2" /tmp/test-run.log
-          grep -q "\[switch 1[01]\]" /tmp/test-run.log
-          grep -q "vms=3" /tmp/test-run.log
-          grep -q "vm=0 vcpu=0 counter=" /tmp/test-run.log
-          grep -q "vm=1 vcpu=0 counter=" /tmp/test-run.log
-          grep -q "vm=2 vcpu=0 counter=" /tmp/test-run.log
-          grep -q "TEST PASS" /tmp/test-run.log
-          grep -q "\[vgic maint\]" /tmp/test-run.log
-          grep -q "core=0 vm=" /tmp/test-run.log
-          grep -q "core=1 vm=" /tmp/test-run.log
-          grep -q "core=2 vm=" /tmp/test-run.log
+          fail=0
+          check() {
+            if ! grep -q "$1" "$2"; then
+              echo "::error::missing pattern '$1' in $2"
+              fail=1
+            fi
+          }
+          check "running at EL2" /tmp/test-run.log
+          check "\[switch 1[01]\]" /tmp/test-run.log
+          check "vms=3" /tmp/test-run.log
+          check "vm=0 vcpu=0 counter=" /tmp/test-run.log
+          check "vm=1 vcpu=0 counter=" /tmp/test-run.log
+          check "vm=2 vcpu=0 counter=" /tmp/test-run.log
+          check "TEST PASS" /tmp/test-run.log
+          check "\[vgic maint\]" /tmp/test-run.log
+          check "core=0 vm=" /tmp/test-run.log
+          check "core=1 vm=" /tmp/test-run.log
+          check "core=2 vm=" /tmp/test-run.log
           for vm in instrument adas service; do
-            grep -aq "\[$vm\] psci" target/murus-vm-uart.log
-            grep -aq "\[$vm\] smc" target/murus-vm-uart.log
-            grep -aq "\[$vm\] guest" target/murus-vm-uart.log
-            grep -aq "\[$vm\] vtimer" target/murus-vm-uart.log
+            for key in psci smc guest vtimer; do
+              if ! grep -aq "\[$vm\] $key" target/murus-vm-uart.log; then
+                echo "::error::missing UART pattern '$vm/$key' in target/murus-vm-uart.log"
+                fail=1
+              fi
+            done
           done
           if grep -qiE "panic|unexpected sync trap|abort|guest fault|all VMs halted" /tmp/test-run.log; then
-            echo "unexpected panic/trap/fault output" >&2
+            echo "::error::unexpected panic/trap/fault output in /tmp/test-run.log"
+            fail=1
+          fi
+          if [ "$fail" -ne 0 ]; then
+            echo "--- test-run.log tail ---"
+            tail -60 /tmp/test-run.log || true
+            echo "--- murus-vm-uart.log tail ---"
+            tail -60 target/murus-vm-uart.log || true
             exit 1
           fi
           awk '
@@ -364,9 +380,13 @@ jobs:
       - name: Build guest artifacts (kernel, BusyBox, initramfs, rootfs)
         working-directory: ${{ github.workspace }}
         run: |
-          out=$(./guests/scripts/build-all.sh 2>&1) || {
-            printf '%s\n' "$out" | tail -40
-            printf '%s\n' "$out" | grep -E 'error:|fatal error|Error|No such file|not found|failed' | tail -10 | while IFS= read -r line; do echo "::error::$line"; done
+          export PATH="/opt/musl/bin:$PATH"
+          echo "guests HEAD: $(git -C guests rev-parse --short HEAD)"
+          echo "musl gcc: $(command -v aarch64-linux-musl-gcc || echo MISSING)"
+          echo "musl CBQ header: $(grep -c TC_CBQ_MAXPRIO /opt/alpine-musl/usr/include/linux/pkt_sched.h 2>/dev/null || true)"
+          out=$(MUSL_BIN=/opt/musl/bin USER_CROSS_COMPILE=aarch64-linux-musl- ./guests/scripts/build-all.sh 2>&1) || {
+            printf '%s\n' "$out" | tail -50
+            printf '%s\n' "$out" | grep -E 'error:|fatal error|Error|No such file|not found|failed|build-all:|build-busybox:|CROSS_COMPILE|guests HEAD' | tail -15 | while IFS= read -r line; do echo "::error::$line"; done
             exit 1
           }
           printf '%s\n' "$out"
@@ -444,9 +464,13 @@ jobs:
       - name: Build guest artifacts (kernel, BusyBox, initramfs, rootfs)
         working-directory: ${{ github.workspace }}
         run: |
-          out=$(./guests/scripts/build-all.sh 2>&1) || {
-            printf '%s\n' "$out" | tail -40
-            printf '%s\n' "$out" | grep -E 'error:|fatal error|Error|No such file|not found|failed' | tail -10 | while IFS= read -r line; do echo "::error::$line"; done
+          export PATH="/opt/musl/bin:$PATH"
+          echo "guests HEAD: $(git -C guests rev-parse --short HEAD)"
+          echo "musl gcc: $(command -v aarch64-linux-musl-gcc || echo MISSING)"
+          echo "musl CBQ header: $(grep -c TC_CBQ_MAXPRIO /opt/alpine-musl/usr/include/linux/pkt_sched.h 2>/dev/null || true)"
+          out=$(MUSL_BIN=/opt/musl/bin USER_CROSS_COMPILE=aarch64-linux-musl- ./guests/scripts/build-all.sh 2>&1) || {
+            printf '%s\n' "$out" | tail -50
+            printf '%s\n' "$out" | grep -E 'error:|fatal error|Error|No such file|not found|failed|build-all:|build-busybox:|CROSS_COMPILE|guests HEAD' | tail -15 | while IFS= read -r line; do echo "::error::$line"; done
             exit 1
           }
           printf '%s\n' "$out"
