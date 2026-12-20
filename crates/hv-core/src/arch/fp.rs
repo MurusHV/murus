@@ -50,22 +50,31 @@ pub(crate) fn helper_code_pa() -> u64 {
     core::ptr::addr_of!(FP_HELPER_PAGE.0) as u64
 }
 
+/// # Safety
+/// `vm` must be a valid configured VM index; the returned symbolic address is
+/// only used for stage-2 installation on the primary core.
 pub(crate) unsafe fn state_page_pa(vm: usize) -> u64 {
     unsafe { core::ptr::addr_of!(FP_STATES[vm]) as u64 }
 }
 
+/// # Safety
+/// `vm` must be a valid configured VM index; the returned symbolic address is
+/// only used for stage-2 installation on the primary core.
 pub(crate) unsafe fn scratch_page_pa(vm: usize) -> u64 {
     unsafe { core::ptr::addr_of!(FP_SCRATCH[vm]) as u64 }
 }
 
-pub(crate) fn state_slot_ipa(vm: usize, vcpu: u8) -> u64 {
-    STATE_IPA + vm as u64 * 0 + vcpu as u64 * STATE_SIZE as u64
+pub(crate) fn state_slot_ipa(_vm: usize, vcpu: u8) -> u64 {
+    STATE_IPA + vcpu as u64 * STATE_SIZE as u64
 }
 
-pub(crate) fn scratch_ipa(vm: usize) -> u64 {
-    SCRATCH_IPA + (vm as u64) * 0
+pub(crate) fn scratch_ipa(_vm: usize) -> u64 {
+    SCRATCH_IPA
 }
 
+/// # Safety
+/// `core` must name a live physical core; the helper state table is only
+/// touched by that core before/after vCPU switches.
 pub(crate) unsafe fn active(core: usize) -> Option<(usize, u8)> {
     let v = FP_ACTIVE[core].load(Ordering::Acquire);
     if v == INVALID {
@@ -75,10 +84,14 @@ pub(crate) unsafe fn active(core: usize) -> Option<(usize, u8)> {
     }
 }
 
+/// # Safety
+/// `core` must name the current physical core and `vm`/`vcpu` a valid vCPU.
 pub(crate) unsafe fn set_active(core: usize, vm: usize, vcpu: u8) {
     FP_ACTIVE[core].store(pack(vm, vcpu), Ordering::Release);
 }
 
+/// # Safety
+/// `core` must name the current physical core.
 pub(crate) unsafe fn invalidate(core: usize) {
     FP_ACTIVE[core].store(INVALID, Ordering::Release);
 }
@@ -103,11 +116,17 @@ pub(crate) fn take_pending(core: usize) -> Option<(usize, u8, usize, bool)> {
     ))
 }
 
+/// # Safety
+/// `core` must be a valid physical core and the returned context is only
+/// entered while its stage-2 mapping and HVC #5 path are installed.
 pub(crate) unsafe fn helper_ctx(core: usize) -> *mut GuestContext {
     unsafe { FP_HELPER_CTX[core].as_mut_ptr() }
 }
 
 /// Copies one vCPU's saved state into `dst_scratch` using integer loads/stores.
+/// # Safety
+/// `dst_scratch`, `src_vm` and `src_vcpu` must be valid indices; the caller
+/// must not run concurrently with another access to the same state pages.
 pub(crate) unsafe fn copy_state_to_scratch(
     dst_scratch: usize,
     src_vm: usize,
@@ -130,6 +149,8 @@ pub(crate) unsafe fn copy_state_to_scratch(
     }
 }
 
+/// # Safety
+/// `vm` must be a configured VM index and no vCPU of that VM may be running.
 pub(crate) unsafe fn zero_state(vm: usize) {
     unsafe {
         let p = core::ptr::addr_of_mut!(FP_STATES[vm]) as *mut u8;
@@ -139,6 +160,9 @@ pub(crate) unsafe fn zero_state(vm: usize) {
     }
 }
 
+/// # Safety
+/// `vm` must be a configured VM index and the scratch page must not be in use
+/// by the EL1 FP helper on any core.
 pub(crate) unsafe fn clear_scratch(vm: usize) {
     unsafe {
         let p = core::ptr::addr_of_mut!(FP_SCRATCH[vm]) as *mut u8;

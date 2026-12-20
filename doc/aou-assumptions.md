@@ -208,7 +208,7 @@
 
 **假设**：M3 Linux guest 的 EL1/EL0 直接使用 FP/SIMD；hypervisor 将 `CPTR_EL2.TFP/TZ` 置 0（`CPTR_EL2_INIT = 0`），不再对 guest FP 访问做 deny-and-hide。EL2 自身仍不执行任何 FP/SIMD 指令（`tools/fp-audit.sh` 0 命中）。当前每个物理核只运行一个 VM（或同一 VM 的 vCPU），因此无需在 VM 间保存/恢复 V0–V31/FPCR/FPSR；一旦启用跨核迁移、多 VM 分时共享同一核或 vCPU 调度，必须补完整 FP 上下文保存/恢复后才能继续依赖本假设。
 
-**为什么选择**：Linux 内核与用户态（busybox/net tools/vsock 测试）需要 FP/SIMD；M3 的静态 1:1 绑定下物理核的 FP 状态天然属于唯一 VM。与 M1 的 deny-and-hide 相比，本策略放宽了 guest 能力，但仍保持 EL2 不碰 FP 的硬门禁。**这不是完整虚拟化 FP 上下文的验收**；M4/M5 多 VM/TDM 前必须重新评估。
+**为什么选择**：Linux 内核与用户态（busybox/net tools/vsock 测试）需要 FP/SIMD；M3 的静态 1:1 绑定下物理核的 FP 状态天然属于唯一 VM。与 M1 的 deny-and-hide 相比，本策略放宽了 guest 能力，但仍保持 EL2 不碰 FP 的硬门禁。**这不是完整虚拟化 FP 上下文的验收**；M4 多 VM 静态配置仍沿用直接 FP，M5 TDM 切换 vCPU 时由 AOU-029 的 EL1 helper 保存/恢复上下文。
 
 **证据 ID**：`EVID-M3-FP-DIRECT`（M3：`tools/fp-audit.sh` 0 命中；Linux guest 正常运行；`make test-m3` PASS）
 
@@ -216,7 +216,7 @@
 
 ## AOU-020 virtio 共享寄存器页的所有权与 Device 属性（M3）
 
-**假设**：每个 virtio-mmio 设备共享页在 owner stage-2 无直接访问（每次 load/store 都 trap 到 EL2）、在服务 VM canonical 视图可写、在服务 VM alias 视图只读，其余 VM 不映射；三处均为 Device-nGnRnE。`config::virtio_stage2_attributes(service, alias)` 是主机侧静态断言入口（owner=(None,Device)、service canonical=(ReadWrite,Device)、service alias=(ReadOnly,Device)），`boot.rs` 用其构建 stage-2。EL2 对 owner 的读写都做指令级模拟（`ESR_EL2.ISV`）：写应用回共享页，读从共享页返回值，因此 owner 不存在直接读取的寄存器页；服务 VM 通过 alias 写 `InterruptStatus` 触发 owner IRQ。feature/queue shadow 仍由 EL2 在陷入路径内镜像，供 M3 服务 VM 后端使用（ADR-004 实现备注仍记录该最小实现的已知偏差）。
+**假设**：每个 virtio-mmio 设备共享页在 owner stage-2 无直接访问（每次 load/store 都 trap 到 EL2）、在服务 VM canonical 视图可写、在服务 VM alias 视图只读，其余 VM 不映射；三处均为 Device-nGnRnE。`config::virtio_stage2_attributes(service, alias)` 是主机侧静态断言入口（owner=(None,Device)、service canonical=(ReadWrite,Device)、service alias=(ReadOnly,Device)），`boot.rs` 用其构建 stage-2。EL2 对 owner 的读写都做指令级模拟（`ESR_EL2.ISV`）：写应用回共享页，读从共享页返回值，因此 owner 不存在直接读取的寄存器页；服务 VM 通过 alias 写 `InterruptStatus` 触发 owner IRQ。EL2 只转发原始寄存器写并通过服务 mailbox 通知服务 VM；feature/queue 语义、队列配置与每队列视图由服务 VM 维护（ADR-004 的 M3 实现偏差已消除）。
 
 **为什么选择**：满足 SA-004-1/3 的权限与 cache/ordering 要求，同时让 Linux virtio 驱动在无 host PCIe/SMMU 的 M3 能用标准 virtio-mmio 启动。
 
@@ -300,3 +300,14 @@
 **假设**：Phase 1 的 TDM 实际分配、抖动、退出与注入延迟均在 QEMU TCG（本机 Darwin x86_64、QEMU 11.1.3）测得；TCG 定时器粒度与主机调度使实测值显著大于配置预算。该数字只证明机制可观测与预算装载，不作为硬实时/真板性能结论。
 
 **为什么成立**：prompt-phase1 明确 TCG 下只记录实测值；M5 报告标注「占位 guest 测得」并给出环境。**证据**：`doc/m5-tdm-report.md`、`tools/test-m5.py tdm`、`tdm_measure` 日志。**失效后果**：若把它作为实时性承诺会误导 Phase 2；Phase 2 必须在真板复测。
+
+
+---
+
+## AOU-029 M5 TDM vCPU 切换的 EL1 FP 上下文 helper（M5）
+
+**假设**：启用 TDM 且同一物理核复用多个 vCPU 时，hypervisor 通过 EL1 helper（`arch/fp.rs` + `fp_helper.bin`）保存/恢复 `q0–q31`、`FPCR`、`FPSR`；helper 以 EL1 权限在映射的 scratch/状态页上执行，EL2 只用 `HVC #5` 处理请求并返回，不包含任何 FP/SIMD 指令。M4 静态独占配置继续直接放行 FP（AOU-019），不启用 helper。`fp-audit` 仍为 0，`tools/test-m5.py` 的 TDM 测试覆盖 vCPU 切换。
+
+**为什么选择**：EL2 禁止 FP 是项目硬门禁；把 FP 保存/恢复下沉到 EL1 helper 能在不引入 EL2 FP 指令的前提下满足 M5 的 vCPU 分时复用，同时保持 M4 的静态 1:1 路径。helper 的代码/状态页由 host 构建期静态链接，不解析 guest 数据。
+
+**证据 ID**：`EVID-M5-FP`（`arch/fp.rs`、`fp_helper.bin`、`fp-audit` 0 命中、`make test-m5` PASS）。

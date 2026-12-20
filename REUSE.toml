@@ -8,3 +8,9 @@ path = "Cargo.lock"
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 Murus contributors"
 SPDX-License-Identifier = "Apache-2.0"
+
+[[annotations]]
+path = "crates/hv-core/src/fp_helper.bin"
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 Murus contributors"
+SPDX-License-Identifier = "Apache-2.0"

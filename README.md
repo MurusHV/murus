@@ -91,7 +91,7 @@ CI（[`.github/workflows/ci.yml`](./.github/workflows/ci.yml)）与本机命令�
 | 集成测试 | `make test-run` | `TEST PASS (switches = 12)`，3 个 VM 的日志标签均出现，QEMU 退出码 0 |
 | 故障注入回归 | `make test-inject` | `guest fault` + `TEST FAIL (vm halted = 0x1…)`，QEMU 退出码 4 |
 | 许可证/依赖策略 | `cargo deny check`（[`deny.toml`](./deny.toml)） | advisories/bans/licenses/sources 全 ok |
-| unsafe 落点清单 | `python3 tools/unsafe_check.py` | 源码扫描落点与 [`tools/unsafe-inventory.tsv`](./tools/unsafe-inventory.tsv) 集合相等（当前 238 处） |
+| unsafe 落点清单 | `python3 tools/unsafe_check.py` | 源码扫描落点与 [`tools/unsafe-inventory.tsv`](./tools/unsafe-inventory.tsv) 集合相等（当前 265 处） |
 | unsafe 圈禁 | `cargo geiger --manifest-path "$PWD/crates/guest-stub/Cargo.toml" --output-format Json` | 递归取全部 `forbids_unsafe` 均为 `true` |
 | 许可合规 | `python3 -m reuse lint` | 全部文件带 SPDX 头与版权信息，rc=0 |
 
@@ -149,7 +149,7 @@ tools/
 * 配置驱动的 VM 数/分区/调度器（不再硬编码双 VM 或 `VM0/VM1` 分区常量）；默认 3 个 VM 的 QEMU 集成测试与日志标签断言；
 * 每 VM 独立虚拟 PL011（MMIO trap 模拟，TX + 控制寄存器最小集）与共享 UART1 后端，输出前加配置声明的 VM 标签；hypervisor 自身日志走 UART0/stdio；
 * guest 入口描述符（magic/vm_index/counter/ipc/virtual UART/stack）；stub 通过虚拟 PL011 打印；
-* FP/SIMD 策略：M1 采用 deny-and-hide（AOU-013，现 retired），M3 起按 AOU-019 允许 Linux guest 直接使用 FP/SIMD，EL2 仍保持 fp-audit 0 命中；hypervisor 级真实 `PSCI SYSTEM_OFF/RESET` 退出路径，semihosting 仅用于 `test-run` 的确定性 `TEST PASS`；
+* FP/SIMD 策略：M1 采用 deny-and-hide（AOU-013，现 retired），M3/M4 静态 1:1 绑定按 AOU-019 直接放行；M5 TDM vCPU 分时由 EL1 FP helper 保存/恢复 `q0–q31`/`FPCR`/`FPSR`（AOU-029），EL2 始终保持 fp-audit 0 命中；hypervisor 级真实 `PSCI SYSTEM_OFF/RESET` 退出路径，semihosting 仅用于 `test-run` 的确定性 `TEST PASS`；
 * 故障隔离、切换计数、`test-inject` 回归与全部既有质量门禁继续通过。
 
 **M2 已实现：**
@@ -185,7 +185,7 @@ tools/
 * PCIe FDT 节点仅在锁定后的 service Linux DT 中出现（3 个 ranges、7 cells/window）；guest DT 不含 SMMU 节点或 iommu-map；host PCIe legacy INTx 映射 SPI 35..38；
 * `tools/test-m4.py normal`（五步、锁定后写 fault、shim→Linux 顺序、service Linux PCIe 枚举/绑定、host virtio-blk 出 `[vda]`）与 `sa003`（注入越权流表项，审计捕获并拒绝锁定）；Makefile `test-m4`/`test-m4-sa003`、CI `m4-end-to-end` job；
 * 宿主数据面：`service-vm/daemon/murus-service.c` 通过 host ext2 块设备、socket netdev、Unix chardev（作为 vsock 宿主桥等价物）提供后端；`make test-m4` 验证 ADAS rootfs 挂载、net/vsock 端到端、host blk/net/serial 枚举；virtio feature 与控制队列（MAC、MTU、FLUSH/CONFIG_WCE/DISCARD/WRITE_ZEROS）已补齐最小需求。
-* 文档：AOU-023..026、ADR-003 M4 实现备注、NOTES §8、E1 计数 89 段（25 doctest + 64 降级）、unsafe 清单 238 处。
+* 文档：AOU-023..026、ADR-003 M4 实现备注、NOTES §8、E1 计数 89 段（25 doctest + 64 降级）、unsafe 清单 265 处。
 
 **M4 已知边界（如实记录）：**
 
@@ -195,8 +195,7 @@ tools/
 
 **已知缺口 / 后续（Phase 1 之后的真实缺口）：**
 
-* M3 EL2 仍镜像 virtio feature/queue 寄存器以维护共享页（ADR-004 已知偏差，AOU-020）；
-* guest FP/SIMD 采用静态 1:1 绑定下直通（AOU-019），未做完整每 VM 上下文 save/restore；
+* QEMU 11.1.3 的 SMMUv3 模型仅覆盖 Phase 1 所需的静态流表/stage-2 子集，Phase 2 真板必须重新枚举 EL3/别名/power 通道（AOU-023、AOU-026）；
 * `test-inject` 受本机 gdb Python 3.14 动态库缺失影响未复跑；CI 已配置 `test-inject`/nightly 路径。
 
 ## 文档

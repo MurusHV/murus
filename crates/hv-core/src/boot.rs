@@ -1790,14 +1790,22 @@ pub unsafe extern "C" fn hv_sync_handler(ctx: *mut GuestContext) -> ! {
                     arch::context::restore_and_eret(ctx);
                 }
                 // hvc #2 = SMMU_SYNC (M4): audit + lock, return to the shim.
-                2 if platform().config().smmu.is_some_and(|s| s.owner_vm as usize == current.index()) => {
+                2 if platform()
+                    .config()
+                    .smmu
+                    .is_some_and(|s| s.owner_vm as usize == current.index()) =>
+                {
                     smmu_config_done(core, ctx);
                     el2_nesting_leave();
                     arch::context::restore_sysregs(&*ctx);
                     arch::context::restore_and_eret(ctx);
                 }
                 // hvc #3 = SHIM_FAILURE (M4): report and terminate.
-                3 if platform().config().smmu.is_some_and(|s| s.owner_vm as usize == current.index()) => {
+                3 if platform()
+                    .config()
+                    .smmu
+                    .is_some_and(|s| s.owner_vm as usize == current.index()) =>
+                {
                     let p = platform();
                     let arg = (*ctx).x[0];
                     p.puts("[smmu] shim failure x0=");

@@ -71,6 +71,9 @@ pub const fn virtio_alias_base(reg_base: u64) -> u64 {
 /// service 可写、alias 只读三种组合；QEMU 映射由 `tools/test-m3.py` 验证。
 pub const fn virtio_stage2_attributes(service: bool, alias: bool) -> (Access, bool) {
     let access = if !service {
+        // Owner frontends have no direct mapping: every load and store traps
+        // and is forwarded through the service mailbox. The backend keeps the
+        // canonical and notification-alias views.
         Access::None
     } else if !alias {
         Access::ReadWrite

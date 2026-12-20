@@ -16,8 +16,8 @@
 
 ## Phase 1 遗留/已知偏差
 
-- [ ] FP/SIMD 完整 per-VM save/restore 或 TFP 懒保存方案，与 `fp-audit` 门禁的取舍；当前 AOU-019 依赖 1:1 静态绑定。
-- [ ] virtio-mmio 寄存器语义下沉：消除 EL2 对 feature/queue 的镜像（ADR-004 偏差）；改为服务 VM 侧语义或异步共享页协议。
+- [x] FP/SIMD 上下文：M4 静态 1:1 直接放行（AOU-019），M5 TDM 通过 EL1 helper 保存/恢复（AOU-029）；`fp-audit` 保持 0。
+- [x] virtio-mmio 寄存器语义下沉：owner 读写全 trap，feature/queue/每队列视图由服务 VM 维护（ADR-004 偏差已消除）。
 - [ ] 服务 VM 后端故障恢复（除停机 drop 外）、backend 重启/恢复与审计。
 - [ ] vGIC 优先级/抢占、SPI/SGI 注入、虚拟 UART 中断、完整嵌套/异常路径。
 - [ ] M4 QEMU PCIe 宿主设备（NIC/blk/vsock）完整端到端与宿主通信的复核；QEMU SMMU 模型仅功能子集。

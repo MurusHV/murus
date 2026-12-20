@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Murus contributors
+// SPDX-License-Identifier: Apache-2.0
 // EL1 FP/SIMD context helper, entered by EL2 without executing FP itself.
 // x0 = outgoing state IPA, x1 = scratch (restored state) IPA.
     .section .text

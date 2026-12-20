@@ -18,8 +18,8 @@
 
 ## 已知偏差（已在 AOU/ADR 记录）
 
-- **FP/SIMD**：guest 直通，未实现每 VM 的完整向量寄存器 save/restore；依赖 1:1 静态绑定前提（AOU-019）。Linux guest 稳定运行，`fp-audit` 仍要求 EL2 自身 0 条 FP/SIMD 指令。
-- **virtio 寄存器语义**：EL2 仍镜像 feature/queue 寄存器以维持 M3 最小转发链（ADR-004 实现备注）；M4 未改变 virtio-mmio 边界。
+- **FP/SIMD**：guest 直通；M4 静态 1:1 绑定直接放行（AOU-019），M5 TDM vCPU 分时由 EL1 helper 保存/恢复 `q0–q31`/`FPCR`/`FPSR`（AOU-029）。`fp-audit` 仍要求 EL2 自身 0 条 FP/SIMD 指令。
+- **virtio 寄存器语义**：owner 读写全部触发 EL2，EL2 只转发原始寄存器写并通过服务 mailbox 通知服务 VM；feature/queue/每队列视图语义由服务 VM 维护（ADR-004 的 M3 实现偏差已消除）。
 - **QEMU TCG 时间**：TDM/中断延迟数字只作指示性测量，见 M5 报告；不作为真板实时性结论。
 - **gdb 测试**：本机 `make test-inject` 受 aarch64 gdb Python 3.14 动态库缺失影响，CI 使用 Linux runner；CI 门禁保留。
 

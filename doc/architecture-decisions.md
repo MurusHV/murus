@@ -60,7 +60,7 @@
 + **后果**：与 SOAFEE 生态对齐，采纳者的 guest 可复用成熟 virtio 驱动；代价是设备模型实现工作量后置到 Phase 1。显示例外见 ADR-009（显示合层不走通用 virtio 后端）。共享寄存器页的 cache/ordering、写转发失败语义、所有权边界的可验证假设见「安全概念」SA-004-1/2/3。
 + **备选**：私有 para-virtual 接口——无生态、无驱动复用，放弃。
 
-+ **M3 实现状态（2026-12-20）**：`crates/hv-core/src/virtio.rs` 已建立每设备 4 KiB 共享页：owner stage-2 **无直接访问**（读写全部 trap 到 EL2，采用 AOU-020 的结构方案一）、服务 VM canonical 可写、服务通知 alias 只读；所有映射为 Device-nGnRnE，服务 VM 通过 alias 写 `InterruptStatus` 转发中断。owner 不再有直接映射的只读寄存器页，寄存器读由 EL2 返回共享页内容，写由 EL2 应用回共享页，满足“guest 不读取旁路（无直接映射的寄存器页）”。**剩余实现偏差**：EL2 仍在陷阱路径中镜像 `DeviceFeaturesSel`/`QueueSel` 及队列寄存器到共享页影子（`feature_words`/`load_features`/`load_selected_queue`），即仍理解一部分 feature/queue 语义；virtqueue 消费与设备语义仍在服务 VM。该偏差不是读写旁路；后续可下沉到服务 VM 或改为不解析的异步共享页协议。共享页属性/权限/失败语义的证据见 AOU-020、AOU-022。
++ **M3 实现状态（2026-12-20）**：`crates/hv-core/src/virtio.rs` 已建立每设备 4 KiB 共享页：owner stage-2 **无直接访问**（读写全部 trap 到 EL2，采用 AOU-020 的结构方案一）、服务 VM canonical 可写、服务通知 alias 只读；所有映射为 Device-nGnRnE，服务 VM 通过 alias 写 `InterruptStatus` 转发中断。owner 不再有直接映射的只读寄存器页，寄存器读由 EL2 返回共享页内容，写由 EL2 应用回共享页，满足“guest 不读取旁路（无直接映射的寄存器页）”。EL2 在陷阱路径中只把 owner 的原始寄存器写应用到共享页，并通过服务 mailbox 通知服务 VM；feature 选择、队列配置、virtqueue 消费与设备语义全部由服务 VM 维护（`service_show_queue` 向 guest 暴露每队列视图）。启动时 EL2 依据构建期配置写入静态设备身份、feature 初值与配置空间，这些值不随 guest 写回而变化，也不构成运行期 feature/queue 解析。此前记录的 EL2 镜像 `DeviceFeaturesSel`/`QueueSel` 偏差已消除。共享页属性/权限/失败语义的证据见 AOU-020、AOU-022。
 
 ## ADR-005：语言与工具链——Rust（no_std）+ Ferrocene 合格子集 + 明确 panic 策略
 + **状态**：已裁决（核心禁 alloc；Miri/Kani 范围已限定）
@@ -277,5 +277,5 @@
   2. TDM 调度器按槽位选择 vCPU，并在每次切换末尾以槽位预算重装 CNTHP；测量用 `tdm_measure` 记录 `CNTPCT_EL0`，报告脚本产出预算偏差/抖动分布；QEMU TCG 数字仅作指示，不作为真板实时性结论（AOU-027/028）。
   3. platform trait 以 `platform-trait-1.0.0` 冻结：`Platform` 方法集 + `El2Irq` 枚举；允许带默认方法/枚举变体的最小演化；`tools/check-platform-boundary.py` 在 CI 静态断言 platform 只引用 `Platform`/`El2Irq`/`config`/`boot`。
   4. 需求追踪工具 `tools/traceability.py` 作为 M5 交付，生成 `doc/traceability-report.md`；当前覆盖 89 个 `# Examples` 公共项（25 doctest + 64 书面豁免），未覆盖即 CI 失败。
-- **后果**：M5 验收以 QEMU 机制与报告证据为准；真实 guest/真板时延与性能留 Phase 2 复核。EL2 仍参与 virtio feature/queue 寄存器镜像（owner 读写已全部 trap，无直读旁路）；该 M3 实现偏差保留到 Phase 2 继续下沉。
+- **后果**：M5 验收以 QEMU 机制与报告证据为准；真实 guest/真板时延与性能留 Phase 2 复核。EL2 对 owner virtio 页只做无直读旁路的原始读写转发与服务 mailbox 通知；feature/queue 语义由服务 VM 维护（ADR-004 的 M3 实现偏差已消除）。M5 的 vCPU 分时复用由 EL1 FP helper 保存/恢复 guest FP 上下文（AOU-029）。
 - **证据**：`doc/m5-tdm-report.md`、`doc/platform-trait-freeze.md`、`doc/architecture-freeze.md`、`doc/phase2-preflight.md`、`tools/test-m5.py`、`.github/workflows/ci.yml`。

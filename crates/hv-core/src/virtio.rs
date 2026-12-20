@@ -2,18 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Virtual `virtio-mmio` register pages and cross-VM notification (M3).
 //!
-//! Every configured device owns one 4 KiB backing page. The page is mapped
-//! with no direct guest access into the owning VM (every load/store traps) and
-//! read-only into the service notification alias, and read-write into the
-//! service VM's canonical view; guest accesses trap to EL2 and are applied to
-//! or served from the page. The service VM's backend process implements
-//! the virtqueue and device semantics. For the M3 Linux bring-up, the
-//! hypervisor also mirrors the selected feature word and queue setup registers
-//! into shadow slots so Linux can complete `virtio_mmio` probing without a
-//! synchronous service-VM round trip; this is a known deviation from ADR-004
-//! (see the ADR-004 implementation note). Writes to `InterruptStatus` through
-//! the service alias by the service VM are forwarded to the owner as its
-//! configured IRQ.
+//! Every configured device owns one 4 KiB backing page. The page is read-only
+//! in the owning VM, read-write in the service VM's canonical view, and
+//! read-only in the service notification alias. Owner writes trap to EL2,
+//! are amplified into the shared page, and are forwarded through a mailbox to
+//! the service VM, which implements all feature and virtqueue semantics. Only
+//! `InterruptStatus` writes through the alias are accepted from the service VM
+//! and converted into the owner's configured IRQ.
 
 use crate::config::{Config, VmKind, MAX_VIRTIO_DEVICES, MAX_VMS};
 use crate::vm::VmId;
@@ -34,18 +29,19 @@ const REG_VENDOR_ID: usize = 0x00c;
 const REG_DEVICE_FEATURES: usize = 0x010;
 /// Maximum queue size at offset 0x034.
 const REG_QUEUE_NUM_MAX: usize = 0x034;
-/// Queue selector at offset 0x030.
-const REG_QUEUE_SEL: usize = 0x030;
-/// Queue size at offset 0x038.
-const REG_QUEUE_NUM: usize = 0x038;
-/// Queue ready at offset 0x044.
-const REG_QUEUE_READY: usize = 0x044;
 /// Interrupt status at offset 0x060.
 const REG_INTERRUPT_STATUS: usize = 0x060;
 /// Device status at offset 0x070.
 const REG_STATUS: usize = 0x070;
 /// Device config space starts at offset 0x100.
 const REG_CONFIG: usize = 0x100;
+/// Service-side device-register mailbox at the top of the shared page.
+const MAILBOX_HEAD: usize = 0x800;
+const MAILBOX_ACK: usize = 0x804;
+const MAILBOX_OFFSET: usize = 0x808;
+const MAILBOX_SIZE: usize = 0x80c;
+const MAILBOX_VALUE: usize = 0x810;
+const MAILBOX_FLAGS: usize = 0x818;
 /// Device feature word selector (0=low, 1=high).
 const REG_DEVICE_FEATURES_SEL: usize = 0x014;
 /// End of the standard virtio-mmio register window.
@@ -59,19 +55,6 @@ const NET_FEATURES_LOW: u32 = (1 << 3) | (1 << 5) | (1 << 16) | (1 << 17) | (1 <
 const BLK_FEATURES_LOW: u32 = (1 << 9) | (1 << 11) | (1 << 13) | (1 << 14);
 /// Every v2 device advertises VIRTIO_F_VERSION_1 in the high word.
 const FEATURES_HIGH: u32 = 1;
-/// Queue state shadows start here; the service VM backend reads them.
-const QUEUE_SLOT_BASE: usize = 0x200;
-/// Stride between queue shadows (enough for num/ready/desc/avail/used).
-const QUEUE_SLOT_STRIDE: usize = 0x40;
-/// Low/high descriptor table address.
-const REG_QUEUE_DESC_LOW: usize = 0x080;
-const REG_QUEUE_DESC_HIGH: usize = 0x084;
-/// Low/high available ring address.
-const REG_QUEUE_DRIVER_LOW: usize = 0x090;
-const REG_QUEUE_DRIVER_HIGH: usize = 0x094;
-/// Low/high used ring address.
-const REG_QUEUE_DEVICE_LOW: usize = 0x0A0;
-const REG_QUEUE_DEVICE_HIGH: usize = 0x0A4;
 /// Queue size advertised to the guest.
 const QUEUE_NUM_MAX: u32 = 256;
 /// Block capacity advertised through virtio-blk config space: 64 MiB.
@@ -215,32 +198,6 @@ pub(crate) fn take_pending(vm: usize) -> u32 {
     }
 }
 
-/// Number of virtqueues a device type actually uses.
-fn queue_count(name: &str) -> usize {
-    match name {
-        "blk" => 1,
-        "net" => 3,
-        "vsock" => 3,
-        _ => 0,
-    }
-}
-
-/// Maps a standard queue register offset to its per-queue shadow offset.
-fn queue_shadow_offset(offset: usize) -> Option<usize> {
-    let within = match offset {
-        REG_QUEUE_NUM => 0x00,
-        REG_QUEUE_READY => 0x04,
-        REG_QUEUE_DESC_LOW => 0x08,
-        REG_QUEUE_DESC_HIGH => 0x0c,
-        REG_QUEUE_DRIVER_LOW => 0x10,
-        REG_QUEUE_DRIVER_HIGH => 0x14,
-        REG_QUEUE_DEVICE_LOW => 0x18,
-        REG_QUEUE_DEVICE_HIGH => 0x1c,
-        _ => return None,
-    };
-    Some(within)
-}
-
 /// Reads a little-endian integer from a page without alignment assumptions.
 fn read_value(page: *const u8, offset: usize, size: usize) -> u64 {
     let mut value = 0u64;
@@ -256,58 +213,8 @@ fn read_value(page: *const u8, offset: usize, size: usize) -> u64 {
     value
 }
 
-/// Copies the selected queue shadow into the standard register window.
-fn load_selected_queue(page: *mut u8, selected: usize, count: usize) {
-    if selected >= count {
-        return;
-    }
-    let slot = QUEUE_SLOT_BASE + selected * QUEUE_SLOT_STRIDE;
-    let registers = [
-        REG_QUEUE_NUM,
-        REG_QUEUE_READY,
-        REG_QUEUE_DESC_LOW,
-        REG_QUEUE_DESC_HIGH,
-        REG_QUEUE_DRIVER_LOW,
-        REG_QUEUE_DRIVER_HIGH,
-        REG_QUEUE_DEVICE_LOW,
-        REG_QUEUE_DEVICE_HIGH,
-    ];
-    let mut i = 0usize;
-    while i < registers.len() {
-        let value = read_value(page, slot + i * 4, 4);
-        write_bytes(page, registers[i], 4, value);
-        i += 1;
-    }
-}
-
-/// Clears all queue shadows and standard queue registers on device reset.
-fn reset_queues(page: *mut u8, count: usize) {
-    let mut selected = 0usize;
-    while selected < count {
-        let slot = QUEUE_SLOT_BASE + selected * QUEUE_SLOT_STRIDE;
-        let mut field = 0usize;
-        while field < 0x20 {
-            write_bytes(page, slot + field, 4, 0);
-            field += 4;
-        }
-        selected += 1;
-    }
-    let registers = [
-        REG_QUEUE_NUM,
-        REG_QUEUE_READY,
-        REG_QUEUE_DESC_LOW,
-        REG_QUEUE_DESC_HIGH,
-        REG_QUEUE_DRIVER_LOW,
-        REG_QUEUE_DRIVER_HIGH,
-        REG_QUEUE_DEVICE_LOW,
-        REG_QUEUE_DEVICE_HIGH,
-    ];
-    let mut i = 0usize;
-    while i < registers.len() {
-        write_bytes(page, registers[i], 4, 0);
-        i += 1;
-    }
-}
+/// Owners may not address the service mailbox or notification region.
+const QUEUE_SLOT_BASE: usize = 0x200;
 
 /// Outcome of a trapped virtio register write.
 enum WriteOutcome {
@@ -324,9 +231,59 @@ enum WriteOutcome {
 /// The owner guest may write the standard register window; only the service VM
 /// may write `InterruptStatus` through the notification alias. Any other
 /// writer, address, or width is denied and must fault in the guest rather than
-/// being silently forwarded. Queue configuration is mirrored into a per-queue
-/// shadow region so the backend can read every queue even after the guest
-/// selects another queue.
+/// being silently forwarded. The EL2 path applies the raw register write and
+/// delegates all feature and queue semantics to the service VM.
+fn note_drop(page: *mut u8) {
+    if VIRTIO_DROPPED.fetch_add(1, Ordering::Relaxed) == 0 {
+        // SAFETY: `platform()` is initialized and the UART is available from
+        // EL2 trap context.
+        unsafe {
+            crate::boot::platform().puts("[Murus] virtio write dropped: service backend halted\n")
+        };
+    }
+    // Keep the page's ISR clear; the guest driver sees a timeout and resets.
+    write_bytes(page, REG_INTERRUPT_STATUS, 4, 0);
+}
+
+/// Sends one trapped owner register write to the service VM and waits for the
+/// service to acknowledge it. EL2 does not interpret feature/queue semantics:
+/// the raw write is applied to the shared page and the service backend owns all
+/// device-register behavior. The wait is bounded (and aborts when the service
+/// VM has halted) so a dead backend has a deterministic failure path.
+fn forward_to_service(
+    page: *mut u8,
+    service: usize,
+    offset: usize,
+    size: usize,
+    value: u64,
+) -> bool {
+    // SAFETY: the primary core initialized the platform before any VM runs,
+    // and `page` is a mapped shared page owned by the service VM.
+    let p = unsafe { crate::boot::platform() };
+    let head = read_value(page, MAILBOX_HEAD, 4) as u32;
+    let seq = if head == u32::MAX { 1 } else { head + 1 };
+    write_bytes(page, MAILBOX_OFFSET, 4, offset as u64);
+    write_bytes(page, MAILBOX_SIZE, 4, size as u64);
+    write_bytes(page, MAILBOX_VALUE, 8, value);
+    write_bytes(page, MAILBOX_FLAGS, 4, 1);
+    core::sync::atomic::fence(Ordering::Release);
+    write_bytes(page, MAILBOX_HEAD, 4, seq as u64);
+    let start = p.read_cntpct();
+    let timeout = p.counter_freq().saturating_mul(30);
+    loop {
+        if read_value(page, MAILBOX_ACK, 4) as u32 == seq {
+            return true;
+        }
+        if crate::boot::vm_is_halted(service) {
+            return false;
+        }
+        if p.read_cntpct().wrapping_sub(start) > timeout {
+            return false;
+        }
+        core::hint::spin_loop();
+    }
+}
+
 fn apply_write(config: &Config, current: VmId, ipa: u64, size: usize, value: u64) -> WriteOutcome {
     if size == 0 || size > 8 {
         return WriteOutcome::Denied;
@@ -347,7 +304,6 @@ fn apply_write(config: &Config, current: VmId, ipa: u64, size: usize, value: u64
             return WriteOutcome::Denied;
         }
         let page = page_pa(index) as *mut u8;
-        let count = queue_count(dev.name);
         let is_owner = current.index() == dev.vm as usize;
         if !is_owner {
             // Only the service VM may write the notification alias, and only
@@ -367,71 +323,39 @@ fn apply_write(config: &Config, current: VmId, ipa: u64, size: usize, value: u64
             }
             return WriteOutcome::Handled;
         }
-        if in_alias {
-            // Owners never map the backend notification alias.
+        if in_alias || offset >= QUEUE_SLOT_BASE || offset + size > REG_END {
+            // Owners never map the backend alias or the out-of-window region.
             return WriteOutcome::Denied;
         }
         let service = SERVICE_VM.load(Ordering::Relaxed);
-        if is_owner
-            && service < MAX_VMS
-            && crate::boot::vm_is_halted(service)
-            && !(offset == REG_STATUS && size == 4 && value == 0)
-        {
-            // Backend halted: drop the write, count it, and let the guest
-            // driver time out and reset the device. Device reset (status 0)
-            // remains available so recovery is possible.
-            if VIRTIO_DROPPED.fetch_add(1, Ordering::Relaxed) == 0 {
-                // SAFETY: `platform()` is initialized and the UART is available
-                // from EL2 trap context.
-                unsafe {
-                    crate::boot::platform()
-                        .puts("[Murus] virtio write dropped: service backend halted\n")
-                };
+        let drop = service >= MAX_VMS || crate::boot::vm_is_halted(service);
+        if drop {
+            if offset == REG_STATUS && size == 4 && value == 0 {
+                // Allow the guest to reset its view while the backend is down;
+                // recovery can proceed once the service VM is restarted.
+                write_bytes(page, offset, size, value);
+                return WriteOutcome::Handled;
             }
+            note_drop(page);
             return WriteOutcome::Handled;
         }
-        if offset >= QUEUE_SLOT_BASE || offset + size > REG_END {
-            return WriteOutcome::Denied;
-        }
-        if offset == REG_INTERRUPT_STATUS {
-            // Virtio uses write-1-to-clear interrupt status.
-            let existing = read_value(page, REG_INTERRUPT_STATUS, 4);
-            write_bytes(page, REG_INTERRUPT_STATUS, 4, existing & !value);
-            return WriteOutcome::Handled;
-        }
-        if offset == REG_STATUS && size == 4 && value == 0 {
-            reset_queues(page, count);
-            write_bytes(page, REG_DEVICE_FEATURES_SEL, 4, 0);
-            load_features(page, dev.name, 0);
-            write_bytes(page, REG_STATUS, 4, 0);
-            return WriteOutcome::Handled;
-        }
-        if offset == REG_DEVICE_FEATURES_SEL && size == 4 {
-            write_bytes(page, offset, size, value);
-            load_features(page, dev.name, value as u32);
-            return WriteOutcome::Handled;
-        }
+        // Raw register amplification: apply the write exactly as the guest
+        // issued it, then let the service VM implement every feature/queue
+        // semantic. No feature or queue register is interpreted here.
         write_bytes(page, offset, size, value);
-        if offset == REG_QUEUE_SEL {
-            load_selected_queue(page, (value as usize) & 0xffff, count);
-        } else if let Some(shadow) = queue_shadow_offset(offset) {
-            let selected = read_value(page, REG_QUEUE_SEL, 4) as usize;
-            if selected < count {
-                let slot = QUEUE_SLOT_BASE + selected * QUEUE_SLOT_STRIDE + shadow;
-                write_bytes(page, slot, size, value);
-            }
+        if !forward_to_service(page, service, offset, size, value) {
+            note_drop(page);
         }
         return WriteOutcome::Handled;
     }
     WriteOutcome::Denied
 }
-
 /// Reads a register from the owner VM's trapped virtio page.
 ///
 /// Only the owner VM reaches this path (the service VM's canonical view is
 /// direct-mapped and its alias is write-only for notifications). Reads are
-/// limited to the standard register window; the per-queue shadow region is an
-/// implementation detail and must not be read by the guest.
+/// limited to the standard register window; the service mailbox
+/// region is not part of the guest ABI.
 fn apply_read(config: &Config, current: VmId, ipa: u64, size: usize) -> Option<u64> {
     if size == 0 || size > 8 {
         return None;

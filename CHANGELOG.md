@@ -7,6 +7,11 @@
 
 ## [Unreleased]
 
+### Changed (Phase 1 收尾)
+
+- M3 virtio 共享页完成“owner 全 trap + 服务 VM mailbox/每队列视图”重构，消除 EL2 feature/queue 语义镜像；M4 host PCIe DMA 经 stage-2 STE 翻译；M5 TDM vCPU 切换使用 EL1 FP helper（AOU-029），EL2 fp-audit 保持 0。unsafe 清单更新为 265 处，host 测试 50 项、doctest 25 项、E1 89 段（25/64）。
+- 文档审计同步：README、architecture-freeze、phase1-audit、phase2-preflight、AOU-019/020/029、ADR-004/012 与 CHANGELOG 移除已解决偏差，更新测试/unsafe 计数。
+
 ### Changed (Phase 1 M3)
 
 - 服务 VM 用户态统一为 musl 静态运行时：`busybox`、`murus-service`、`vsock-test` 以 aarch64 musl sysroot 构建，替换此前的 glibc 静态替代；`guests/artifacts.lock`、SHA256SUMS 与 CI 构建链同步，CI 安装 aarch64 musl 工具链；M3/M4/M5 端到端回归保持通过。
@@ -62,7 +67,7 @@
 - `test-inject` 脚本从默认配置解析首个 VM 的 `ram_base`，并使用软件断点以兼容本机 QEMU gdbstub。
 - 文档：README、NOTES、requirements E1 表、AoU（AOU-004/005/007/011 更新 + AOU-013）同步 M1 状态；M2 更新 README/NOTES、requirements E1 计数（21 doctest/57 降级/78 段）、AoU（AOU-004 retired；新增 AOU-014..018）；M3 更新 README/NOTES/ADR-004/AoU（AOU-013 retired；新增 AOU-019..022），requirements E1 计数更新为 21 doctest/60 降级/81 段；M5 更新 E1 为 25 doctest/64 降级/89 段。
 - 文档：README、NOTES、requirements E1 表、AoU（AOU-004/005/007/011 更新 + AOU-013）同步 M1 状态；M2 更新 README/NOTES、requirements E1 计数（21 doctest/57 降级/78 段）、AoU（AOU-004 retired；新增 AOU-014..018）；M3 更新 README/NOTES/ADR-004/AoU（AOU-013 retired；新增 AOU-019..022），requirements E1 计数更新为 21 doctest/60 降级/81 段；M4 更新 README/NOTES/ADR-003/AoU（新增 AOU-023..026），requirements E1 计数更新为 25 doctest/64 降级/89 段。
-- M3 的 EL2 共享页实现目前仍镜像一部分 virtio feature/queue 寄存器（ADR-004 已知偏差，AOU-020）；服务 VM 后端故障恢复仅覆盖停机 drop；完整 FP save/restore 尚未实现（AOU-019 依赖静态 1:1 绑定）。M4 host PCIe SID 已启用 stage-2 STE（固定 locked stage-2 root）。
+- M3 的 EL2 virtio 共享页已改为“owner 全 trap + 服务 VM mailbox/队列视图”实现，原 feature/queue 镜像偏差消除（ADR-004、AOU-020）；M5 TDM 的 vCPU 分时增加 EL1 FP helper（AOU-029），M4 保持静态 1:1 直接放行；M4 host PCIe SID 已启用 stage-2 STE（固定 locked stage-2 root）。服务 VM 后端故障恢复仍以停机 drop 为主。
 
 ### Fixed
 

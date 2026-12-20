@@ -7,16 +7,16 @@
 
 | 里程碑 | 结论 | 主要证据 | 偏差 / 未满足项 |
 |---|---|---|---|
-| M1 配置/镜像/FP/UART/关机 | 完成但有偏差 | `make test-run`、`make test-inject`（CI）、负向配置 fixtures、`make test-m3` 中使用同一配置链 | 最终代码采用 M3 的 AOU-019：guest FP/SIMD 在静态 1:1 绑定下直接放行；M1 要求的每 VM FP 上下文保存/恢复或 TFP 懒保存未在最终代码中实现。原因是 `fp-audit` 要求 EL2 不执行任何 FP/SIMD，无法在 EL2 保存 V0–V31/FPCR/FPSR；M1 时曾采用 AOU-013 deny-and-hide，M3 因 Linux guest 需要 FP 而 retired。 |
+| M1 配置/镜像/FP/UART/关机 | 完成 | `make test-run`、`make test-inject`（CI）、负向配置 fixtures、`make test-m3` 中使用同一配置链 | FP 上下文：M4 静态 1:1 配置采用 AOU-019 的直接放行；M5 TDM vCPU 分时由 EL1 helper 保存/恢复（AOU-029）。本机 gdb 环境限制见 M2 行。 |
 | M2 SMP/vGIC/vTimer | 完成 | `make test-run`（4 核）、PSCI/vTimer/vGIC/维护中断断言、`test-inject-nested` 在 CI 配置 | 本机 `test-inject` 受 aarch64 gdb 的 Python 3.14 动态库缺失影响未复跑；CI 已配置该路径。 |
-| M3 Linux guest + virtio + 服务 VM | 完成但有偏差 | `make test-m3`、`test-m3-sa004`、musl BusyBox/服务 daemon/vsock-test 工件、host 生成 DTB | EL2 仍镜像 `DeviceFeaturesSel`/`QueueSel`、feature words 与每队列 shadow（`crates/hv-core/src/virtio.rs`）；prompt/ADR-004 要求“核心不解析 feature/queue 语义，语义全部在服务 VM”。该偏差记录于 ADR-004 实现状态与 AOU-020，未形成读写旁路。 |
+| M3 Linux guest + virtio + 服务 VM | 完成 | `make test-m3`、`test-m3-sa004`、musl BusyBox/服务 daemon/vsock-test 工件、host 生成 DTB | owner 读写全部触发 EL2；EL2 只转发原始写并用服务 mailbox 通知服务 VM，feature/queue 语义与每队列视图由服务 VM 维护（ADR-004 偏差消除，AOU-020）。 |
 | M4 SMMU program-then-lock + host PCIe | 完成 | `make test-m4`（host blk/net/vsock 数据面）、`test-m4-sa003`、锁定 stage-2 STE、全量流表/寄存器审计、锁定后 SMMU MMIO fault | QEMU 11.1.3 smmuv3 模型为功能子集；Phase 2 真板需重新枚举别名/EL3/power/clock/reset 通道（已在 AOU/ADR 记录）。 |
 | M5 4-VM/TDM/测量/trait 冻结/跟踪矩阵 | 完成 | `make test-m5`（含 TDM 测量）、`tools/trace-requirements.py`、`platform-trait-freeze.md`、`architecture-freeze.md`、`m5-tdm-report.md` | TDM 测量为 QEMU TCG 指示性数据，不代表真板时延；prompt 已允许。 |
 
 ## 横切门禁（2026-12-20 最终代码）
 
 - `cargo fmt --all --check`、`cargo clippy`（host + bare-metal runtime）、`cargo test --workspace --exclude murus-platform-qemu-virt`、`cargo test --doc --workspace`：通过。
-- `make fp-audit`：0 命中；`make unsafe-check`：集合一致（239 处）。
+- `make fp-audit`：0 命中；`make unsafe-check`：集合一致（265 处）；M5 EL1 FP helper（`arch/fp.rs`、`fp_helper.bin`）在 M5 TDM 测试中覆盖。
 - `python3 tools/check-platform-boundary.py`：通过；`tools/trace-requirements.py` 无非豁免未覆盖段。
 - `python3 -m reuse lint`：通过。
 - 端到端：`test-run`、`test-m3`、`test-m3-sa004`、`test-m4`、`test-m4-sa003`、`test-m5` 均通过。
@@ -24,6 +24,5 @@
 
 ## 仍待处理
 
-1. M1 FP 上下文要求与 `fp-audit` 的硬约束冲突。实现完整保存/恢复需要允许 EL2 执行 FP/SIMD，或放宽 fp-audit；当前用静态 1:1 绑定与 AOU-019 记录缓解。
-2. M3 的 EL2 feature/queue 语义镜像未下沉到服务 VM；`test-m3` 只验证功能与 SA-004，不检查该实现边界。
-3. 本机 `make test-inject` 因 gdb 动态库缺失未复跑；需在 CI/干净 Linux 环境确认。
+1. 本机 `make test-inject` 因 gdb 动态库缺失未复跑；需在 CI/干净 Linux 环境确认（CI 已配置该路径）。
+2. Phase 2 真板项（RK3588S、SMMU 真板攻击面/EL3/别名/power 通道、真实 Android/ADAS/仪表用户态）不在 Phase 1 范围。
