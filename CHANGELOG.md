@@ -44,18 +44,26 @@
 - 测量与验收：`tools/test-m5.py`（boot/tdm/test-run）、`make test-m5`、`doc/m5-tdm-report.md`；QEMU TCG 下 3713 个样本的预算/抖动数据（仅指示性）。
 - 平台契约冻结：`doc/platform-trait-freeze.md`（`platform-trait-1.0.0`）、`tools/check-platform-boundary.py`；需求追踪 `tools/traceability.py` + `doc/traceability-report.md`（83 项，23 doctest / 60 书面豁免）。
 - 文档：AOU-023/024、NOTES §8、架构定型声明、requirements E1 更新为 83 段（23 doctest/60 降级）、CI 增加 traceability/platform-boundary 与 M5 验收步骤、夜间触发。
+### Added (Phase 1 M4)
+
+- QEMU SMMUv3 平台：`-M virt,virtualization=on,gic-version=3,iommu=smmuv3` 配置 `crates/platform-qemu-virt/config/m4.toml`（service/ADAS/instrument 三 VM；服务 VM 宿主 `virtio-blk-pci`/`virtio-net-pci`/`virtio-serial-pci` + Unix chardev，全部位于 SMMUv3 之后）；config schema 新增 `pcie`/`smmu`/`shim` 段与对应校验、错误码。
+- 服务 VM 两阶段启动：新增 `crates/smmu-shim`（no_std、无堆、单线程、IRQ 屏蔽）；构建期静态流表（64 项：service host SID bypass、其余 abort）随镜像加载，shim 编程后经 `HVC #2` 通知 EL2；EL2 全量审计（64 个流表项、21 个寄存器、只读 ID 快照与组合哈希）→ 锁定（切到 locked stage-2：PCIe ECAM/32/64-bit MMIO/IO 映射、SMMU MMIO `Access::None`，`TLBI`+`DSB/ISB`）→ shim 实测一次 SMMU 写触发 fault 并确认寄存器不变 → 切换 Linux；`HVC #3` 报告 shim 失败；审计失败拒绝锁定并保持 Linux 不进入（SA-003-1）。
+- QEMU 宿主 PCIe 设备与 guest DT：Linux service DT 增加 `pcie@10000000` 节点（ECAM 0x4010000000、32-bit MMIO 0x10000000、IO 0x3eff0000、64-bit CPU 地址经 IPA 别名 0x0e0000000；3 个 ranges、7 cells/window）；guest DT 不包含 SMMU 节点/iommu-map；stage-2 输出地址提升为 40-bit（`VTCR_EL2.PS=0b010`）；host legacy INTx 映射 SPI 35..38。
+- 测试/CI：`tools/test-m4.py normal|sa003`、`make test-m4`/`test-m4-sa003`、CI `m4-end-to-end` job；断言五步记录、锁定后写 fault、shim→Linux 顺序、service Linux PCIe 枚举与 virtio-pci 绑定、host virtio-blk 出 `[vda]`，SA-003 注入时审计失败且不进入 Linux。
+- 文档：AOU-023..026、ADR-003 M4 实现备注、NOTES §8；E1 计数更新为 86 段（23 doctest + 63 降级）；unsafe 清单更新为 212 处（集合相等）。
 
 ### Changed
 
 - 移除 Phase 0 的固定 `VM0/VM1` 分区常量与 `MemoryLayout` 校验；QEMU `make build` 仅交叉编译运行时 crates（host 配置工具不参与裸机构建）。
 - `test-inject` 脚本从默认配置解析首个 VM 的 `ram_base`，并使用软件断点以兼容本机 QEMU gdbstub。
 - 文档：README、NOTES、requirements E1 表、AoU（AOU-004/005/007/011 更新 + AOU-013）同步 M1 状态；M2 更新 README/NOTES、requirements E1 计数（21 doctest/57 降级/78 段）、AoU（AOU-004 retired；新增 AOU-014..018）；M3 更新 README/NOTES/ADR-004/AoU（AOU-013 retired；新增 AOU-019..022），requirements E1 计数更新为 21 doctest/60 降级/81 段；M5 更新 E1 为 23 doctest/60 降级/83 段。
+- 文档：README、NOTES、requirements E1 表、AoU（AOU-004/005/007/011 更新 + AOU-013）同步 M1 状态；M2 更新 README/NOTES、requirements E1 计数（21 doctest/57 降级/78 段）、AoU（AOU-004 retired；新增 AOU-014..018）；M3 更新 README/NOTES/ADR-004/AoU（AOU-013 retired；新增 AOU-019..022），requirements E1 计数更新为 21 doctest/60 降级/81 段；M4 更新 README/NOTES/ADR-003/AoU（新增 AOU-023..026），requirements E1 计数更新为 23 doctest/63 降级/86 段。
 - M3 的 EL2 共享页实现目前仍镜像一部分 virtio feature/queue 寄存器（ADR-004 已知偏差，AOU-020）；服务 VM 后端故障恢复仅覆盖停机 drop；完整 FP save/restore 尚未实现（AOU-019 依赖静态 1:1 绑定）。
 
 ### Fixed
 
 - 主机 clippy：`stage2.rs` 使用 `is_multiple_of`。
-- unsafe 清单补齐 M1/M2/M3 新增落点（177 处，与源码集合相等）。
+- unsafe 清单补齐 M1/M2/M3/M4 新增落点（212 处，与源码集合相等）；新增 `smmu.rs`、shim 编排与 IRQ 路由的 unsafe 落点论证。
 - 修复 vGIC 维护中断：LR 必须带 EOI 位（bit 41），维护处理需清除已完成 LR，避免 level 中断风暴。
 - 修复 PSCI/guest 启动：SMC 捕获时推进 ELR 4 字节；guest stub 镜像保持在 `0x1000` 以下，避免覆盖计数器页。
 - 嵌套 EL2 trap 策略闭环：EL2 自身异常向量不重置栈、每核 `EL2_NESTING` 深度检测，嵌套异常确定性打印并退出 5；新增 `make test-inject-nested` 维护中断路径故障注入回归（AOU-017 从已知缺口更新为已实现，unsafe 清单增至 160 处）。

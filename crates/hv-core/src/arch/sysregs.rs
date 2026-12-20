@@ -97,7 +97,7 @@ const VTCR_EL2_TG0: u64 = 0b00 << 14;
 /// raised to cover them.
 const VTCR_EL2_PS: u64 = 0b010 << 16;
 
-/// VTCR_EL2 initial value: `0x3560` (HA=0, HD=0: AF is pinned to 1 by software).
+/// VTCR_EL2 initial value: `0x23560` (PS=40-bit, HA=0, HD=0: AF is pinned to 1 by software).
 ///
 /// Note: `VTCR_EL2.DS` (bit 32) is part of FEAT_LPA2 and is RES0 on Cortex-A72;
 /// it is intentionally left 0. Even where FEAT_LPA2 exists, `DS` only affects

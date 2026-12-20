@@ -40,6 +40,11 @@
 + **证据口径（Phase 1）**：窗口度量、窗口内只有无中断 EL1 shim 运行的论证、窗口内越权流表项的审计捕获、锁定后写 fault 实测、shim→Linux 切换顺序均是五步的验收证据，不改变上述顺序。
 + **后果**：核心 TCB 显著缩小，SMMU 驱动复杂度（stream table、errata workaround）被挡在认证核心之外；安全论证新增一条分支——"特权 VM 在配置窗口期行为正确 + 全量审计通过 + 锁定生效（含写 fault 实测）"。窗口期论证需说明：窗口如何缩短、服务 VM 在窗口期的度量/受限手段（Phase 1 为无中断 EL1 shim）、审计失败的处置（拒绝进入锁定 → 停机或回退核心所有权）、Linux 服务 VM 不在窗口内。运行期若需动态 SMMU 操作（静态车载系统通常不需要），走 hypercall 门控转发（核心持最小"命令转发器"）这一中间地带。直通 VM 先于特权 VM 启动时的 SMMU 启动状态约束见 ADR-010。本决策的可验证假设清单见「安全概念」SA-003-1/2/3。
 + **备选**：核心所有权（seL4 模式）——保留为 Phase 2 回退；hypercall 门控转发——运行期动态需求的中间地带。
++ **M4 实现备注（Phase 1，2026-12-20）**：
+    * QEMU `virt` 的 `iommu=smmuv3` 只有一个 MMIO 窗（0x09050000/0x20000），覆盖 PCIe root complex；M4 配置流表为线性 64 项，service host SID（0x8/0x10/0x18）为 bypass、其余 abort。这是 program-then-lock 的机制原型：SMMU 已编程并锁定，但未对 host PCIe DMA 启用 stage-2 翻译（QEMU 模型功能子集；Phase 2 真板按 SA-003 完成全量转换与攻击面枚举）。
+    * 五步记录：映射（shim stage-2 只映射 SMMU MMIO；其他 VM 不映射）；配置（`crates/smmu-shim` 搬运构建期流表并编程，`HVC #2` 通知）；审计（EL2 读回全部 64 项 + 21 个寄存器，与构建期表哈希/状态哈希及只读 ID 快照比对）；枚举（QEMU 单 MMIO 窗、无 EL3/别名/power/clock/reset，记 N/A）；锁定（服务 VM 切到 locked stage-2：PCIe ECAM/MMIO 映射、SMMU MMIO `Access::None`；`TLBI`+`DSB/ISB`；shim 随后写 SMMU 触发 stage-2 fault 并验证状态不变，再切 Linux）。
+    * 证据：`EVID-M4-SMMU-WINDOW`（窗口度量 `window_ticks`）、`EVID-M4-SA003-1`（`sa003` 注入越权流表项被审计拒绝）、`EVID-M4-SA003-3`（锁定后写 fault + `state_unchanged=1`）、`EVID-M4-PCIE`（service Linux PCIe 枚举与 virtio-pci 绑定）。控制接口按 ADR-008 登记（capability=服务 VM 的 shim 角色；调用者=无中断 EL1 shim；失败语义=`HVC #3` 或审计失败停机；证据 ID 同上）。
+    * 边界：QEMU 无 EL3/安全固件、单 MMIO 窗、无 power/clock/reset 寄存器，Phase 2 真板必须重新枚举；shim→Linux 切换前 host PCIe 数据面未启用，Linux 不获得可写 SMMU MMIO，其 DT 不含 SMMU 节点/iommu-map。
 
 ## ADR-004：设备接口采用 SOAFEE/GENIVI AVP 规范的 virtio-mmio 模型
 + **状态**：已裁决（只读映射 + 写 trap 方案）

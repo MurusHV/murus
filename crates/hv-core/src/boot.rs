@@ -92,13 +92,11 @@ static SMMU_WINDOW_START: AtomicU64 = AtomicU64::new(0);
 static SMMU_PROBE_DONE: AtomicBool = AtomicBool::new(false);
 
 /// Read-only SMMUv3 identification registers captured before any guest runs.
-static mut SMMU_ID_SNAPSHOT: [u32; smmu::ID_REGISTER_COUNT] =
-    [0; smmu::ID_REGISTER_COUNT];
+static mut SMMU_ID_SNAPSHOT: [u32; smmu::ID_REGISTER_COUNT] = [0; smmu::ID_REGISTER_COUNT];
 
 /// Complete audited register snapshot taken at lock time, compared after the
 /// post-lock write probe to prove the SMMU state did not change.
-static mut SMMU_LOCKED_REGS: [u32; smmu::AUDIT_REGISTER_COUNT] =
-    [0; smmu::AUDIT_REGISTER_COUNT];
+static mut SMMU_LOCKED_REGS: [u32; smmu::AUDIT_REGISTER_COUNT] = [0; smmu::AUDIT_REGISTER_COUNT];
 
 /// Per-core schedulers (each core writes only its own element).
 static mut SCHEDULERS: [Scheduler; MAX_PCPUS] = [Scheduler::new(0); MAX_PCPUS];
@@ -323,6 +321,12 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
         platform.puts(" bytes registers=");
         put_dec(platform, smmu::AUDIT_REGISTER_COUNT as u64);
         platform.putc(b'\n');
+        // Step 4 (enumeration): QEMU's machine-wide SMMUv3 has one MMIO
+        // window and no EL3/secure firmware, alias window, or power/clock/
+        // reset controls. Record checked vs N/A channels for the lock audit;
+        // the Phase 2 board must extend this list.
+        platform.puts("[smmu] enumerate channels: mmio=checked alias=N/A qemu-single-window secure_el3=N/A qemu-no-el3 power_clock_reset=N/A qemu-virt
+");
     }
 
     // Virtio register pages must be initialized before any stage-2 table is
@@ -399,9 +403,7 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
         };
 
         let linux = vm_cfg.kind == VmKind::Linux;
-        let shim_vm = config
-            .shim
-            .is_some_and(|shim| shim.vm as usize == index);
+        let shim_vm = config.shim.is_some_and(|shim| shim.vm as usize == index);
         let mut dtb_addr = 0u64;
         let dtb_size = if linux {
             if vm_cfg.dtb.is_empty() || vm_cfg.dtb.len() > FDT_MAX_SIZE {
@@ -432,7 +434,11 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
                     info.payload.len(),
                 );
                 if dtb_size != 0 {
-                    core::ptr::copy_nonoverlapping(vm_cfg.dtb.as_ptr(), dtb_addr as *mut u8, dtb_size);
+                    core::ptr::copy_nonoverlapping(
+                        vm_cfg.dtb.as_ptr(),
+                        dtb_addr as *mut u8,
+                        dtb_size,
+                    );
                 }
             }
         }
@@ -493,16 +499,10 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
                         (smmu::STRTAB_CFG_FMT_LINEAR | smmu_cfg.log2size as u32) as u64,
                     );
                     core::ptr::write_volatile(desc.add(8), smmu::SHIM_CR0 as u64);
-                    core::ptr::write_volatile(
-                        desc.add(9),
-                        u64::from(smmu_cfg.inject_unauthorized),
-                    );
+                    core::ptr::write_volatile(desc.add(9), u64::from(smmu_cfg.inject_unauthorized));
                     core::ptr::write_volatile(desc.add(10), partition.guest_stack_addr());
                     core::ptr::write_volatile(desc.add(11), smmu::UNAUTHORIZED_SID as u64);
-                    core::ptr::write_volatile(
-                        desc.add(12),
-                        smmu_cfg.stream_table.len() as u64,
-                    );
+                    core::ptr::write_volatile(desc.add(12), smmu_cfg.stream_table.len() as u64);
                 }
             }
         }
@@ -742,11 +742,9 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
         }
 
         if shim_vm {
-            let locked_root =
-                unsafe { core::ptr::addr_of_mut!(SMMU_LOCKED_STAGE2.0) };
+            let locked_root = unsafe { core::ptr::addr_of_mut!(SMMU_LOCKED_STAGE2.0) };
             let locked_slice = unsafe { &mut *locked_root };
-            let locked_regions =
-                unsafe { core::slice::from_raw_parts(locked_ptr, locked_count) };
+            let locked_regions = unsafe { core::slice::from_raw_parts(locked_ptr, locked_count) };
             if Stage2Builder::build(locked_regions, locked_slice, locked_root as u64).is_err() {
                 platform.puts("[Murus] config error: locked stage2 build failed vm=");
                 put_dec(platform, index as u64);
@@ -886,8 +884,10 @@ unsafe fn enter_vm(core: usize, id: VmId, vcpu: u8) -> ! {
     let vm = unsafe { &mut *vm_ptr(id.index()) };
     let ctx = &mut vm.contexts[vcpu as usize] as *mut GuestContext;
     let table = vm_stage2_root(id.index());
-    if SMMU_LOCKED.load(Ordering::SeqCst) == false
-        && p.config().shim.is_some_and(|shim| shim.vm == id.index() as u8)
+    if !SMMU_LOCKED.load(Ordering::SeqCst)
+        && p.config()
+            .shim
+            .is_some_and(|shim| shim.vm == id.index() as u8)
     {
         SMMU_WINDOW_START.store(p.read_cntpct(), Ordering::SeqCst);
     }
@@ -1231,7 +1231,6 @@ unsafe fn reset_vm(index: usize) {
     }
 }
 
-
 /// Reads one 32-bit SMMUv3 register at EL2.
 ///
 /// # Safety
@@ -1270,9 +1269,7 @@ unsafe fn smmu_config_done(core: usize, ctx: *mut GuestContext) {
 
     // Read the stream table the shim programmed from the owner's memory.
     let table_ptr = smmu_cfg.stream_table_base as *const u8;
-    let table = unsafe {
-        core::slice::from_raw_parts(table_ptr, smmu_cfg.stream_table.len())
-    };
+    let table = unsafe { core::slice::from_raw_parts(table_ptr, smmu_cfg.stream_table.len()) };
     let mut regs = [0u32; smmu::AUDIT_REGISTER_COUNT];
     let mut i = 0usize;
     while i < smmu::AUDIT_REGISTER_COUNT {
@@ -1348,7 +1345,10 @@ unsafe fn smmu_config_done(core: usize, ctx: *mut GuestContext) {
 
     log_lock();
     p.puts("[smmu] audit ok entries=");
-    put_dec(p, (smmu_cfg.stream_table.len() / config::SMMU_STE_SIZE) as u64);
+    put_dec(
+        p,
+        (smmu_cfg.stream_table.len() / config::SMMU_STE_SIZE) as u64,
+    );
     p.puts(" registers=");
     put_dec(p, smmu::AUDIT_REGISTER_COUNT as u64);
     p.puts(" table_hash=");
@@ -1469,11 +1469,7 @@ unsafe fn smmu_handle_probe_fault(core: usize, esr: u64) -> bool {
             (partition.base + vm_cfg.load_offset) as *mut u8,
             info.payload.len(),
         );
-        core::ptr::copy_nonoverlapping(
-            vm_cfg.dtb.as_ptr(),
-            dtb_addr as *mut u8,
-            vm_cfg.dtb.len(),
-        );
+        core::ptr::copy_nonoverlapping(vm_cfg.dtb.as_ptr(), dtb_addr as *mut u8, vm_cfg.dtb.len());
     }
     SMMU_PROBE_DONE.store(true, Ordering::SeqCst);
     let vm = unsafe { &mut *vm_ptr(current.index()) };
@@ -1554,9 +1550,19 @@ unsafe fn inject_vtimer_if_needed(id: VmId) {
 /// scheduler switch, including after the shim transitions to Linux.
 fn vm_stage2_root(index: usize) -> u64 {
     let locked = SMMU_LOCKED.load(Ordering::SeqCst);
-    if locked && unsafe { platform() }.config().smmu.is_some_and(|s| s.owner_vm as usize == index) {
+    // SAFETY: `platform()` is the static platform installed before any VM
+    // runs; its config is immutable.
+    if locked
+        && unsafe { platform() }
+            .config()
+            .smmu
+            .is_some_and(|s| s.owner_vm as usize == index)
+    {
+        // SAFETY: the locked table is a static, page-aligned stage-2 root that
+        // is only built before the lock is published.
         unsafe { core::ptr::addr_of!(SMMU_LOCKED_STAGE2.0) as u64 }
     } else {
+        // SAFETY: `index` comes from a validated config VM id (< MAX_VMS).
         unsafe { core::ptr::addr_of!(VM_STAGE2[index].0) as u64 }
     }
 }
@@ -2035,7 +2041,9 @@ unsafe fn switch_next(core: usize) -> ! {
         let ctx = &mut vm.contexts[to_vcpu as usize] as *mut GuestContext;
         let table = vm_stage2_root(to.index());
         if !SMMU_LOCKED.load(Ordering::SeqCst)
-            && p.config().shim.is_some_and(|shim| shim.vm == to.index() as u8)
+            && p.config()
+                .shim
+                .is_some_and(|shim| shim.vm == to.index() as u8)
         {
             SMMU_WINDOW_START.store(p.read_cntpct(), Ordering::SeqCst);
         }

@@ -82,8 +82,7 @@ pub const SHIM_CR0: u32 = CR0_SMMUEN;
 /// `STRTAB_BASE_CFG.FMT` linear stream table encoding (bits 1..2).
 pub const STRTAB_CFG_FMT_LINEAR: u32 = 0 << 1;
 /// `STRTAB_BASE_CFG` value for a 64-entry linear table.
-pub const SHIM_STRTAB_BASE_CFG: u32 =
-    STRTAB_CFG_FMT_LINEAR | (SMMU_STREAM_TABLE_LOG2SIZE as u32);
+pub const SHIM_STRTAB_BASE_CFG: u32 = STRTAB_CFG_FMT_LINEAR | (SMMU_STREAM_TABLE_LOG2SIZE as u32);
 
 /// Magic written by EL2 at the start of the EL1 shim descriptor page.
 pub const SHIM_MAGIC: u64 = 0x4D55_5255_5348_494D;
@@ -234,33 +233,33 @@ pub fn expected_word0(devices: &[PcieDevice], sid: usize) -> u64 {
 ///
 /// Validates the table length, `LOG2SIZE`, the build-time hash, and every one
 /// of the [`SMMU_MAX_STREAMS`] entries (all 8 words of each 64-byte entry). A
-/// mismatch returns `Err(())`; the caller maps it to a configuration error.
+/// mismatch returns `Err`; the caller maps it to a configuration error.
 pub fn validate_stream_table(
     table: &[u8],
     log2size: u8,
     hash: u64,
     devices: &[PcieDevice],
-) -> Result<(), ()> {
+) -> Result<(), &'static str> {
     if table.len() != SMMU_STREAM_TABLE_SIZE {
-        return Err(());
+        return Err("stream table length");
     }
     if log2size != SMMU_STREAM_TABLE_LOG2SIZE {
-        return Err(());
+        return Err("stream table log2size");
     }
     if hash != fnv1a64(table) {
-        return Err(());
+        return Err("stream table hash");
     }
     // Device RIDs must be unique and inside the table.
     for (i, dev) in devices.iter().enumerate() {
         if dev.rid as usize >= SMMU_MAX_STREAMS {
-            return Err(());
+            return Err("device RID out of range");
         }
         if dev.name.is_empty() {
-            return Err(());
+            return Err("device name empty");
         }
         for other in &devices[..i] {
             if other.rid == dev.rid {
-                return Err(());
+                return Err("duplicate device RID");
             }
         }
     }
@@ -277,11 +276,11 @@ pub fn validate_stream_table(
             table[base + 7],
         ]);
         if word0 != expected_word0(devices, sid) {
-            return Err(());
+            return Err("stream table entry mismatch");
         }
         for &byte in &table[base + 8..base + SMMU_STE_SIZE] {
             if byte != 0 {
-                return Err(());
+                return Err("stream table entry word mismatch");
             }
         }
     }

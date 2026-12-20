@@ -64,10 +64,7 @@ pub unsafe fn init() {
     // Linux's GICv3 driver enables both Group 1A (bit 1) and Group 1
     // (bit 0) alongside ARE_NS (bit 4). The bit-0 enable is required for
     // non-secure SPIs to be forwarded from GICD to the CPU interface.
-    write_mmio32(
-        GICD_BASE as usize + GICD_CTLR,
-        (1 << 4) | (1 << 1),
-    );
+    write_mmio32(GICD_BASE as usize + GICD_CTLR, (1 << 4) | (1 << 1));
 
     // 5. Per-core redistributor and PPI configuration for CPU0.
     // SAFETY: CPU0 at EL2; GICR frame 0 is valid on the QEMU virt machine.
@@ -162,7 +159,6 @@ pub unsafe fn enable_spi(intid: u32, core: usize) {
     // SAFETY: barrier after GIC register updates.
     unsafe { core::arch::asm!("dsb ishst", "isb") };
 }
-
 
 /// Temporary debug: returns distributor/SPI state for `intid`.
 pub unsafe fn debug_spi_state(intid: u32) -> [u32; 6] {
