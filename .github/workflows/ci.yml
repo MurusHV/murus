@@ -340,12 +340,11 @@ jobs:
           qemu-system-aarch64 --version | tee /tmp/qemu-version.txt
           grep -q "version $QEMU_UPSTREAM_VERSION" /tmp/qemu-version.txt
 
-      - name: Install aarch64 musl cross toolchain
+      - name: Install aarch64 musl toolchain
         run: |
-          curl -fL --retry 3 -o /tmp/aarch64-linux-musl-cross.tgz \
-            https://musl.cc/aarch64-linux-musl-cross.tgz
-          sudo tar -xzf /tmp/aarch64-linux-musl-cross.tgz -C /opt
-          echo "/opt/aarch64-linux-musl-cross/bin" >> "$GITHUB_PATH"
+          sudo env ALPINE_MUSL_PREFIX=/opt/alpine-musl MUSL_WRAPPER_DIR=/opt/musl/bin \
+            bash guests/scripts/install-musl-toolchain.sh
+          echo "/opt/musl/bin" >> "$GITHUB_PATH"
 
       - name: Build guest artifacts (kernel, BusyBox, initramfs, rootfs)
         working-directory: ${{ github.workspace }}
@@ -416,12 +415,11 @@ jobs:
           qemu-system-aarch64 --version | tee /tmp/qemu-version.txt
           grep -q "version $QEMU_UPSTREAM_VERSION" /tmp/qemu-version.txt
 
-      - name: Install aarch64 musl cross toolchain
+      - name: Install aarch64 musl toolchain
         run: |
-          curl -fL --retry 3 -o /tmp/aarch64-linux-musl-cross.tgz \
-            https://musl.cc/aarch64-linux-musl-cross.tgz
-          sudo tar -xzf /tmp/aarch64-linux-musl-cross.tgz -C /opt
-          echo "/opt/aarch64-linux-musl-cross/bin" >> "$GITHUB_PATH"
+          sudo env ALPINE_MUSL_PREFIX=/opt/alpine-musl MUSL_WRAPPER_DIR=/opt/musl/bin \
+            bash guests/scripts/install-musl-toolchain.sh
+          echo "/opt/musl/bin" >> "$GITHUB_PATH"
 
       - name: Build guest artifacts (kernel, BusyBox, initramfs, rootfs)
         working-directory: ${{ github.workspace }}

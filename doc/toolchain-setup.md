@@ -139,7 +139,7 @@ Phase 1 的 M3/M4/M5 验收需要同时构建 `guests` 与 `service-vm`，而上
 | --- | --- | --- |
 | Rust | 1.99.1，`aarch64-unknown-none` target | hypervisor、SMMU shim、guest-stub；由仓库根 `rust-toolchain.toml` 锁定 |
 | GNU binutils/GCC | `aarch64-linux-gnu-gcc`（当前实测 GCC 15.2） | Linux 内核；可用 `~/.local/aarch64-unknown-linux-gnu/bin` |
-| musl 交叉工具链 | `aarch64-linux-musl-gcc`（musl 1.2.5） | 静态 `busybox`、`murus-service`、guest 测试程序；CI 从 musl.cc 安装 |
+| musl 交叉工具链 | `aarch64-linux-musl-gcc`（musl 1.2.5） | 静态 `busybox`、`murus-service`、guest 测试程序；CI 通过 `guests/scripts/install-musl-toolchain.sh` 从 Alpine v3.20 安装 musl 1.2.5 sysroot 并生成 `aarch64-linux-musl-gcc` 包装器 |
 | Linux kernel | 6.18.68 源 tarball；`bc flex bison libssl-dev libelf-dev` | 内核 + `murus-ipc` 模块；tarball 缓存在工作区 `tarball/` |
 | BusyBox | 1.36.1 源 tarball，`defconfig` 在 `guests/config/` | 静态 initramfs/rootfs 用户态；CI 下载固定 tarball |
 | QEMU | 本地实测 11.1.3；CI 固定 10.2.1 on Ubuntu 26.04 | `aarch64-softmmu`、`-M virt,virtualization=on,gic-version=3`；M4 需 `iommu=smmuv3` |
@@ -155,7 +155,7 @@ Phase 1 的 M3/M4/M5 验收需要同时构建 `guests` 与 `service-vm`，而上
 本地 macOS 验证环境曾使用：
 
 ```sh
-export PATH="$HOME/.cargo/bin:$HOME/.local/aarch64-unknown-linux-gnu/bin:$HOME/.local/aarch64-linux-musl-cross/bin:$HOME/.local/qemu/bin:$PATH"
+export PATH="$HOME/.cargo/bin:$HOME/.local/aarch64-unknown-linux-gnu/bin:/opt/musl/bin:$HOME/.local/aarch64-linux-musl-cross/bin:$HOME/.local/qemu/bin:$PATH"
 ```
 
 注意：CI 的 QEMU 版本与本地验证版本可以不同，CI 的安装与测试命令以 `.github/workflows/ci.yml` 和 `guests/README.md` 为准；不要把本机路径硬编码进交付脚本。
