@@ -8,7 +8,7 @@
 | 里程碑 | 结论 | 主要证据 | 偏差 / 未满足项 |
 |---|---|---|---|
 | M1 配置/镜像/FP/UART/关机 | 完成 | `make test-run`、`make test-inject`（CI）、负向配置 fixtures、`make test-m3` 中使用同一配置链 | FP 上下文：M4 静态 1:1 配置采用 AOU-019 的直接放行；M5 TDM vCPU 分时由 EL1 helper 保存/恢复（AOU-029）。本机 gdb 环境限制见 M2 行。 |
-| M2 SMP/vGIC/vTimer | 完成 | `make test-run`（4 核）、PSCI/vTimer/vGIC/维护中断断言、`test-inject-nested` 在 CI 配置 | 本机 `test-inject` 受 aarch64 gdb 的 Python 3.14 动态库缺失影响未复跑；CI 已配置该路径。 |
+| M2 SMP/vGIC/vTimer | 完成 | `make test-run`（4 核）、PSCI/vTimer/vGIC/维护中断断言、`test-inject-nested` 在 CI 配置 | 本机缺少可用的 aarch64 gdb，标准脚本未复跑；已用 LLDB 等价验证 `test-inject`（退出码 4）与 `test-inject-nested`（退出码 5）；CI 配置 gdb-multiarch 与标准脚本。 |
 | M3 Linux guest + virtio + 服务 VM | 完成 | `make test-m3`、`test-m3-sa004`、musl BusyBox/服务 daemon/vsock-test 工件、host 生成 DTB | owner 寄存器页按 prompt 要求以只读映射，写全部触发 EL2 并用服务 mailbox 转发；feature/queue 语义与每队列视图由服务 VM 维护（ADR-004 偏差消除，AOU-020）。 |
 | M4 SMMU program-then-lock + host PCIe | 完成 | `make test-m4`（host blk/net/vsock 数据面）、`test-m4-sa003`、锁定 stage-2 STE、全量流表/寄存器审计、锁定后 SMMU MMIO fault | QEMU 11.1.3 smmuv3 模型为功能子集；Phase 2 真板需重新枚举别名/EL3/power/clock/reset 通道（已在 AOU/ADR 记录）。 |
 | M5 4-VM/TDM/测量/trait 冻结/跟踪矩阵 | 完成 | `make test-m5`（含 TDM 测量）、`tools/trace-requirements.py`、`platform-trait-freeze.md`、`architecture-freeze.md`、`m5-tdm-report.md` | TDM 测量为 QEMU TCG 指示性数据，不代表真板时延；prompt 已允许。 |
@@ -27,5 +27,5 @@
 
 ## 仍待处理
 
-1. 本机 `make test-inject` 因 gdb 动态库缺失未复跑；需在 CI/干净 Linux 环境确认（CI 已配置该路径）。
+1. 本机缺少 aarch64 gdb，`make test-inject`/`test-inject-nested` 标准脚本未直接运行；已用 LLDB 对 QEMU gdbstub 做等价注入验证（exit 4/5），CI 配置 gdb-multiarch 与标准脚本。
 2. Phase 2 真板项（RK3588S、SMMU 真板攻击面/EL3/别名/power 通道、真实 Android/ADAS/仪表用户态）不在 Phase 1 范围。

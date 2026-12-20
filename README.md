@@ -196,7 +196,7 @@ tools/
 **已知缺口 / 后续（Phase 1 之后的真实缺口）：**
 
 * QEMU 11.1.3 的 SMMUv3 模型仅覆盖 Phase 1 所需的静态流表/stage-2 子集，Phase 2 真板必须重新枚举 EL3/别名/power 通道（AOU-023、AOU-026）；
-* `test-inject` 受本机 gdb Python 3.14 动态库缺失影响未复跑；CI 已配置 `test-inject`/nightly 路径。
+* 本机缺少可用的 aarch64 gdb（gdb-multiarch 的 Python 动态库缺失），标准 `test-inject`/`test-inject-nested` 脚本未复跑；已用 LLDB 对 QEMU gdbstub 做等价注入，验证 stage-2 fault（退出码 4）与 nested EL2 fault（退出码 5）路径；CI 配置了 gdb-multiarch 与这两个脚本。
 
 ## 文档
 
