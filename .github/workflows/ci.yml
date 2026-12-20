@@ -115,9 +115,9 @@ jobs:
           grep -q "running at EL2" /tmp/test-run.log
           grep -q "\[switch 1[01]\]" /tmp/test-run.log
           grep -q "vms=3" /tmp/test-run.log
-          grep -q "vm=0 counter=" /tmp/test-run.log
-          grep -q "vm=1 counter=" /tmp/test-run.log
-          grep -q "vm=2 counter=" /tmp/test-run.log
+          grep -q "vm=0 vcpu=0 counter=" /tmp/test-run.log
+          grep -q "vm=1 vcpu=0 counter=" /tmp/test-run.log
+          grep -q "vm=2 vcpu=0 counter=" /tmp/test-run.log
           grep -q "TEST PASS" /tmp/test-run.log
           grep -q "\[vgic maint\]" /tmp/test-run.log
           grep -q "core=0 vm=" /tmp/test-run.log
