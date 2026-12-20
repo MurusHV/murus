@@ -105,6 +105,16 @@ def check_logs(stdio: str, uart: str) -> list[str]:
     return errors
 
 
+def preserve_logs(mode: str, files: list[Path]) -> None:
+    """Copy failing QEMU logs out of the temporary directory for diagnosis."""
+    dest = REPO / "target" / "test-m5-logs" / f"{mode}-{time.strftime('%Y%m%d-%H%M%S')}"
+    dest.mkdir(parents=True, exist_ok=True)
+    for path in files:
+        if path.exists():
+            shutil.copy2(path, dest / path.name)
+    print(f"  logs preserved: {dest}")
+
+
 def mode_boot() -> int:
     config = REPO / "crates/platform-qemu-virt/config/m5.toml"
     kernel = build(config)
@@ -134,6 +144,8 @@ def mode_boot() -> int:
         ):
             if required not in (stdio_text + text):
                 errors.append(f"missing {required!r}")
+        if errors:
+            preserve_logs("boot", [stdio, uart])
         print(f"M5 boot: {'PASS' if not errors else 'FAIL'}")
         for e in errors:
             print(f"  - {e}")
@@ -182,6 +194,8 @@ def mode_tdm() -> int:
         print(f"M5 TDM: {'PASS' if not errors else 'FAIL'}")
         for e in errors:
             print(f"  - {e}")
+        if errors:
+            preserve_logs("tdm", [stdio, uart])
         return 1 if errors else 0
 
 
@@ -209,6 +223,8 @@ def mode_test_run() -> int:
         print(f"M5 test-run: {'PASS' if not errors else 'FAIL'}")
         for e in errors:
             print(f"  - {e}")
+        if errors:
+            preserve_logs("test-run", [stdio, uart])
         return 1 if errors else 0
 
 

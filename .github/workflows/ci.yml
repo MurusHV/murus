@@ -21,7 +21,7 @@ jobs:
   build-and-test:
     runs-on: ubuntu-26.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Install Rust toolchain (1.99.1 + aarch64-unknown-none)
         uses: dtolnay/rust-toolchain@stable
@@ -294,19 +294,19 @@ jobs:
     timeout-minutes: 60
     steps:
       - name: Checkout hypervisor
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           path: murus
 
       - name: Checkout guests
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           repository: MurusHV/guests
           ref: develop
           path: guests
 
       - name: Checkout service-vm
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           repository: MurusHV/service-vm
           ref: develop
@@ -345,6 +345,10 @@ jobs:
         working-directory: ${{ github.workspace }}/murus
         run: python3 tools/test-m3.py normal
 
+      - name: Linux VM generic IPC end-to-end
+        working-directory: ${{ github.workspace }}/murus
+        run: python3 tools/test-linux-ipc.py
+
       - name: SA-004 end-to-end
         working-directory: ${{ github.workspace }}/murus
         run: python3 tools/test-m3.py sa004
@@ -361,19 +365,19 @@ jobs:
     timeout-minutes: 60
     steps:
       - name: Checkout hypervisor
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           path: murus
 
       - name: Checkout guests
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           repository: MurusHV/guests
           ref: develop
           path: guests
 
       - name: Checkout service-vm
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           repository: MurusHV/service-vm
           ref: develop

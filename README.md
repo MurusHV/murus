@@ -4,7 +4,7 @@
 
 Murus 是一个面向车载 ARM 平台的 **Type-1（裸机、EL2 常驻）Hypervisor**，采用**静态分区分离内核**路线，以 Rust `no_std` 实现，许可证 [Apache-2.0](./LICENSE)。
 
-本仓库当前处于 **Phase 1（M1–M5 已完成，待推送/发布）**：在 QEMU（aarch64 `virt` 机型，`-smp 4`）上验证配置驱动的多 VM 分区隔离、构建期配置验证器、定稿 guest 镜像格式、每 VM 虚拟 PL011 与 VM 标签汇聚日志、真实关机/复位路径、每核调度与 PSCI、vGICv3/vTimer 虚拟中断、Linux guest 的 GICv3/DTB 引导，以及 virtio-mmio（blk/net/vsock）经服务 VM 的转发链和 QEMU 上的确定性验收测试；M4 的宿主 PCIe/SMMU program-then-lock 与 M5 的 4-VM/TDM 边缘超配、platform trait 冻结已落地（QEMU 级验证，真板留 Phase 2）。长期目标是 certification-ready 的开源项目（对齐 [Ferrocene](https://ferrocene.dev/) 认证子集，见 [`doc/ferrocene-certified-subset.md`](./doc/ferrocene-certified-subset.md)）。
+本仓库当前处于 **Phase 1（M1–M5 已完成）**：在 QEMU（aarch64 `virt` 机型，`-smp 4`）上验证配置驱动的多 VM 分区隔离、构建期配置验证器、定稿 guest 镜像格式、每 VM 虚拟 PL011 与 VM 标签汇聚日志、真实关机/复位路径、每核调度与 PSCI、vGICv3/vTimer 虚拟中断、Linux guest 的 GICv3/DTB 引导，以及 virtio-mmio（blk/net/vsock）经服务 VM 的转发链和 QEMU 上的确定性验收测试；M4 的宿主 PCIe/SMMU program-then-lock 与 M5 的 4-VM/TDM 边缘超配、platform trait 冻结已落地（QEMU 级验证，真板留 Phase 2）。长期目标是 certification-ready 的开源项目（对齐 [Ferrocene](https://ferrocene.dev/) 认证子集，见 [`doc/ferrocene-certified-subset.md`](./doc/ferrocene-certified-subset.md)）。
 
 版本号以 `Cargo.toml` 的 `[workspace.package] version` 与 git tag 为准；`main` 只接收 `release/*` 与 `hotfix/*` 的合并，日常开发在 `develop`（流程见 [`CONTRIBUTING.md`](./CONTRIBUTING.md)）。
 
@@ -42,6 +42,7 @@ crate 边界原则：`murus-hv-core` **不包含任何 MMIO 地址与平台寄�
 | `make test` | 主机侧单元测试（`murus-hv-core` + `murus-config` 负向配置夹具） |
 | `make debug` | QEMU 挂起并启动 GDB stub（`localhost:1234`） |
 | `make test-ipc` | 通用 IPC 端到端：两个 bare-metal VM 经 8 KiB 静态共享通道与 `HVC #4` doorbell，sender 发送 `ping`，receiver 输出 `ipc recv ping` |
+| `make test-ipc-linux` | Linux VM 通用 IPC：host DTB 声明 `murus,ipc` 端点，内置 platform 驱动 + `/dev/murus-ipcN`，ADAS sender 与 service receiver 完成 `send PASS`/`recv PASS` |
 | `make test-run` | 确定性运行：每个活跃核完成 12 轮切换后 semihosting 退出并输出 `TEST PASS`，VM UART 输出写入 `target/murus-vm-uart.log`，启动日志含 `[vgic maint]`、三核 `[switch]` 与 VM 标签的 `psci`/`smc`/`guest`/`vtimer`（CI 用） |
 | `make test-inject` | 故障注入回归：用 gdb 破坏 VM0 的计数器基址，断言 stage-2 fault 被隔离并输出 `TEST FAIL (vm halted = 0x1, …)`、QEMU 以 guest 退出码 4 结束（需 aarch64 版 gdb，自动探测或 `GDB=/path/to/gdb` 指定） |
 | `make test-m3` | M3 端到端：三 VM 启动、ADAS Linux 挂载 virtio-blk rootfs、net/vsock 内部往返（需 sibling `guests`/`service-vm` 构建产物在 `../tarball/m3`） |
@@ -50,6 +51,27 @@ crate 边界原则：`murus-hv-core` **不包含任何 MMIO 地址与平台寄�
 | `make test-m4` | M4 SMMU 端到端：`iommu=smmuv3` 下服务 VM shim 配置→EL2 审计/锁定→锁定后写 fault→Linux 启动与 PCIe 枚举（需 sibling 构建产物在 `../tarball/m3`） |
 | `make test-m4-sa003` | M4 SA-003 审计失败注入：shim 写入越权流表项，EL2 审计拒绝锁定，服务 Linux 不进入 |
 | `make clean` | 清理构建产物 |
+
+### 跨仓库与 Linux guest 工件
+
+Phase 1 的完整验收不只需要本仓库。六个仓库的检出与分支关系见 [`manifest`](https://github.com/MurusHV/manifest)（`repo init -u https://gitee.com/murus/manifest.git -b develop`，GitHub 镜像 `https://github.com/MurusHV/manifest.git`）；各仓库默认使用 `develop`，历史评审交付包 `review` 固定在 `main`。
+
+构建顺序如下（在工作区根目录执行）：
+
+```sh
+# 工具链：Rust 1.99.1 + aarch64-unknown-none、aarch64-linux-gnu-gcc、aarch64-linux-musl-gcc、QEMU、内核构建依赖
+# 具体版本与本地布局见 doc/toolchain-setup.md
+guests/scripts/build-all.sh          # 构建 musl BusyBox / murus-service / 测试 / rootfs / initramfs / Linux Image / guest-linux.img / lock
+make -C murus build                  # 构建 hypervisor
+make -C murus test-m3                # 需要 ../tarball/m3 的 guest 工件
+make -C murus test-m4                # 需要 QEMU iommu=smmuv3 与 guest 工件
+make -C murus test-m5                # 4 VM / TDM
+```
+
+- `guests`：内核、BusyBox、initramfs/rootfs 与端到端 guest 测试，说明见 [`guests/README.md`](https://github.com/MurusHV/guests)。
+- `service-vm`：服务 VM 的静态用户态与后端 daemon，说明见 [`service-vm/README.md`](https://github.com/MurusHV/service-vm)。
+- 工件输出到工作区根的 `tarball/m3/`（不进入 Git），内核/BusyBox 源 tarball 也缓存在 `tarball/`，可预置以支持离线构建；`build-all.sh` 依赖同级的 `service-vm` 仓库，缺少它会失败。
+- CI 会在全新 runner 上安装固件、交叉/musl 工具链并重新构建这些工件；本地缺少 `../tarball/m3` 时，`test-m3`/`test-m4`/`test-m5` 会明确报错而不是跳过。
 
 `make run` 的预期输出（计数器与 CNTPCT 数值随运行时刻变化）：
 
@@ -84,8 +106,8 @@ CI（[`.github/workflows/ci.yml`](./.github/workflows/ci.yml)）与本机命令�
 | 门禁 | 命令 | 判据 |
 | --- | --- | --- |
 | 构建 | `make build` | 交叉编译零警告（`missing_docs` 由 workspace lints 强制） |
-| 主机单元测试 + 配置负向夹具 | `cargo test -p murus-hv-core`、`cargo test -p murus-config` | 全部通过（stage-2/调度/配置验证/镜像格式与 16 个非法/合法配置夹具） |
-| doctest | `cargo test --doc --workspace` | 23 项示例全部通过 |
+| 主机单元测试 + 配置负向夹具 | `cargo test -p murus-hv-core`、`cargo test -p murus-config` | 全部通过（stage-2/调度/配置验证/镜像格式与 15 个非法/合法配置夹具） |
+| doctest | `cargo test --doc --workspace` | 25 项示例全部通过 |
 | Clippy（交叉） | `cargo clippy --target aarch64-unknown-none -p murus-hv-core -p murus-platform-qemu-virt -p murus-guest-stub -p murus-smmu-shim --lib --bins -- -D warnings` | rc=0 |
 | Clippy（主机） | `cargo clippy -p murus-hv-core --all-targets -- -D warnings`、`cargo clippy -p murus-config --all-targets -- -D warnings` | rc=0 |
 | FP/SIMD 静态审计 | `tools/fp-audit.sh` | 可执行段 0 条 FP/SIMD/SVE，rc=0 |
@@ -100,7 +122,7 @@ E1 文档覆盖口径（`grep` 计数与本机等价复现命令）见 [`doc/req
 
 ## 静态审计：fp-audit
 
-hypervisor 运行在 EL2，只要自身**一条 FP/SIMD 指令都不执行**，则必须明确客户机 FP/SIMD 策略。M1 采用 **deny-and-hide**：`CPTR_EL2.TFP/TZ` 拒绝 guest 的 FP/SIMD/SVE 访问，guest 可见的 `ID_AA64PFR0_EL1` 报告无 FP/SIMD/SVE 实现（不保存/恢复 V0–V31/FPCR/FPSR，因为保存它们需要 EL2 执行 FP/SIMD 指令，会违反 fp-audit 硬门禁）。详见 [`doc/aou-assumptions.md`](./doc/aou-assumptions.md) AOU-013。`tools/fp-audit.sh` 反汇编最终 ELF 的**可执行段**，保证 0 条 FP/SIMD/SVE 指令（退出码 0）：
+hypervisor 运行在 EL2，只要自身**一条 FP/SIMD 指令都不执行**，则必须明确客户机 FP/SIMD 策略。该策略随 Phase 1 演进：M1 采用 **deny-and-hide**（AOU-013，已 retired）；M3/M4 在静态 1:1 绑定前提下按 AOU-019 直接放行 guest FP；M5 引入 TDM 后，分时 vCPU 的 `q0–q31`/`FPCR`/`FPSR` 由 EL1 的 FP helper 保存/恢复，经 `HVC #5` 进入，EL2 自身仍不执行任何 FP/SIMD 指令（AOU-029）。详见 [`doc/aou-assumptions.md`](./doc/aou-assumptions.md)。`tools/fp-audit.sh` 反汇编最终 ELF 的**可执行段**，保证 0 条 FP/SIMD/SVE 指令（退出码 0）：
 
 ```sh
 tools/fp-audit.sh        # 自动扫描 target/ 下的 aarch64 ELF
@@ -169,7 +191,8 @@ tools/
 * guest 构建链位于 sibling repos `guests`/`service-vm`；`tools/test-m3.py normal`/`sa004` 与 CI `m3-end-to-end` 验收；SA-004 压测、drop 与越权写均有断言；
 * 服务 VM 用户态为 **musl 静态**（`busybox`、`murus-service`、`vsock-test`）；CI 安装 aarch64 musl 工具链，`guests/artifacts.lock` 记录 musl 工件哈希；
 * 通用 IPC：`[[ipc]]` 静态单向共享通道（8 KiB）、`HVC #4` doorbell、per-VM pending 合并与虚拟 IRQ 注入；bare-metal sender/receiver 测试与 host 验证；能力/失败语义见 AOU-030、ADR-013；
-* 文档：AOU-019..022、AOU-030、ADR-004/013、NOTES §7、E1 计数 89 段。
+* Linux VM 通用 IPC：host DTB 为每个端点生成 `murus,ipc` 节点，内置驱动 `guests/kernel/driver/murus-ipc.c` 暴露 `/dev/murus-ipcN`，发送方经 HVC #4 门铃、接收方由虚拟 IRQ 驱动；`make test-ipc-linux` 验收；内核补丁队列包含 `0001-murus-ipc.patch`；见 AOU-031、ADR-014；
+* 文档：AOU-019..022、AOU-030/031、ADR-004/013/014、NOTES §7、E1 计数 89 段。
 
 **M5 已实现：**
 

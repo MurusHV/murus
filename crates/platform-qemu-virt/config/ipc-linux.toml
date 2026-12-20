@@ -1,0 +1,97 @@
+# SPDX-FileCopyrightText: 2026 Murus contributors
+# SPDX-License-Identifier: Apache-2.0
+#
+# M3 reference configuration: instrument stub on pCPU0, ADAS Linux placeholder
+# on pCPU1, service-VM Linux on pCPU2. Guest Linux artifacts are consumed from
+# the workspace-level tarball/m3 directory (never committed to murus).
+[hypervisor]
+name = "ipc-linux"
+version = 1
+smp = true
+ipc_test = true
+
+[memory]
+base = 0x40000000
+size = 0x80000000
+
+[[vm]]
+name = "instrument"
+kind = "stub"
+vcpus = 1
+pcpu = 0
+safety = true
+ram_base = 0x50000000
+ram_size = 0x00800000
+image = "guest-stub"
+entry_offset = 0
+load_offset = 0
+uart_base = 0x0a000000
+uart_irq = 32
+descriptor_base = 0x50006000
+boot_group = 0
+executable = true
+
+[[vm]]
+name = "adas"
+kind = "linux"
+vcpus = 1
+pcpu = 1
+safety = false
+ram_base = 0x51000000
+ram_size = 0x10000000
+image = "../../../../tarball/m3/Image"
+entry_offset = 0
+load_offset = 0
+uart_base = 0x0a001000
+uart_irq = 33
+descriptor_base = 0
+boot_group = 0
+executable = true
+
+[[vm]]
+name = "service"
+kind = "linux"
+vcpus = 1
+pcpu = 2
+safety = false
+ram_base = 0x61000000
+ram_size = 0x10000000
+image = "../../../../tarball/m3/Image"
+entry_offset = 0
+load_offset = 0
+uart_base = 0x0a002000
+uart_irq = 34
+descriptor_base = 0
+boot_group = 0
+executable = true
+
+[[irq]]
+intid = 32
+vm = "instrument"
+vcpu = 0
+
+[[irq]]
+intid = 33
+vm = "adas"
+vcpu = 0
+
+[[irq]]
+intid = 34
+vm = "service"
+vcpu = 0
+
+[[ipc]]
+name = "adas-to-service"
+from = "adas"
+to = "service"
+base = 0x78000000
+irq = 51
+
+[[irq]]
+intid = 51
+vm = "service"
+vcpu = 0
+
+[[boot_group]]
+id = 0
+members = ["instrument", "adas", "service"]

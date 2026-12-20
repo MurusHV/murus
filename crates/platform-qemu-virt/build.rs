@@ -78,8 +78,14 @@ fn generate_config(manifest_dir: &str, stub: &Path, shim: &Path, config: &Path) 
         Path::new(manifest_dir).join("../..").join(config)
     };
     let gen_dir = PathBuf::from(&out_dir).join("generated");
-    let _summary = murus_config::generate_with_shim(&config, stub, Some(shim), &gen_dir)
+    let summary = murus_config::generate_with_shim(&config, stub, Some(shim), &gen_dir)
         .expect("failed to generate embedded guest configuration");
+    // The generated code embeds guest images with include_bytes!, but Cargo's
+    // build-script dependency set must name those images explicitly so a new
+    // guest Image or initramfs rebuilds the hypervisor.
+    for input in &summary.inputs {
+        println!("cargo:rerun-if-changed={}", input.display());
+    }
 }
 
 /// Builds `guest-stub.bin` into `$OUT_DIR`.

@@ -373,6 +373,7 @@ pub fn load_with_shim(
     let version = opt_u64(hyper, "version", "hypervisor", CONFIG_VERSION as u64)? as u32;
     let smp = opt_bool(hyper, "smp", false)?;
     let sa004_test = opt_bool(hyper, "sa004_test", false)?;
+    let ipc_test = opt_bool(hyper, "ipc_test", false)?;
     let tdm_measure = opt_bool(hyper, "tdm_measure", false)?;
 
     let mem = root
@@ -801,6 +802,7 @@ pub fn load_with_shim(
         ram_size,
         smp,
         sa004_test,
+        ipc_test,
         tdm_measure,
         vms: vm_static,
         irq_routes: irq_static,
@@ -1127,7 +1129,7 @@ pub fn generate_code(config: &Config, image_files: &[PathBuf]) -> String {
         m4_fields = "    pcie: None,\n    smmu: None,\n    shim: None,\n".to_string();
     }
     s.push_str(&format!(
-"pub static MURUS_CONFIG: murus_hv_core::config::Config = murus_hv_core::config::Config {{\n    name: {:?},\n    version: {},\n    hash: {:#x},\n    ram_base: {:#x},\n    ram_size: {:#x},\n    smp: {},\n    sa004_test: {},\n    tdm_measure: {},\n    vms: &MURUS_VMS,\n    irq_routes: &MURUS_IRQ_ROUTES,\n    virtio: &MURUS_VIRTIO,\n    ipc: &MURUS_IPC,\n    mmio: &MURUS_MMIO,\n    tdm: &MURUS_TDM,\n    boot_groups: &MURUS_BOOT_GROUPS,\n{}",
+"pub static MURUS_CONFIG: murus_hv_core::config::Config = murus_hv_core::config::Config {{\n    name: {:?},\n    version: {},\n    hash: {:#x},\n    ram_base: {:#x},\n    ram_size: {:#x},\n    smp: {},\n    sa004_test: {},\n    ipc_test: {},\n    tdm_measure: {},\n    vms: &MURUS_VMS,\n    irq_routes: &MURUS_IRQ_ROUTES,\n    virtio: &MURUS_VIRTIO,\n    ipc: &MURUS_IPC,\n    mmio: &MURUS_MMIO,\n    tdm: &MURUS_TDM,\n    boot_groups: &MURUS_BOOT_GROUPS,\n{}",
         config.name,
         config.version,
         config.hash,
@@ -1135,6 +1137,7 @@ pub fn generate_code(config: &Config, image_files: &[PathBuf]) -> String {
         config.ram_size,
         config.smp,
         config.sa004_test,
+        config.ipc_test,
         config.tdm_measure,
         m4_fields
     ));

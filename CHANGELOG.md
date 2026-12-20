@@ -7,6 +7,11 @@
 
 ## [Unreleased]
 
+### Added (Linux VM 通用 IPC)
+
+- Linux guest 端点：host 构建期 DTB 生成 `murus,ipc` 节点（channel-id/role/receiver IRQ），新增 built-in platform 驱动 `guests/kernel/driver/murus-ipc.c` 与 UAPI 头文件，暴露 `/dev/murus-ipcN`；sender 经 ioctl 的 `HVC #4` 门铃、receiver 由虚拟 IRQ 唤醒并 ACK。
+- 新增 `ipc-linux.toml` 与 `make test-ipc-linux`（ADAS sender → service receiver，`send PASS`/`recv PASS`）；内核目标补丁队列加入 `0001-murus-ipc.patch`、defconfig 启用 `CONFIG_MURUS_IPC=y`；Linux 测试程序进入 musl 工件与 artifact lock；文档见 AOU-031、ADR-014。
+
 ### Added (通用 IPC)
 
 - 配置驱动的静态单向 IPC 通道：`[[ipc]]`（name/from/to/base/irq）、8 KiB 共享区、sender/receiver stage-2 映射、`HVC #4` doorbell、per-VM pending 合并与虚拟 IRQ 注入；EL2 不解析 payload。

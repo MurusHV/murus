@@ -319,3 +319,9 @@
 **ADR-008 四要素**：capability 是静态 channel index（仅 bound sender 可调用）；调用者是 guest EL1；失败语义为 `IPC_ERR_INVALID`（不存在/非 sender）与 `IPC_ERR_NOT_READY`（receiver halted），成功返回 `IPC_OK`，门铃可合并（coalesce）；证据 ID 为 `EVID-M3-IPC`。
 
 **证据 ID**：`EVID-M3-IPC`（`make test-ipc`：sender 的 `HVC #4` 与 receiver 收到 `ipc recv ping`；host 单测覆盖 pending 合并/清除与配置验证）。**失效后果**：静态配置错误会在构建期/启动校验失败；guest 不遵守索引协议或未及时 EOI 时按协议自行恢复，EL2 不介入 payload。
+
+## AOU-031 Linux VM 通用 IPC 端点（M3）
+
+**假设**：Linux guest 通过宿主构建期生成的 DTB 发现通用 IPC 端点。每个属于该 VM 的通道在 DTB 中生成一个 `murus,ipc` 平台节点，携带 8 KiB `reg`、`murus,channel-id`、`murus,role`（sender/receiver）以及 receiver 的 GIC SPI 中断；EL2 仍只实现 AOU-030 的静态共享区与 `HVC #4` 门铃，不解析环形索引或业务 payload。Linux 侧使用内置 platform 驱动 `drivers/misc/murus-ipc.c`，把共享区映射为 `/dev/murus-ipcN`：sender 写共享区后通过 ioctl 执行 `HVC #4`，receiver 在虚拟 IRQ 后读取并 ACK。驱动必须以 built-in（`CONFIG_MURUS_IPC=y`）随 M3 内核一起构建，rootfs 中放置静态测试程序 `murus-ipc-test`。
+
+**为什么选择**：DTB 发现符合 M3「host 生成 DTB、运行时 EL2 不解析 DTB/TOML」的边界；HVC 门铃与 bare-metal IPC 共用同一 capability/失败语义，避免为 Linux 复制 EL2 逻辑。**证据 ID**：`EVID-M3-IPC-LINUX`（`make test-ipc-linux`：ADAS sender 与 service receiver 各自完成 `send PASS`/`recv PASS`；host DTB 单测覆盖 IPC 节点；`murus-ipc-test` 已进入 artifact lock）。**失效后果**：driver/DTB ABI 不匹配时 Linux 设备无法 probe，测试直接失败；驱动或 guest 不遵守环形协议时只影响该通道，EL2 不介入 payload。

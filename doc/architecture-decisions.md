@@ -289,4 +289,15 @@
   3. 共享区布局与环形读写协议由 guest 侧约定（`crates/hv-core/src/ipc.rs` 给出常量）；失败语义见 AOU-030；遵循 ADR-008 的 capability/调用者/失败语义/证据 ID 四要素。
 - **后果**：IPC 不扩大 EL2 的语义解析面，也不引入动态资源分配；代价是通道静态、每通道一个 sender、无端到端流控，sender 需遵守环形索引约定。IPC 是 M3 的代码骨架与独立验证路径，不替代 virtio 的寄存器页转发模型；vhost/virtio 仍由服务 VM 实现。
 - **备选**：SGI 中断直接通知（需要目标核绑定与 EL2 路由，扩展性差）；共享内存轮询（无事件、浪费预算）；virtio-vsock 作为唯一 IPC（把通用服务通信绑死在 virtio 语义上）。
-- **证据**：`crates/hv-core/src/ipc.rs`、`crates/hv-core/src/config.rs`（`IpcChannel`/验证）、`crates/guest-stub/src/entry.s`、`crates/platform-qemu-virt/config/ipc.toml`、`tools/test-ipc.py`、`make test-ipc`。
+- **证据**：`crates/hv-core/src/ipc.rs`、`crates/hv-core/src/config.rs`（`IpcChannel`/验证）、`crates/guest-stub/src/entry.s`、`crates/platform-qemu-virt/config/ipc.toml`、`tools/test-ipc.py`、`make test-ipc`；Linux 端点见 ADR-014/AOU-031。
+
+## ADR-014：Linux VM IPC 端点发现与驱动边界（M3）
+
+- **背景**：M3 已将 Linux 作为 ADAS/service guest 运行；通用 IPC 的 bare-metal 实现（ADR-013）只有 stub 能直接调用 `HVC #4`，Linux 需要可发现、可测试、且不扩大 EL2 语义面的入口。
+- **决定**：
+  1. 复用 ADR-013 的静态 `[[ipc]]` 通道与 8 KiB 共享区；host 构建期 DTB 为每个端点生成 `murus,ipc` 节点（reg/channel-id/role/interrupts），EL2 不解析 DTB。
+  2. Linux 使用 built-in platform 驱动（`drivers/misc/murus-ipc.c` + `include/uapi/linux/murus_ipc.h`），暴露 `/dev/murus-ipcN`；sender 经 ioctl 执行 `HVC #4` doorbell，receiver 以虚拟 IRQ 和 ACK 配合；共享区布局/环形协议仍由 guest 约定。
+  3. 驱动随 6.18.68 目标 patch queue 构建（`CONFIG_MURUS_IPC=y`），静态测试程序 `murus-ipc-test` 进 initramfs/rootfs 与 artifact lock；测试配置 `ipc-linux.toml` 基于 M3 三 VM 基线。
+- **后果**：Linux 与 bare-metal 共用同一 capability/失败语义（AOU-030），EL2 不解析 payload；新增一个内核补丁队列项和 DT ABI（AOU-031）。代价是内核需 rebuilt/revalidated，且通道仍为静态、单 sender。
+- **备选**：把 IPC 实现为 virtio-vsock 设备（会把通用 IPC 绑定到 virtio 语义且扩大 device 配置面）；用户态直接映射物理地址（不可行且绕过 capability 校验）；运行时动态创建通道（违反静态配置/EL2 最小语义原则）。
+- **证据**：`guests/kernel/driver/murus-ipc.c`、`guests/kernel/patches/0001-murus-ipc.patch`、`guests/include/linux/murus_ipc.h`、`guests/tests/murus-ipc-test.c`、`murus/tools/test-linux-ipc.py`、`make test-ipc-linux`。

@@ -15,6 +15,7 @@
 
 use murus_hv_core::config::PAGE_SIZE;
 use murus_hv_core::config::{virtio_alias_base, Config, VmKind};
+use murus_hv_core::ipc::IPC_MAP_BYTES;
 
 pub const GIC_DIST_BASE: u64 = 0x0800_0000;
 pub const GIC_DIST_SIZE: u64 = 0x0001_0000;
@@ -351,6 +352,9 @@ pub fn build_linux_dtb(config: &Config, index: usize, buf: &mut [u8]) -> Option<
     if config.sa004_test && !append_bytes(args, &mut args_len, b" murus.sa004_test=halt") {
         return None;
     }
+    if config.ipc_test && !append_bytes(args, &mut args_len, b" murus.ipc_test=1") {
+        return None;
+    }
     if vm.name == "service" {
         if !append_bytes(args, &mut args_len, b" murus.role=service") {
             return None;
@@ -581,6 +585,44 @@ pub fn build_linux_dtb(config: &Config, index: usize, buf: &mut [u8]) -> Option<
         }
     }
 
+    // Static IPC endpoints. A Linux guest discovers one platform device per
+    // configured one-way channel endpoint. Receivers get the channel virtual
+    // interrupt; senders only need the doorbell capability.
+    for (ch_index, ch) in config.ipc.iter().enumerate() {
+        let role = if ch.from as usize == index {
+            "sender"
+        } else if ch.to as usize == index {
+            "receiver"
+        } else {
+            continue;
+        };
+        let mut ipc_slot = MaybeUninit::<[u8; 48]>::uninit();
+        let ipc_block = zeroed_array(&mut ipc_slot);
+        let ipc_name = build_node_name(ipc_block, b"ipc@", b"\0", ch.base);
+        let ipc_name = core::str::from_utf8(&ipc_name[..ipc_name.len() - 1]).ok()?;
+        if !w.begin_node(ipc_name) {
+            return None;
+        }
+        w.property_str("compatible", "murus,ipc");
+        w.property_cells(
+            "reg",
+            &[
+                (ch.base >> 32) as u32,
+                ch.base as u32,
+                (IPC_MAP_BYTES >> 32) as u32,
+                IPC_MAP_BYTES as u32,
+            ],
+        );
+        w.property_u32("murus,channel-id", ch_index as u32);
+        w.property_str("murus,role", role);
+        if role == "receiver" {
+            w.property_cells("interrupts", &[0, ch.irq.saturating_sub(32), 4]);
+        }
+        if !w.end_node() {
+            return None;
+        }
+    }
+
     // ---- M4: PCIe root complex for the host VM ----
     //
     // Only the VM that owns the host PCIe devices sees the ECAM/MMIO windows.
@@ -736,6 +778,7 @@ mod tests {
             ram_size: 0x1000_0000,
             smp: true,
             sa004_test: false,
+            ipc_test: false,
             tdm_measure: false,
             vms,
             irq_routes: &[],
@@ -777,6 +820,33 @@ mod tests {
         let mut buf = [0u8; FDT_MAX_SIZE];
         let size = build_linux_dtb(&config, 0, &mut buf).unwrap();
         std::fs::write("/tmp/murus-fdt-test.dtb", &buf[..size]).unwrap();
+    }
+
+    #[test]
+    fn emits_ipc_endpoint_node_and_bootarg() {
+        let mut config = test_config();
+        config.ipc_test = true;
+        config.ipc = Box::leak(
+            vec![IpcChannel {
+                name: "self",
+                from: 0,
+                to: 0,
+                base: 0x6000_0000,
+                irq: 51,
+            }]
+            .into_boxed_slice(),
+        );
+        let mut buf = [0u8; FDT_MAX_SIZE];
+        let size = build_linux_dtb(&config, 0, &mut buf).unwrap();
+        let all = &buf[..size];
+        let contains = |needle: &[u8]| all.windows(needle.len()).any(|w| w == needle);
+        assert!(contains(b"ipc@60000000"));
+        assert!(contains(b"murus,ipc"));
+        assert!(contains(b"sender"));
+        assert!(contains(b"murus.ipc_test=1"));
+        let strings = core::str::from_utf8(&buf[STRINGS_OFF..size]).unwrap();
+        assert!(strings.contains("murus,channel-id"));
+        assert!(strings.contains("murus,role"));
     }
 
     #[test]

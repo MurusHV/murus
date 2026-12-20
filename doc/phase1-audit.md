@@ -9,7 +9,7 @@
 |---|---|---|---|
 | M1 配置/镜像/FP/UART/关机 | 完成 | `make test-run`、`make test-inject`（CI）、负向配置 fixtures、`make test-m3` 中使用同一配置链 | FP 上下文：M4 静态 1:1 配置采用 AOU-019 的直接放行；M5 TDM vCPU 分时由 EL1 helper 保存/恢复（AOU-029）。本机 gdb 环境限制见 M2 行。 |
 | M2 SMP/vGIC/vTimer | 完成 | `make test-run`（4 核）、PSCI/vTimer/vGIC/维护中断断言、`test-inject-nested` 在 CI 配置 | 本机缺少可用的 aarch64 gdb，标准脚本未复跑；已用 LLDB 等价验证 `test-inject`（退出码 4）与 `test-inject-nested`（退出码 5）；CI 配置 gdb-multiarch 与标准脚本。 |
-| M3 通用 IPC（prompt line 182） | 完成（代码骨架 + 独立测试） | `make test-ipc`（two bare-metal VMs, `HVC #4`, `ipc recv ping`）、host IPC validator/pending tests | 每通道一个 sender、无端到端流控；共享区协议由 guest 约定（AOU-030/ADR-013）。 |
+| M3 通用 IPC（prompt line 182） | 完成（bare-metal + Linux 端点） | `make test-ipc`（two bare-metal VMs, `HVC #4`, `ipc recv ping`）、`make test-ipc-linux`（DTB 端点 + 内置驱动，ADAS→service `send/recv PASS`）、host DTB/IPC validator/pending tests | 每通道一个 sender、无端到端流控；共享区协议由 guest 约定（AOU-030/031、ADR-013/014）。Linux 驱动随 6.18.68 目标补丁队列构建。 |
 | M3 Linux guest + virtio + 服务 VM | 完成 | `make test-m3`、`test-m3-sa004`、musl BusyBox/服务 daemon/vsock-test 工件、host 生成 DTB | owner 寄存器页按 prompt 要求以只读映射，写全部触发 EL2 并用服务 mailbox 转发；feature/queue 语义与每队列视图由服务 VM 维护（ADR-004 偏差消除，AOU-020）。 |
 | M4 SMMU program-then-lock + host PCIe | 完成 | `make test-m4`（host blk/net/vsock 数据面）、`test-m4-sa003`、锁定 stage-2 STE、全量流表/寄存器审计、锁定后 SMMU MMIO fault | QEMU 11.1.3 smmuv3 模型为功能子集；Phase 2 真板需重新枚举别名/EL3/power/clock/reset 通道（已在 AOU/ADR 记录）。 |
 | M5 4-VM/TDM/测量/trait 冻结/跟踪矩阵 | 完成 | `make test-m5`（含 TDM 测量）、`tools/traceability.py`、`platform-trait-freeze.md`、`architecture-freeze.md`、`m5-tdm-report.md` | TDM 测量为 QEMU TCG 指示性数据，不代表真板时延；prompt 已允许。 |

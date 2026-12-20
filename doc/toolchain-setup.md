@@ -131,6 +131,35 @@ Phase 0 的 Makefile 建议把 `TOOL_BIN` 做成变量，避免硬编码路径�
    自动向量化成 NEON"的实测，见 subset 文档 §3.5。
 8. **QEMU 不在 PATH**：用 `~/.local/qemu/bin/qemu-system-aarch64`，lab 的脚本已内置该回退路径。
 
+## 7. Phase 1 跨仓库构建工具链（2026-12 补充）
+
+Phase 1 的 M3/M4/M5 验收需要同时构建 `guests` 与 `service-vm`，而上文 §1–§6 只覆盖 hypervisor 的 Rust 工具链。当前完整依赖如下：
+
+| 组件 | 要求 | 用途/说明 |
+| --- | --- | --- |
+| Rust | 1.99.1，`aarch64-unknown-none` target | hypervisor、SMMU shim、guest-stub；由仓库根 `rust-toolchain.toml` 锁定 |
+| GNU binutils/GCC | `aarch64-linux-gnu-gcc`（当前实测 GCC 15.2） | Linux 内核；可用 `~/.local/aarch64-unknown-linux-gnu/bin` |
+| musl 交叉工具链 | `aarch64-linux-musl-gcc`（musl 1.2.5） | 静态 `busybox`、`murus-service`、guest 测试程序；CI 从 musl.cc 安装 |
+| Linux kernel | 6.18.68 源 tarball；`bc flex bison libssl-dev libelf-dev` | 内核 + `murus-ipc` 模块；tarball 缓存在工作区 `tarball/` |
+| BusyBox | 1.36.1 源 tarball，`defconfig` 在 `guests/config/` | 静态 initramfs/rootfs 用户态；CI 下载固定 tarball |
+| QEMU | 本地实测 11.1.3；CI 固定 10.2.1 on Ubuntu 26.04 | `aarch64-softmmu`、`-M virt,virtualization=on,gic-version=3`；M4 需 `iommu=smmuv3` |
+| 其他工具 | `make`、`python3`、`cpio`、`xz`、`e2fsprogs`（`mke2fs`）、`dtc` | guest 镜像、rootfs、initramfs、构建期 DTB 校验 |
+
+工作区约定：
+
+- 六个仓库（`murus`、`guests`、`service-vm`、`manifest`、`docs`、`review`）按 `manifest/default.xml` 存放在同一工作区；`murus` 是 hypervisor 仓库，guest 与 service 的构建脚本在各自的 sibling 仓库中。
+- `guests/scripts/build-all.sh` 是 guest 工件入口：依次构建 `murus-service`（调用 `../service-vm/scripts/build-service.sh`）、BusyBox、rootfs、initramfs、内核与 `guest-linux.img`，并刷新 `guests/artifacts.lock`。内核与 BusyBox tarball 缓存在工作区根 `tarball/`，产物写入 `tarball/m3/`（均不提交 Git）。
+- 构建脚本会按 `aarch64-linux-musl-gcc` 优先、`aarch64-linux-gnu-gcc` 回退探测；要得到符合验收要求的静态用户态，必须让 musl 工具链在 `PATH` 中。镜像校验由 `guests/scripts/verify-artifacts.py` 完成，内核配置/补丁与模块在 `guests/kernel/` 中维护。
+- M3/M4/M5 的 Makefile 目标依赖 `../tarball/m3/`。在 clean machine 上不要只构建 `murus`：先执行 `guests/scripts/build-all.sh`，或先按 `guests/README.md` 准备固定 tarball 和工具链。`murus/doc/toolchain-setup.md`（本节）、`murus/doc/phase1-audit.md` 与 `manifest/README.md` 共同记录这条链路。
+
+本地 macOS 验证环境曾使用：
+
+```sh
+export PATH="$HOME/.cargo/bin:$HOME/.local/aarch64-unknown-linux-gnu/bin:$HOME/.local/aarch64-linux-musl-cross/bin:$HOME/.local/qemu/bin:$PATH"
+```
+
+注意：CI 的 QEMU 版本与本地验证版本可以不同，CI 的安装与测试命令以 `.github/workflows/ci.yml` 和 `guests/README.md` 为准；不要把本机路径硬编码进交付脚本。
+
 ## 更新记录（仓库发布前核对，2026-12-03）
 
 本文是**当时的安装与验证记录**，保留原文以保证审计可追溯。以下几处与当前仓库状态不同，以本节为准：

@@ -379,6 +379,10 @@ pub struct Config {
     /// Test-only: append the SA-004 service-halt fault-injection bootarg to
     /// Linux guests. Production configurations must leave this false.
     pub sa004_test: bool,
+    /// Test-only: ask the common Linux /init to run the IPC smoke test instead
+    /// of the normal role workload. Production configurations must leave this
+    /// false.
+    pub ipc_test: bool,
     /// Test-only: emit per-switch TDM budget/actual measurements to the
     /// serial log so the M5 edge-overcommit report can be generated from
     /// `CNTPCT_EL0` records.
@@ -1402,6 +1406,7 @@ mod tests {
             ram_size: 0x8000_0000,
             smp: false,
             sa004_test: false,
+            ipc_test: false,
             tdm_measure: false,
             vms: &[],
             irq_routes: &[],

@@ -54,8 +54,7 @@ QEMU_ARGS     := -M virt,virtualization=on,gic-version=3 \
                  -display none -monitor none \
                  -serial stdio -serial file:$(VM_UART_LOG)
 
-.PHONY: all build run test debug test-run test-inject test-inject-nested test-m3 test-m3-sa004 test-m5 clean
-.PHONY: all build run test debug test-run test-inject test-inject-nested test-m3 test-m3-sa004 test-m4 test-m4-sa003 clean
+.PHONY: all build run test debug test-run test-inject test-inject-nested test-m3 test-m3-sa004 test-m4 test-m4-sa003 test-m5 test-ipc test-ipc-linux clean
 
 all: build
 
@@ -89,6 +88,11 @@ test-m5:
 
 test-ipc:
 	python3 tools/test-ipc.py
+
+# Linux VM IPC: host-generated DTB endpoints, built-in platform driver and a
+# static guest smoke-test binary. Requires M3 guest artifacts with the driver.
+test-ipc-linux:
+	python3 tools/test-linux-ipc.py
 
 test-run:
 	$(CARGO) build --release --target $(TARGET) \
