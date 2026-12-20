@@ -3,9 +3,10 @@
 //! Virtual `virtio-mmio` register pages and cross-VM notification (M3).
 //!
 //! Every configured device owns one 4 KiB backing page. The page is mapped
-//! read-only into the owning guest and the service notification alias, and
-//! read-write into the service VM's canonical view; guest writes trap to EL2
-//! and are applied to the page. The service VM's backend process implements
+//! with no direct guest access into the owning VM (every load/store traps) and
+//! read-only into the service notification alias, and read-write into the
+//! service VM's canonical view; guest accesses trap to EL2 and are applied to
+//! or served from the page. The service VM's backend process implements
 //! the virtqueue and device semantics. For the M3 Linux bring-up, the
 //! hypervisor also mirrors the selected feature word and queue setup registers
 //! into shadow slots so Linux can complete `virtio_mmio` probing without a
@@ -425,10 +426,37 @@ fn apply_write(config: &Config, current: VmId, ipa: u64, size: usize, value: u64
     WriteOutcome::Denied
 }
 
+/// Reads a register from the owner VM's trapped virtio page.
+///
+/// Only the owner VM reaches this path (the service VM's canonical view is
+/// direct-mapped and its alias is write-only for notifications). Reads are
+/// limited to the standard register window; the per-queue shadow region is an
+/// implementation detail and must not be read by the guest.
+fn apply_read(config: &Config, current: VmId, ipa: u64, size: usize) -> Option<u64> {
+    if size == 0 || size > 8 {
+        return None;
+    }
+    for (index, dev) in config.virtio.iter().enumerate() {
+        if current.index() != dev.vm as usize {
+            continue;
+        }
+        if ipa < dev.reg_base || ipa >= dev.reg_base + dev.reg_size {
+            continue;
+        }
+        let offset = (ipa - dev.reg_base) as usize;
+        if offset + size > dev.reg_size as usize || offset >= QUEUE_SLOT_BASE {
+            return None;
+        }
+        let page = page_pa(index) as *mut u8;
+        return Some(read_value(page, offset, size));
+    }
+    None
+}
+
 /// Emulates a trapped access to a virtio-mmio register page.
 ///
-/// Only single-instruction loads/stores are handled (`ESR_EL2.ISV`). Writes
-/// are applied to the backing page; a backend VM's write of `InterruptStatus`
+/// Only single-instruction loads/stores are handled (`ESR_EL2.ISV`). Both
+/// loads and stores are served by EL2; a backend VM's write of `InterruptStatus`
 /// is reported to the owner through [`request_irq`].
 ///
 /// # Safety
@@ -450,9 +478,15 @@ pub(crate) unsafe fn emulate(
         let is_write = (esr >> 6) & 1 == 1;
         let srt = ((esr >> 16) & 0x1F) as usize;
         if !is_write {
-            // Reads are served directly from the page; reaching EL2 on a read
-            // means the mapping was wrong, so do not pretend to handle it.
-            return false;
+            let value = match apply_read(config, current, ipa, size) {
+                Some(value) => value,
+                None => return false,
+            };
+            if srt < 31 {
+                (*ctx).x[srt] = value;
+            }
+            (*ctx).pc = (*ctx).pc.wrapping_add(4);
+            return true;
         }
         let value = if srt == 31 { 0 } else { (*ctx).x[srt] };
         match apply_write(config, current, ipa, size, value) {

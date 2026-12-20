@@ -316,6 +316,13 @@ jobs:
             make bc flex bison libssl-dev libelf-dev \
             python3 xz-utils cpio e2fsprogs
 
+      - name: Install aarch64 musl cross toolchain
+        run: |
+          curl -fL --retry 3 -o /tmp/aarch64-linux-musl-cross.tgz \
+            https://musl.cc/aarch64-linux-musl-cross.tgz
+          sudo tar -xzf /tmp/aarch64-linux-musl-cross.tgz -C /opt
+          echo "/opt/aarch64-linux-musl-cross/bin" >> "$GITHUB_PATH"
+
       - name: Build guest artifacts (kernel, BusyBox, initramfs, rootfs)
         working-directory: ${{ github.workspace }}
         run: |
@@ -372,6 +379,13 @@ jobs:
             qemu-system-arm gcc-aarch64-linux-gnu \
             make bc flex bison libssl-dev libelf-dev \
             python3 xz-utils cpio e2fsprogs
+
+      - name: Install aarch64 musl cross toolchain
+        run: |
+          curl -fL --retry 3 -o /tmp/aarch64-linux-musl-cross.tgz \
+            https://musl.cc/aarch64-linux-musl-cross.tgz
+          sudo tar -xzf /tmp/aarch64-linux-musl-cross.tgz -C /opt
+          echo "/opt/aarch64-linux-musl-cross/bin" >> "$GITHUB_PATH"
 
       - name: Build guest artifacts (kernel, BusyBox, initramfs, rootfs)
         working-directory: ${{ github.workspace }}

@@ -7,6 +7,9 @@
 
 ## [Unreleased]
 
+### Changed (Phase 1 M3)
+
+- 服务 VM 用户态统一为 musl 静态运行时：`busybox`、`murus-service`、`vsock-test` 以 aarch64 musl sysroot 构建，替换此前的 glibc 静态替代；`guests/artifacts.lock`、SHA256SUMS 与 CI 构建链同步，CI 安装 aarch64 musl 工具链；M3/M4/M5 端到端回归保持通过。
 ### Added (Phase 1 M1)
 
 - 声明式 TOML 配置与 `murus-config` host 工具：解析/校验配置、校验 guest 镜像、生成 const 配置快照与 `.mimg` 镜像；默认配置含 3 个 stub VM（instrument/adas/service）。

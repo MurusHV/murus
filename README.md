@@ -163,9 +163,10 @@ tools/
 
 * 构建期 DTB：`config-tool/src/dtb.rs` 生成每个 Linux VM 的设备树并以 const 嵌入；Linux 入口 x0 指向分区顶部 DTB，不再写入口描述符；
 * GICD/GICR 最小模拟（`vgic_mmio.rs`）让 Linux 完成 GICv3 初始化，配合 vGIC L/R 注入与 vTimer PPI 27；
-* virtio-mmio 共享寄存器页：owner 只读、服务 VM canonical 可写、通知 alias 只读，全部 Device-nGnRnE；服务 VM 通过 alias 写 `InterruptStatus` 注入 owner IRQ；
+* virtio-mmio 共享寄存器页：owner 无直接访问（读写全部 trap 到 EL2）、服务 VM canonical 可写、通知 alias 只读，全部 Device-nGnRnE；服务 VM 通过 alias 写 `InterruptStatus` 注入 owner IRQ；
 * 服务 VM 后端与服务 VM Linux：ADAS 以 virtio-blk ext2 rootfs 启动，net/vsock 走内部 loopback/echo 后端；服务 VM 停机时 owner 写被丢弃并计数（SA-004-2），非法 VM 写触发 fault（SA-004-3）；
 * guest 构建链位于 sibling repos `guests`/`service-vm`；`tools/test-m3.py normal`/`sa004` 与 CI `m3-end-to-end` 验收；SA-004 压测、drop 与越权写均有断言；
+* 服务 VM 用户态为 **musl 静态**（`busybox`、`murus-service`、`vsock-test`）；CI 安装 aarch64 musl 工具链，`guests/artifacts.lock` 记录 musl 工件哈希；
 * 文档：AOU-019..022、ADR-004 M3 实现备注、NOTES §7、E1 计数 83 段。
 
 **M5 已实现：**

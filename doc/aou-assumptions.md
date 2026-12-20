@@ -216,11 +216,11 @@
 
 ## AOU-020 virtio 共享寄存器页的所有权与 Device 属性（M3）
 
-**假设**：每个 virtio-mmio 设备共享页在 owner stage-2 只读、在服务 VM canonical 视图可写、在服务 VM alias 视图只读，其余 VM 不映射；三处均为 Device-nGnRnE。`config::virtio_stage2_attributes(service, alias)` 是主机侧静态断言入口（owner=(ReadOnly,Device)、service canonical=(ReadWrite,Device)、service alias=(ReadOnly,Device)），`boot.rs` 用其构建 stage-2。EL2 把 owner 写应用到共享页并把结果暴露给服务 VM；服务 VM 通过 alias 写 `InterruptStatus` 触发 owner IRQ。当前 M3 最小实现允许 EL2 镜像 feature/queue 寄存器（见 ADR-004 实现备注的已知偏差）。
+**假设**：每个 virtio-mmio 设备共享页在 owner stage-2 无直接访问（每次 load/store 都 trap 到 EL2）、在服务 VM canonical 视图可写、在服务 VM alias 视图只读，其余 VM 不映射；三处均为 Device-nGnRnE。`config::virtio_stage2_attributes(service, alias)` 是主机侧静态断言入口（owner=(None,Device)、service canonical=(ReadWrite,Device)、service alias=(ReadOnly,Device)），`boot.rs` 用其构建 stage-2。EL2 对 owner 的读写都做指令级模拟（`ESR_EL2.ISV`）：写应用回共享页，读从共享页返回值，因此 owner 不存在直接读取的寄存器页；服务 VM 通过 alias 写 `InterruptStatus` 触发 owner IRQ。feature/queue shadow 仍由 EL2 在陷入路径内镜像，供 M3 服务 VM 后端使用（ADR-004 实现备注仍记录该最小实现的已知偏差）。
 
 **为什么选择**：满足 SA-004-1/3 的权限与 cache/ordering 要求，同时让 Linux virtio 驱动在无 host PCIe/SMMU 的 M3 能用标准 virtio-mmio 启动。
 
-**证据 ID**：`EVID-M3-VIRTIO-ATTR`（`virtio_stage2_attributes_are_device_and_read_only_for_frontends`）与 `EVID-SA004-1`（M3 `tools/test-m3.py sa004` 的 50 次 ping 压测 PASS）。
+**证据 ID**：`EVID-M3-VIRTIO-ATTR`（`virtio_stage2_attributes_trap_frontends`）与 `EVID-SA004-1`（M3 `tools/test-m3.py sa004` 的 50 次 ping 压测 PASS）。
 
 ---
 

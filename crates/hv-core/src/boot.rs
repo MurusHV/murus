@@ -617,7 +617,7 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
                     device,
                 ));
             } else if dev.vm as usize == index {
-                // Frontend view: read-only Device mapping; every write traps.
+                // Frontend view: no direct access; every load/store traps.
                 push(Stage2Region::new(
                     dev.reg_base,
                     page,
@@ -1133,6 +1133,9 @@ unsafe fn handle_psci(ctx: *mut GuestContext, id: u64) -> u64 {
                 (-4i64) as u64
             } else {
                 vm.contexts[target as usize] = GuestContext::new_entry(arg2, arg3, 0);
+                // Publish the new context before clearing the halted bit so
+                // the target pCPU cannot observe a live-but-stale context.
+                arch::sysregs::publish_writes();
                 vm.vcpu_halted &= !(1u8 << target);
                 0
             }
