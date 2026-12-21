@@ -388,7 +388,7 @@ jobs:
           if [ -n "$gcc" ]; then
             printf '#include <linux/pkt_sched.h>\nint x = TC_CBQ_MAXPRIO;\n' | "$gcc" -E -x c - >/tmp/musl-pkt.h 2>/dev/null || true
             cbq_wrapper=$(grep -c TC_CBQ_MAXPRIO /tmp/musl-pkt.h 2>/dev/null || true)
-            if link_probe_out=$(printf 'int main(void){return 0;}\n' | "$gcc" -static -x c - -o /tmp/musl-link-probe 2>&1); then
+            if link_probe_out=$(printf '#include <setjmp.h>\n#include <stdio.h>\nint main(void) { sigjmp_buf env; return sigsetjmp(env, 0) + (printf("probe") < 0); }\n' | "$gcc" -static -x c - -o /tmp/musl-link-probe 2>&1); then
               link_probe=ok
             else
               link_probe="FAILED: $(printf '%s' "$link_probe_out" | tr '\n' '|')"
@@ -504,7 +504,7 @@ jobs:
           if [ -n "$gcc" ]; then
             printf '#include <linux/pkt_sched.h>\nint x = TC_CBQ_MAXPRIO;\n' | "$gcc" -E -x c - >/tmp/musl-pkt.h 2>/dev/null || true
             cbq_wrapper=$(grep -c TC_CBQ_MAXPRIO /tmp/musl-pkt.h 2>/dev/null || true)
-            if link_probe_out=$(printf 'int main(void){return 0;}\n' | "$gcc" -static -x c - -o /tmp/musl-link-probe 2>&1); then
+            if link_probe_out=$(printf '#include <setjmp.h>\n#include <stdio.h>\nint main(void) { sigjmp_buf env; return sigsetjmp(env, 0) + (printf("probe") < 0); }\n' | "$gcc" -static -x c - -o /tmp/musl-link-probe 2>&1); then
               link_probe=ok
             else
               link_probe="FAILED: $(printf '%s' "$link_probe_out" | tr '\n' '|')"
