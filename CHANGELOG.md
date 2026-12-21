@@ -16,7 +16,7 @@
 
 - M4 shim 窗口内 timer IRQ 早退时重新装载 CNTHP，避免 QEMU 10.x 下 `test-m4`/`test-m4-sa003` 因计时器风暴必现失败。
 - `tools/traceability.py` 报告头部内嵌的 SPDX 字符串加 `REUSE-IgnoreStart/End`，修复 GitHub REUSE 6.3 将其误判为第二条许可证声明导致 `build-and-test` 失败；同时补 `tools/test-console.py` SPDX 与 unsafe 清单 287 处。
-- GitHub run `50803327999` 的 `build-and-test` 仍在其 REUSE 步骤失败；在 clean checkout 与 shallow clone 上本地 REUSE 6.3.0 均通过。CI 现改为在临时 venv 中显式安装 `reuse==6.3.0` 后运行 `reuse lint`，以保证与本地门禁可复现。
+- GitHub run `50803327999`、`50809912101` 的 `build-and-test` 仍在其 REUSE 步骤失败；本机 Python 3.9 只可安装 REUSE 5.1.1，本地通过不能代表 CI 的 6.3.0。CI 6.3.0 会解析 `NOTES.md` 正文中的字面 SPDX 标识；已改写该正文。CI 现改为在临时 venv 中显式安装 `reuse==6.3.0`，失败时输出日志尾，以保证与本地门禁可复现。
 - 端到端测试（M3/M4/M5）输出拆分行与阶段提示，避免长时间静默；Makefile 增加语义目标别名并修正 console 焦点说明。
 
 

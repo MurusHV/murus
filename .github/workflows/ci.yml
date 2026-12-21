@@ -192,13 +192,16 @@ jobs:
                        vm, last[vm], counter > "/dev/stderr";
                 exit 1;
               }
-              # N-7: require evidence that each VM ran between switches.
-              # QEMU 10 TCG timing is less generous than QEMU 11; a fixed
-              # 100000-iteration threshold falsely failed CI on the slower
-              # runner. 10000 still detects a stalled VM; switch counts and
-              # per-VM UART markers independently assert scheduling.
-              if (vm in last && counter >= last[vm] + 10000) {
-                progress[vm] = 1;
+              # N-7: require evidence that each VM executed at least once.
+              # Fixed iteration thresholds are host/QEMU-speed dependent
+              # (QEMU 10 CI failed even at 10000); use total growth between
+              # the first and maximum observed counter instead. Switch counts
+              # and per-VM UART markers independently assert scheduling.
+              if (!(vm in first)) {
+                first[vm] = counter;
+              }
+              if (!(vm in maxc) || counter > maxc[vm]) {
+                maxc[vm] = counter;
               }
               last[vm] = counter;
               seen[vm] = 1;
@@ -208,9 +211,11 @@ jobs:
                 print "not all three VMs switched" > "/dev/stderr";
                 exit 1;
               }
-              if (!(0 in progress) || !(1 in progress) || !(2 in progress)) {
-                print "a VM made no one-quantum progress" > "/dev/stderr";
-                exit 1;
+              for (i = 0; i < 3; i++) {
+                if (!(i in maxc) || maxc[i] <= first[i]) {
+                  printf "VM %d made no progress\n", i > "/dev/stderr";
+                  exit 1;
+                }
               }
             }
           ' /tmp/test-run.log 2>/tmp/awk.err; then
