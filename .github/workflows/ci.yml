@@ -327,7 +327,17 @@ jobs:
           python3 -m venv /tmp/reuse-venv
           /tmp/reuse-venv/bin/pip install --quiet 'reuse==6.3.0'
       - name: REUSE lint
-        run: /tmp/reuse-venv/bin/reuse lint
+        run: |
+          set +e
+          /tmp/reuse-venv/bin/reuse lint > /tmp/reuse-lint.log 2>&1
+          rc=$?
+          cat /tmp/reuse-lint.log
+          if [ "$rc" -ne 0 ]; then
+            tail -80 /tmp/reuse-lint.log | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            exit "$rc"
+          fi
 
   # M3 end-to-end: build the Linux guest artifacts from the sibling repos, then
   # boot the three-VM configuration and execute the SA-004 cases under QEMU.
