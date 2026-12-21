@@ -387,6 +387,12 @@ pub struct Config {
     /// serial log so the M5 edge-overcommit report can be generated from
     /// `CNTPCT_EL0` records.
     pub tdm_measure: bool,
+    /// Serial-console mux escape prefix byte (default Ctrl-A, 0x01).
+    pub console_escape: u8,
+    /// When true, Linux guests boot an interactive shell on their console for
+    /// the QEMU UART1 mux (`murus.console=shell`). Production configs leave
+    /// this false; it does not change the test output format.
+    pub console_shell: bool,
     /// VMs.
     pub vms: &'static [VmConfig],
     /// Interrupt routes.
@@ -1408,6 +1414,8 @@ mod tests {
             sa004_test: false,
             ipc_test: false,
             tdm_measure: false,
+            console_escape: 0x01,
+            console_shell: false,
             vms: &[],
             irq_routes: &[],
             virtio: &[],

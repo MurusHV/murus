@@ -4,8 +4,10 @@
 #
 # Targets:
 #   make build      build the hypervisor (release, aarch64-unknown-none)
-#   make run        run in QEMU (prints the EL2 banner and switch lines to
-#                   stdout, VM output to target/murus-vm-uart.log)
+#   make run        interactive QEMU run (Ctrl-A x quits; VM output goes to
+#                   target/murus-vm-uart.log)
+#   make console    interactive Linux VM console over a TCP UART1 socket
+#                   (use Ctrl-A 1/2 inside the guest focus mux)
 #   make test       run host-side tests (murus-hv-core + murus-config fixtures)
 #   make debug      suspend QEMU and start a GDB stub (localhost:1234)
 #   make test-run   deterministic run: exit via semihosting after N switches
@@ -47,16 +49,78 @@ KERNEL        := target/$(TARGET)/release/murus
 # VM virtual-UART output is routed to the second PL011 (UART1) through its own
 # shared chardev; hypervisor logs stay on UART0/stdio.
 VM_UART_LOG   := $(CURDIR)/target/murus-vm-uart.log
-QEMU_ARGS     := -M virt,virtualization=on,gic-version=3 \
+HYPER_UART_LOG := $(CURDIR)/target/murus-hv-uart.log
+CONSOLE_CONFIG ?= crates/platform-qemu-virt/config/m3-console.toml
+CONSOLE_PORT   ?= 4444
+QEMU_MACHINE  := -M virt,virtualization=on,gic-version=3 \
                  -cpu cortex-a72 -smp 4 \
                  -m $(RAM_MIB) \
-                 -kernel $(KERNEL) \
-                 -display none -monitor none \
+                 -kernel $(KERNEL)
+# Tests and automation keep raw stdio (no QEMU monitor) so their stdout is
+# clean; `make run` multiplexes the QEMU monitor so Ctrl-A x works.
+QEMU_ARGS     := $(QEMU_MACHINE) -display none -monitor none \
                  -serial stdio -serial file:$(VM_UART_LOG)
+QEMU_ARGS_RUN := $(QEMU_MACHINE) -display none -monitor none \
+                 -serial mon:stdio -serial file:$(VM_UART_LOG)
+QEMU_ARGS_CONSOLE := $(QEMU_MACHINE) -display none -monitor none \
+                 -serial file:$(HYPER_UART_LOG) \
+                 -serial tcp:127.0.0.1:$(CONSOLE_PORT),server=on,wait=on
 
-.PHONY: all build run test debug test-run test-inject test-inject-nested test-m3 test-m3-sa004 test-m4 test-m4-sa003 test-m5 test-ipc test-ipc-linux clean
+.PHONY: all build run console test-console test debug test-run test-inject test-inject-nested test-m3 test-m3-sa004 test-m4 test-m4-sa003 test-m5 test-ipc test-ipc-linux clean help test-list test-linux-virtio test-service-fault-isolation test-smmu-pcie test-smmu-audit-reject test-4vm test-4vm-smp test-tdm-budget test-4vm-deterministic test-smoke test-stage2-fault test-nested-el2-fault
 
 all: build
+
+help:
+	@printf '%s\n' \
+	  'Murus make targets:' \
+	  '  make help                      show this list' \
+	  '  make test-list                 list semantic end-to-end tests' \
+	  '  make build                     build release hypervisor' \
+	  '  make run                       interactive QEMU run (Ctrl-A x quits)' \
+	  '  make console                   Linux VM console: run, connect to tcp:127.0.0.1:4444, Ctrl-A 2=ADAS 3=service' \
+	  '  make test-console              automated ADAS/service interactive console test' \
+	  '  make test                      host unit tests' \
+	  '  make test-run                  deterministic smoke (TEST PASS)' \
+	  '  make test-inject               stage-2 fault injection (needs gdb)' \
+	  '  make test-inject-nested        nested EL2 fault injection' \
+	  '  make test-m3                   Linux virtio e2e (alias: test-linux-virtio)' \
+	  '  make test-m3-sa004             service fault isolation (alias: test-service-fault-isolation)' \
+	  '  make test-m4                   SMMUv3/PCIe e2e (alias: test-smmu-pcie)' \
+	  '  make test-m4-sa003             SMMU audit rejection (alias: test-smmu-audit-reject)' \
+	  '  make test-m5                   4-VM/TDM suite (aliases: test-4vm and sub-targets)' \
+	  '  make test-ipc / test-ipc-linux  bare-metal / Linux IPC' \
+	  '  make debug                     QEMU + GDB stub on :1234' \
+	  '  make clean                     remove build output'
+
+test-list:
+	@printf '%s\n' \
+	  'Semantic test names (legacy names remain as aliases):' \
+	  '  test-linux-virtio            -> test-m3' \
+	  '  test-service-fault-isolation -> test-m3-sa004' \
+	  '  test-smmu-pcie               -> test-m4' \
+	  '  test-smmu-audit-reject       -> test-m4-sa003' \
+	  '  test-4vm                     -> test-m5' \
+	  '  test-4vm-smp                 -> test-m5.py boot' \
+	  '  test-tdm-budget              -> test-m5.py tdm' \
+	  '  test-4vm-deterministic       -> test-m5.py test-run' \
+	  '  test-smoke                   -> test-run' \
+	  '  test-stage2-fault            -> test-inject' \
+	  '  test-nested-el2-fault        -> test-inject-nested'
+
+test-linux-virtio: test-m3
+test-service-fault-isolation: test-m3-sa004
+test-smmu-pcie: test-m4
+test-smmu-audit-reject: test-m4-sa003
+test-4vm: test-m5
+test-4vm-smp:
+	python3 tools/test-m5.py boot
+test-tdm-budget:
+	python3 tools/test-m5.py tdm
+test-4vm-deterministic:
+	python3 tools/test-m5.py test-run
+test-smoke: test-run
+test-stage2-fault: test-inject
+test-nested-el2-fault: test-inject-nested
 
 build:
 	$(CARGO) build --release --target $(TARGET) -p murus-platform-qemu-virt
@@ -64,7 +128,24 @@ build:
 # Interactive run: prints switch lines until the user quits QEMU with Ctrl-A x.
 run: build
 	rm -f $(VM_UART_LOG)
-	$(QEMU) $(QEMU_ARGS)
+	$(QEMU) $(QEMU_ARGS_RUN)
+
+# Interactive guest console. Hypervisor logs go to target/murus-hv-uart.log;
+# UART1 is a TCP server. Connect with e.g.
+#   socat -,raw,echo=0 tcp:127.0.0.1:4444
+# then use Ctrl-A 2 (ADAS) or Ctrl-A 3 (service), Ctrl-A 0 (log-only),
+# Ctrl-A p (pause logs), Ctrl-A ? (help).
+console:
+	@printf '%s\n' \
+	  'Starting interactive console (UART0 -> $(HYPER_UART_LOG))' \
+	  'Connect from another terminal: socat -,raw,echo=0 tcp:127.0.0.1:$(CONSOLE_PORT)' \
+	  'Escape prefix in the guest console: Ctrl-A (0=log-only, 1..n=focus in VM order, p=pause logs, ?=help)'
+	rm -f $(HYPER_UART_LOG)
+	MURUS_CONFIG=$(CONSOLE_CONFIG) $(CARGO) build --release --target $(TARGET) -p murus-platform-qemu-virt
+	$(QEMU) $(QEMU_ARGS_CONSOLE)
+
+test-console:
+	python3 tools/test-console.py
 
 # Host-side unit tests (stage-2 builder, partition, VM, scheduler, IPC,
 # configuration parser/validator and negative fixtures).

@@ -141,6 +141,7 @@ slots = [
 
 ### per-VM 虚拟 UART 与日志路由（M1 起步，M3 完善）
 + 虚拟 UART：hypervisor 为每个 VM 提供一个虚拟 PL011（MMIO trap 模拟，与 vGIC distributor 模拟同模式），最小语义即可（TX 为主 + 控制寄存器最小集）；guest 的 DT `stdout-path` 指向它（Linux guest 用 `earlycon`/`ttyAMA` 输出）；每个 VM 的虚拟 UART 实例由配置声明；
++ **2026-12-21 Phase 1 收尾补充（用户要求，ADR-015）**：`make console` 必须提供可交互的 Linux VM 串口控制台；平台接口提供字节输入/输出，EL2 对 UART1 做焦点/日志暂停 mux，`m3-console.toml` 启用，测试配置保持 raw stdio。
 + QEMU 后端路由：platform crate 把虚拟 UART 接到 QEMU chardev。Phase 1 采用共享后端：hypervisor 自身日志 → UART0/stdio；所有 VM 的虚拟 UART 汇聚到 UART1 的同一个 chardev，输出前加配置声明的 VM 标签；每个 guest 仍拥有独立虚拟 PL011，互不串扰。QEMU virt 只提供 1–2 个 PL011 后端（第二个需显式设置 chardev），因此不要求“每 VM 一个独立 TCP server 端口”；每 VM 独立 TCP/多路复用是后续扩展，不是 Phase 1 验收项；
 + 生产形态方向（Phase 2 真板，Phase 1 只预留接口）：真板通常只有一个调试 UART（甚至无引出）——每 VM 日志写入 hypervisor 侧环形缓冲（静态分配、固定大小、带时间戳），服务 VM 经 vsock/virtio-console 聚合落盘（日志是 QM 活动，不进安全路径）；单物理 UART 上做 mux 协议（escape 序列切换焦点 VM）；**安全 VM 的日志采集不依赖服务 VM 存活**（环形缓冲直写，服务 VM 只负责搬运）；
 + 观察机制升级：Phase 0 的「guest 经计数器区域体现输出」被虚拟 UART 取代（guest-stub 升级为串口输出 + 虚拟中断处理）。

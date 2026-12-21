@@ -85,14 +85,24 @@ def stop(proc: subprocess.Popen) -> None:
 
 
 def wait_for(log: Path, markers: list[str], timeout: float) -> str:
-    deadline = time.monotonic() + timeout
+    """Wait for all markers, printing progress and a timeout tail."""
+    start = time.monotonic()
+    deadline = start + timeout
+    last_report = start
     text = ""
     while time.monotonic() < deadline:
         if log.exists():
             text = log.read_text(errors="replace")
             if all(m in text for m in markers):
+                print(f"test-m5: condition met in {time.monotonic() - start:.1f}s", flush=True)
                 return text
+        now = time.monotonic()
+        if now - last_report >= 10:
+            print(f"test-m5: waiting ({now - start:.0f}s/{timeout:.0f}s), missing: {[m for m in markers if m not in text]}", flush=True)
+            last_report = now
         time.sleep(1.0)
+    print(f"test-m5: TIMEOUT after {timeout:.0f}s; missing: {[m for m in markers if m not in text]}; log: {log}", flush=True)
+    print("test-m5: last 20 log lines:\n" + "\n".join(text.splitlines()[-20:]), flush=True)
     return text
 
 
@@ -236,8 +246,12 @@ def main() -> int:
         raise SystemExit(f"test-m5: missing guest Image {ARTIFACTS / 'Image'}")
     rc = 0
     modes = ["boot", "tdm", "test-run"] if args.mode == "all" else [args.mode]
+    titles = {"boot": "M5 4-VM boot with TDM vCPU1", "tdm": "M5 TDM budget measurement", "test-run": "M5 deterministic 4-VM smoke"}
     for mode in modes:
-        rc |= {"boot": mode_boot, "tdm": mode_tdm, "test-run": mode_test_run}[mode]()
+        print(f"TEST: {titles[mode]}", flush=True)
+        one = {"boot": mode_boot, "tdm": mode_tdm, "test-run": mode_test_run}[mode]()
+        print(f"RESULT: {'PASS' if one == 0 else 'FAIL'}", flush=True)
+        rc |= one
     return rc
 
 

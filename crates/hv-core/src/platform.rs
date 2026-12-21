@@ -41,6 +41,33 @@ pub trait Platform {
     /// format; the core owns the guest-visible per-VM PL011 register state.
     fn vm_uart_putc(&self, vm_index: usize, byte: u8);
 
+    /// Non-blocking read of one byte from the host console backend (UART1).
+    ///
+    /// The default implementation has no input device. Platforms that provide
+    /// a multiplexed interactive console override this; the core polls it from
+    /// the EL2 timer path and feeds the focused VM's virtual PL011 RX FIFO.
+    fn console_read(&self) -> Option<u8> {
+        None
+    }
+
+    /// Writes a mux/control message to the interactive console backend.
+    ///
+    /// Defaults to the platform log console; QEMU writes it to UART1 so users
+    /// attached to the guest console see focus/pause messages.
+    fn console_write(&self, s: &str) {
+        self.puts(s);
+    }
+
+    /// Pauses or resumes guest UART log output for the interactive console.
+    ///
+    /// Hypervisor EL2 logs are not affected. Defaults to a no-op for platforms
+    /// without a mux.
+    fn set_log_paused(&self, _paused: bool) {}
+
+    /// Selects the interactive-console focus (0 = log-only, N = VM N-1).
+    /// Platforms that do not implement a guest console mux ignore this.
+    fn set_console_focus(&self, _focus: u8) {}
+
     /// Initializes the physical interrupt subsystem on CPU0 (GIC distributor,
     /// CPU0 redistributor) and the EL2 physical timer (CNTHP, 1 ms).
     ///

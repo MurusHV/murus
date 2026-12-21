@@ -355,6 +355,9 @@ pub fn build_linux_dtb(config: &Config, index: usize, buf: &mut [u8]) -> Option<
     if config.ipc_test && !append_bytes(args, &mut args_len, b" murus.ipc_test=1") {
         return None;
     }
+    if config.console_shell && !append_bytes(args, &mut args_len, b" murus.console=shell") {
+        return None;
+    }
     if vm.name == "service" {
         if !append_bytes(args, &mut args_len, b" murus.role=service") {
             return None;
@@ -780,6 +783,8 @@ mod tests {
             sa004_test: false,
             ipc_test: false,
             tdm_measure: false,
+            console_escape: 1,
+            console_shell: false,
             vms,
             irq_routes: &[],
             virtio: &[],

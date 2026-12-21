@@ -33,24 +33,32 @@ crate 边界原则：`murus-hv-core` **不包含任何 MMIO 地址与平台寄�
 
 ## 构建与运行
 
-> 前置：`cargo`/`rustc` 位于 `~/.cargo/bin`（见 [`doc/toolchain-setup.md`](./doc/toolchain-setup.md)）；QEMU 位于 `~/.local/qemu/bin/qemu-system-aarch64`（或 PATH 上）。Makefile 已按绝对路径探测，无需手动改 PATH。
+> 前置：`cargo`/`rustc` 1.99.1（`aarch64-unknown-none`）位于 `~/.cargo/bin`；`clang` 用于汇编 guest-stub/smmu-shim 的 EL1 入口；QEMU 位于 `~/.local/qemu/bin/qemu-system-aarch64`（或 PATH 上）；Linux 工件还需要 `guests`/`service-vm` 与交叉/musl 工具链，详见 [`doc/toolchain-setup.md`](./doc/toolchain-setup.md)。Makefile 会探测常见路径，通常无需手工改 PATH。
 
-| 命令 | 作用 |
-| --- | --- |
-| `make build` | 构建 hypervisor（`aarch64-unknown-none`，release） |
-| `make run` | QEMU 交互运行：打印 EL2 banner、配置哈希、3 个 VM 的 UART 标签行与调度行，Ctrl-A 后按 `x` 退出 |
-| `make test` | 主机侧单元测试（`murus-hv-core` + `murus-config` 负向配置夹具） |
-| `make debug` | QEMU 挂起并启动 GDB stub（`localhost:1234`） |
-| `make test-ipc` | 通用 IPC 端到端：两个 bare-metal VM 经 8 KiB 静态共享通道与 `HVC #4` doorbell，sender 发送 `ping`，receiver 输出 `ipc recv ping` |
-| `make test-ipc-linux` | Linux VM 通用 IPC：host DTB 声明 `murus,ipc` 端点，内置 platform 驱动 + `/dev/murus-ipcN`，ADAS sender 与 service receiver 完成 `send PASS`/`recv PASS` |
-| `make test-run` | 确定性运行：每个活跃核完成 12 轮切换后 semihosting 退出并输出 `TEST PASS`，VM UART 输出写入 `target/murus-vm-uart.log`，启动日志含 `[vgic maint]`、三核 `[switch]` 与 VM 标签的 `psci`/`smc`/`guest`/`vtimer`（CI 用） |
-| `make test-inject` | 故障注入回归：用 gdb 破坏 VM0 的计数器基址，断言 stage-2 fault 被隔离并输出 `TEST FAIL (vm halted = 0x1, …)`、QEMU 以 guest 退出码 4 结束（需 aarch64 版 gdb，自动探测或 `GDB=/path/to/gdb` 指定） |
-| `make test-m3` | M3 端到端：三 VM 启动、ADAS Linux 挂载 virtio-blk rootfs、net/vsock 内部往返（需 sibling `guests`/`service-vm` 构建产物在 `../tarball/m3`） |
-| `make test-m3-sa004` | M3 SA-004 端到端：共享页压测、服务 VM 停机 drop、越权 alias 写触发 guest fault |
-| `make test-m5` | M5 4-VM / TDM：boot、预算测量与 test-run（需 M3 guest 工件；测量数字仅 QEMU TCG 指示性） |
-| `make test-m4` | M4 SMMU 端到端：`iommu=smmuv3` 下服务 VM shim 配置→EL2 审计/锁定→锁定后写 fault→Linux 启动与 PCIe 枚举（需 sibling 构建产物在 `../tarball/m3`） |
-| `make test-m4-sa003` | M4 SA-003 审计失败注入：shim 写入越权流表项，EL2 审计拒绝锁定，服务 Linux 不进入 |
-| `make clean` | 清理构建产物 |
+先看三层命令：`make run` / `make console` 交互运行；`make test`、门禁命令验证宿主侧逻辑；`make test-*` 是 QEMU 端到端验收。下表优先列出语义名，括号内是兼容旧名：
+
+| 命令 | 作用 | 前置与预期 |
+| --- | --- | --- |
+| `make build` | 构建 hypervisor（`aarch64-unknown-none`，release） | 只构建 hypervisor，不需要 Linux 工件 |
+| `make run` | QEMU 交互运行默认 3 个 bare-metal stub VM | 与 `make test-*` 使用相同 QEMU 参数；QEMU 的串口 mux 接收 `Ctrl-A` 前缀，`Ctrl-A x` 退出；默认 stub 不含 shell |
+| `make console` | 启动带 Linux 交互 shell 的 3 VM 场景（`m3-console.toml`） | 需 `../tarball/m3`；告警/控制台日志写到 `target/murus-hv-uart.log`，VM UART1 监听 `127.0.0.1:4444`；另开终端执行 `socat -,raw,echo=0 tcp:127.0.0.1:4444`，再用 `Ctrl-A 2`（ADAS）/`Ctrl-A 3`（service）聚焦；服务 VM shell 需要按一次 Enter 才显示提示符；`Ctrl-A 0` 只看日志，`Ctrl-A p` 暂停日志，`Ctrl-A ?` 查看帮助 |
+| `make test-console` | 自动化 ADAS/service 交互 console 验收 | 需要 `../tarball/m3`，无需人工操作 |
+| `make test` | 主机侧单元测试（`murus-hv-core` + `murus-config` 负向配置夹具） | 不需要 QEMU；`murus-config` 含 15 个非法/合法配置夹具 |
+| `make test-run`（`test-smoke`） | 确定性运行：每个活跃核完成 12 轮切换后 semihosting 退出并输出 `TEST PASS` | QEMU；VM 串口写入 `target/murus-vm-uart.log`，启动日志含 `[vgic maint]`、三核 `[switch]` 与 VM 标签的 `psci`/`smc`/`guest`/`vtimer` |
+| `make test-inject`（`test-stage2-fault`） | 用 gdb 破坏 VM0 计数器基址，断言 stage-2 fault 被隔离并输出 `TEST FAIL (vm halted = 0x1, …)`，QEMU 退出码 4 | 需要 aarch64 gdb，自动探测或 `GDB=/path/to/gdb` 指定 |
+| `make test-inject-nested`（`test-nested-el2-fault`） | 嵌套 EL2 trap 路径故障注入，QEMU 退出码 5 | 同上 |
+| `make test-ipc` | 通用 IPC 端到端：两个 bare-metal VM 经 8 KiB 静态共享通道与 `HVC #4` doorbell，sender 发送 `ping`，receiver 输出 `ipc recv ping` | QEMU；纯 stub 场景，不依赖 Linux 工件 |
+| `make test-ipc-linux` | Linux VM 通用 IPC：host DTB 声明 `murus,ipc` 端点，内置驱动暴露 `/dev/murus-ipcN`，ADAS sender 与 service receiver 完成 `send PASS`/`recv PASS` | 需要 `../tarball/m3` |
+| `make test-linux-virtio`（`test-m3`） | Linux + virtio 端到端：ADAS Linux 挂载 virtio-blk rootfs，net/vsock 内部往返 | 需要 sibling `guests`/`service-vm` 构建产物在 `../tarball/m3` |
+| `make test-service-fault-isolation`（`test-m3-sa004`） | 服务故障隔离：共享页压测、服务 VM 停机 drop、越权 alias 写触发 guest fault | 需要 `../tarball/m3` |
+| `make test-smmu-pcie`（`test-m4`） | M4：`iommu=smmuv3` 下服务 VM shim 配置→EL2 审计/锁定→锁定后写 fault→Linux 启动、PCIe 枚举与 host blk/net/serial 数据面 | 需要 QEMU `iommu=smmuv3` 与 `../tarball/m3` |
+| `make test-smmu-audit-reject`（`test-m4-sa003`） | 审计失败注入：shim 写入越权流表项，EL2 拒绝锁定，服务 Linux 不进入 | 同上 |
+| `make test-4vm`（`test-m5`） | 4 VM / TDM：boot、测量与确定性运行；`test-4vm-smp`、`test-tdm-budget`、`test-4vm-deterministic` 可单独运行 | 需要 `../tarball/m3`；测量数字仅 QEMU TCG 指示性数据 |
+| `make debug` | QEMU 挂起并启动 GDB stub（`localhost:1234`） | 人工调试用 |
+| `make clean` | 清理构建产物 | 不删除 Git 工件 |
+| `make test-list` | 列出所有测试目标与语义别名 | 查看 `Makefile` 的 help 输出 |
+
+QEMU 是 **Phase 1 的可复现参考平台**（提供 GICv3、SMMUv3 与虚拟化扩展），不是交付目标，也不是 Murus 对真板的架构假设。当前开发机使用 QEMU 11.1.3，CI 使用 Ubuntu 26.04 的 QEMU 10.2.1 并断言该上游版本；版本差异由 `test-*` 功能验收和启动时断言暴露。详见 [`doc/toolchain-setup.md`](./doc/toolchain-setup.md)。
 
 ### 跨仓库与 Linux guest 工件
 
@@ -72,6 +80,25 @@ make -C murus test-m5                # 4 VM / TDM
 - `service-vm`：服务 VM 的静态用户态与后端 daemon，说明见 [`service-vm/README.md`](https://github.com/MurusHV/service-vm)。
 - 工件输出到工作区根的 `tarball/m3/`（不进入 Git），内核/BusyBox 源 tarball 也缓存在 `tarball/`，可预置以支持离线构建；`build-all.sh` 依赖同级的 `service-vm` 仓库，缺少它会失败。
 - CI 会在全新 runner 上安装固件、交叉/musl 工具链并重新构建这些工件；本地缺少 `../tarball/m3` 时，`test-m3`/`test-m4`/`test-m5` 会明确报错而不是跳过。
+
+### 配置夹具与里程碑关系
+
+| 场景 | 配置文件（`crates/platform-qemu-virt/config/`） | 入口 |
+| --- | --- | --- |
+| 默认 3 stub / M1-M2 | `default.toml` | `make run`、`test-run` |
+| M3 Linux + virtio | `m3.toml` | `test-linux-virtio` |
+| M3 服务故障隔离 | `m3-sa004.toml` | `test-service-fault-isolation` |
+| M3 交互 console | `m3-console.toml` | `make console`、`test-console` |
+| M4 SMMU + host PCIe | `m4.toml` | `test-smmu-pcie` |
+| M4 审计失败注入 | `m4-sa003.toml` | `test-smmu-audit-reject` |
+| M5 4 VM / TDM | `m5.toml` | `test-4vm` |
+| M5 预算测量 | `m5-measure.toml` | `test-tdm-budget` |
+| bare-metal IPC | `ipc.toml` | `test-ipc` |
+| Linux IPC | `ipc-linux.toml` | `test-ipc-linux` |
+
+这些是**里程碑夹具**，不是自动叠加的产物。特别是 `m5.toml`（4 VM、5 vCPU、TDM）刻意不包含 M4 的 SMMU/PCIe host 设备，避免把尚未组件化的 Phase 2 合并场景提前硬编码；M4 的 SMMU 隔离与 M5 的 TDM 分时分别由各自验收覆盖。Phase 2 的累积参考配置与硬件后端边界见 [`doc/phase2-preflight.md`](./doc/phase2-preflight.md)。`guests` 工件由 sibling 仓库构建，缺失时相关目标会明确报错而不是静默跳过。
+
+当前 `guests`、`service-vm`、`manifest`、`docs` 是 Phase 1 新增仓库，首个发布前工作分支只有 `develop`；`review` 的评审交付固定在 `main`。新增仓库的 `main` 治理流程见 [`CONTRIBUTING.md`](./CONTRIBUTING.md)：从首个稳定 `develop` 提交创建共享历史的 `main`（不是孤立空提交），保留 `main` 为受保护分支，并在 GitHub/Gitee 双远端同步；仓库清单与检出一致性由 `manifest/default.xml` 和 workspace 脚本负责。当前已补齐 `origin`（Gitee fetch + 双平台 pushurl）与命名 `gitee`/`github` 远端。
 
 `make run` 的预期输出（计数器与 CNTPCT 数值随运行时刻变化）：
 
@@ -97,7 +124,19 @@ VM 的串口输出走第二个 PL011（由 `-serial file:target/murus-vm-uart.lo
 [service] guest
 ```
 
-`[switch N]` 行字段：`vm`（刚被切出的 VM）、`counter`（该 VM 计数器读数）、`cntpct`（切换时刻 `CNTPCT_EL0`）、`reload`（上一次切换时 `CNTHP_CVAL_EL2` 重装前后的物理计数器读数，`before..after`）。`make run` **不会**打印 `TEST PASS` 也不会自行退出；`TEST PASS` 只出现在 `make test-run` 的确定性运行里（12 次切换后 semihosting `SYS_EXIT(0)`）。
+`[switch N]` 行最多保留最近 64 次切换（环形覆盖），这是有意的有界日志设计；行字段：`vm`（刚被切出的 VM）、`counter`（该 VM 计数器读数）、`cntpct`（切换时刻 `CNTPCT_EL0`）、`reload`（上一次切换时 `CNTHP_CVAL_EL2` 重装前后的物理计数器读数，`before..after`）。`make run` **不会**打印 `TEST PASS` 也不会自行退出；`TEST PASS` 只出现在 `make test-run` 的确定性运行里（12 次切换后 semihosting `SYS_EXIT(0)`）。
+
+### 交互式 console 怎么用
+
+`make console` 与 `make run` 演示的是**不同场景**：`make run` 运行默认 3 个 bare-metal stub，只用于观察切换与 VM 标签，不含 shell；`make console` 运行 `m3-console.toml` 中带 Linux 的 3 VM 场景，并打开 EL2 的 UART 多路复用状态机。QEMU 只创建两条串口：UART0 是 hypervisor 日志，UART1 汇集所有 VM 的虚拟 UART。`make console` 把 UART0 写到 `target/murus-hv-uart.log`，把 UART1 暴露为 TCP 端口；连接方式：
+
+```sh
+make console CONSOLE_PORT=4444
+# 另开终端：
+socat -,raw,echo=0 tcp:127.0.0.1:4444
+```
+
+在 VM UART 终端里先按 `Ctrl-A`，再按：`2` 聚焦 ADAS、`3` 聚焦 service、`0` 回到只显示日志、`p` 暂停日志、`?` 显示帮助。焦点只影响 EL2 路由到 UART1 的字符，不改变 VM 调度。当前焦点与日志暂停状态保存在 EL2 的 console 状态里，VM 退出或重启不会清空；ADAS 与 service 的 shell 已随 `guests` 的 M3 工件提供，service shell 可能需要先按 Enter。
 
 ## 质量门禁
 
@@ -114,7 +153,7 @@ CI（[`.github/workflows/ci.yml`](./.github/workflows/ci.yml)）与本机命令�
 | 集成测试 | `make test-run` | `TEST PASS (switches = 12)`，3 个 VM 的日志标签均出现，QEMU 退出码 0 |
 | 故障注入回归 | `make test-inject` | `guest fault` + `TEST FAIL (vm halted = 0x1…)`，QEMU 退出码 4 |
 | 许可证/依赖策略 | `cargo deny check`（[`deny.toml`](./deny.toml)） | advisories/bans/licenses/sources 全 ok |
-| unsafe 落点清单 | `python3 tools/unsafe_check.py` | 源码扫描落点与 [`tools/unsafe-inventory.tsv`](./tools/unsafe-inventory.tsv) 集合相等（当前 268 处） |
+| unsafe 落点清单 | `python3 tools/unsafe_check.py` | 源码扫描落点与 [`tools/unsafe-inventory.tsv`](./tools/unsafe-inventory.tsv) 集合相等（当前 287 处） |
 | unsafe 圈禁 | `cargo geiger --manifest-path "$PWD/crates/guest-stub/Cargo.toml" --output-format Json` | 递归取全部 `forbids_unsafe` 均为 `true` |
 | 许可合规 | `python3 -m reuse lint` | 全部文件带 SPDX 头与版权信息，rc=0 |
 
@@ -202,6 +241,17 @@ tools/
 * 平台契约冻结 `doc/platform-trait-freeze.md`、架构定型声明、`tools/check-platform-boundary.py`、需求追踪 `tools/traceability.py`（89 项全部覆盖）；
 * 文档：AOU-027/028、NOTES §8、requirements E1（25 doctest/64 降级/89 段）、CI 夜间与 M5 验收。
 
+**M5 最小运行示例：**
+
+```sh
+# 4 VM / 5 vCPU，Android 替代 VM 的两个 vCPU 固定在 pCPU3 上按 2000us 周期、1000us/槽运行
+make test-4vm
+# 单独看预算测量（数字随 QEMU TCG 负载变化）
+make test-tdm-budget
+```
+
+`test-4vm` 默认需要 `../tarball/m3` 与 CI 同源的 guests 工件；`test-4vm-deterministic` 断言确定性切换与 TDM 预算路径。M5 测试不会启动 M4 的 SMMU/PCIe host 设备，原因见上面的配置夹具说明。
+
 **M4 已实现（QEMU smmuv3 机制原型）：**
 
 * `-M virt,virtualization=on,gic-version=3,iommu=smmuv3` 平台配置与 M4 参考配置 `crates/platform-qemu-virt/config/m4.toml`（service VM + ADAS Linux + instrument stub）；服务 VM 宿主设备 `virtio-blk-pci`、`virtio-net-pci`、`virtio-serial-pci`（Unix chardev）全部置于 SMMUv3 之后；QEMU 11.1.3 无 `vhost-vsock-pci`；
@@ -210,7 +260,7 @@ tools/
 * PCIe FDT 节点仅在锁定后的 service Linux DT 中出现（3 个 ranges、7 cells/window）；guest DT 不含 SMMU 节点或 iommu-map；host PCIe legacy INTx 映射 SPI 35..38；
 * `tools/test-m4.py normal`（五步、锁定后写 fault、shim→Linux 顺序、service Linux PCIe 枚举/绑定、host virtio-blk 出 `[vda]`）与 `sa003`（注入越权流表项，审计捕获并拒绝锁定）；Makefile `test-m4`/`test-m4-sa003`、CI `m4-end-to-end` job；
 * 宿主数据面：`service-vm/daemon/murus-service.c` 通过 host ext2 块设备、socket netdev、Unix chardev（作为 vsock 宿主桥等价物）提供后端；`make test-m4` 验证 ADAS rootfs 挂载、net/vsock 端到端、host blk/net/serial 枚举；virtio feature 与控制队列（MAC、MTU、FLUSH/CONFIG_WCE/DISCARD/WRITE_ZEROS）已补齐最小需求。
-* 文档：AOU-023..026、ADR-003 M4 实现备注、NOTES §8、E1 计数 89 段（25 doctest + 64 降级）、unsafe 清单 268 处。
+* 文档：AOU-023..026、ADR-003 M4 实现备注、NOTES §8、E1 计数 89 段（25 doctest + 64 降级）、unsafe 清单 287 处。
 
 **M4 已知边界（如实记录）：**
 

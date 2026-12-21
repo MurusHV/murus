@@ -45,6 +45,10 @@ static mut VM_LINE: [[u8; VM_LINE_MAX]; murus_hv_core::config::MAX_VMS] =
 static mut VM_LINE_LEN: [usize; murus_hv_core::config::MAX_VMS] =
     [0; murus_hv_core::config::MAX_VMS];
 
+/// Interactive-console "p" command: suppress guest UART line output.
+static LOG_PAUSED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static CONSOLE_FOCUS: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
 /// QEMU `virt` platform implementation (a zero-sized marker struct).
 pub struct QemuVirt;
 
@@ -72,6 +76,18 @@ impl Platform for QemuVirt {
     }
 
     fn vm_uart_putc(&self, vm_index: usize, byte: u8) {
+        if self.config().console_shell
+            && CONSOLE_FOCUS.load(core::sync::atomic::Ordering::Relaxed) == (vm_index + 1) as u8
+        {
+            // Focused interactive shell: preserve prompt/echo bytes without
+            // per-VM line prefixes so the tty shows a usable terminal.
+            #[cfg(target_arch = "aarch64")]
+            uart::vm_putc(byte);
+            return;
+        }
+        if LOG_PAUSED.load(core::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
         #[cfg(target_arch = "aarch64")]
         {
             // SAFETY: each VM owns its line buffer; UART1 is serialized by the
@@ -85,21 +101,42 @@ impl Platform for QemuVirt {
                 }
                 let len = VM_LINE_LEN[idx];
                 if byte == b'\n' || len >= VM_LINE_MAX {
-                    uart::vm_lock();
-                    let emit = |b: u8| uart::vm_putc_locked(b);
-                    emit(b'[');
-                    for b in generated::MURUS_CONFIG.vms[idx].name.bytes() {
-                        emit(b);
-                    }
-                    emit(b']');
-                    emit(b' ');
-                    for &b in &VM_LINE[idx][..len] {
-                        if b == b'\n' {
-                            emit(b'\r');
+                    if generated::MURUS_CONFIG.console_shell {
+                        // Non-focused guests remain visible in the hypervisor
+                        // log terminal (UART0), tagged, while only the focused
+                        // VM owns the interactive UART1 stream.
+                        uart::log_lock();
+                        let emit = |b: u8| uart::log_putc_locked(b);
+                        emit(b'[');
+                        for b in generated::MURUS_CONFIG.vms[idx].name.bytes() {
+                            emit(b);
                         }
-                        emit(b);
+                        emit(b']');
+                        emit(b' ');
+                        for &b in &VM_LINE[idx][..len] {
+                            if b == b'\n' {
+                                emit(b'\r');
+                            }
+                            emit(b);
+                        }
+                        uart::log_unlock();
+                    } else {
+                        uart::vm_lock();
+                        let emit = |b: u8| uart::vm_putc_locked(b);
+                        emit(b'[');
+                        for b in generated::MURUS_CONFIG.vms[idx].name.bytes() {
+                            emit(b);
+                        }
+                        emit(b']');
+                        emit(b' ');
+                        for &b in &VM_LINE[idx][..len] {
+                            if b == b'\n' {
+                                emit(b'\r');
+                            }
+                            emit(b);
+                        }
+                        uart::vm_unlock();
                     }
-                    uart::vm_unlock();
                     VM_LINE_LEN[idx] = 0;
                 }
             }
@@ -108,6 +145,22 @@ impl Platform for QemuVirt {
         {
             let _ = (vm_index, byte);
         }
+    }
+
+    fn console_read(&self) -> Option<u8> {
+        uart::vm_getc()
+    }
+
+    fn console_write(&self, s: &str) {
+        uart::vm_puts(s);
+    }
+
+    fn set_log_paused(&self, paused: bool) {
+        LOG_PAUSED.store(paused, core::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn set_console_focus(&self, focus: u8) {
+        CONSOLE_FOCUS.store(focus, core::sync::atomic::Ordering::Relaxed);
     }
 
     /// Initializes the GICv3 distributor, CPU0 redistributor and CPU0 timer.

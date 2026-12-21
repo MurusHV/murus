@@ -1,8 +1,8 @@
 <!-- SPDX-FileCopyrightText: 2026 Murus contributors -->
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-# Platform trait 冻结记录（platform-trait-1.0.0）
+# Platform trait 冻结记录（platform-trait-1.1.0）
 
-**冻结版本**：`platform-trait-1.0.0`（Phase 1 末首次冻结，2026-12-20）。依据 ADR-002：platform crate 只通过 hv-core 公开的最小 trait 集与配置类型交互，不得反向依赖核心内部类型。
+**冻结版本**：`platform-trait-1.1.0`（Phase 1 末首次冻结 1.0.0，2026-12-20；2026-12-21 追加交互 console 能力）。依据 ADR-002：platform crate 只通过 hv-core 公开的最小 trait 集与配置类型交互，不得反向依赖核心内部类型。
 
 ## Stable 契约
 
@@ -27,6 +27,10 @@ pub trait Platform {
     fn on_el2_irq(&self) -> El2Irq;
     fn gic_enable_spi(&self, intid: u32, core: usize) {}
     fn gic_disable_spi(&self, intid: u32) {}
+    fn console_read(&self) -> Option<u8> { None }
+    fn console_write(&self, s: &str) { self.puts(s); }
+    fn set_log_paused(&self, _paused: bool) {}
+    fn set_console_focus(&self, _focus: u8) {}
     fn timer_reload(&self) -> (u64, u64);
     fn timer_reload_us(&self, micros: u32) -> (u64, u64) { ... } // 默认回退 timer_reload
     fn read_cntpct(&self) -> u64;
@@ -45,6 +49,10 @@ pub trait Platform {
 | `start_secondary` | 通过平台 PSCI conduit 启动 secondary 到 `entry`，返回 PSCI 状态。 | 仅 CPU0 启动阶段。 |
 | `on_el2_irq` | 确认并 EOI 一次 EL2 物理 IRQ，分类返回；M4 的 `Spi(u32)` 用于宿主 PCIe INTx 路由。 | EL2 IRQ 入口；不允许调用会再次进入同一中断路径的阻塞操作。 |
 | `gic_enable_spi` / `gic_disable_spi` | 宿主 PCIe INTx 转发时临时停用/在 guest EOI 后恢复物理 SPI；默认实现为空。`Spi(u32)` 处理路径先 EOI 物理中断并 disable 物理 SPI，再注入虚拟中断；维护中断按已完成的虚拟 INTID 恢复对应 SPI。 | EL2 IRQ 入口/维护中断；不得改变 guest 可见的 vGIC 状态。 |
+| `console_read` | 非阻塞读取交互 console 后端的一个输入字节；默认 `None`，不影响纯测试平台。 | EL2 定时器/调度窗口轮询；不得阻塞或睡眠。 |
+| `console_write` | 向交互 console 后端写 mux/控制消息；默认回退 `puts`。 | EL2 控制台状态机；不得改变 guest 可见状态。 |
+| `set_log_paused` | 暂停/恢复虚拟 UART 日志路由；默认无操作。 | EL2 console 输入处理。 |
+| `set_console_focus` | 选择路由焦点：0=仅日志，N=VM N-1；默认无操作。 | EL2 console 输入处理；不改变调度或 VM 绑定。 |
 | `timer_reload` | 重装 EL2 物理定时器 1ms，返回重装前后 `CNTPCT_EL0`。 | 每次切换上下文末尾（ERET 之前）。 |
 | `timer_reload_us` | 以配置的 TDM 预算重装定时器；默认回退 1ms。 | M5 TDM 切换末尾；核心在重装前已选定槽位。 |
 | `read_cntpct` | 读取物理计数器，用于 CNTVOFF 与切换观测。 | EL2 任意阶段。 |
@@ -56,6 +64,7 @@ pub trait Platform {
 1. 新增带默认实现的 trait 方法（旧平台无需改动）。
 2. 新增 `El2Irq` 变体；已有 `Timer`/`Maintenance`/`Spurious` 语义不变；平台必须显式处理新变体。
 3. `config::Config` 只能追加带默认值的字段；构建期生成器与平台同时更新。
+4. 1.1.0 的 console 方法全部带默认实现，旧平台无需改动；交互 console 是**可选平台能力**，纯测试平台保持无输出/无输入语义。
 
 不兼容变更必须提升主版本（`platform-trait-2.0.0`）并在 ADR/CHANGELOG 记录。
 
@@ -72,3 +81,4 @@ python3 tools/check-platform-boundary.py
 ## Changelog
 
 - `platform-trait-1.0.0`（2026-12-20）：Phase 1 首次冻结；包含 M2 SMP/vGIC、M3 virtio/DTB、M4 `El2Irq::Spi` 与物理 SPI 转发握手（`gic_enable_spi`/`gic_disable_spi`）、M5 TDM 计时接口。
+- `platform-trait-1.1.0`（2026-12-21）：追加 `console_read`/`console_write`/`set_log_paused`/`set_console_focus` 四个带默认实现的交互 console 方法；不改变既有方法/枚举语义，见 ADR-015。

@@ -11,10 +11,11 @@
 - **vGICv3/vTimer**：`ICH_LR` 虚拟中断注入、维护中断 PPI 25、溢出 `PendingQueue`、`CNTVOFF` 偏移模型与虚拟定时器 PPI 27；guest CPU 接口寄存器模拟。
 - **Linux guest 平台**：host 构建期生成 DTB（const 数据）；GICD/GICR MMIO 模拟；PL011、PSCI、定时器；Linux 6.18.68 占位镜像。
 - **通用 IPC**：`[[ipc]]` 静态单向共享通道（8 KiB）+ `HVC #4` doorbell；EL2 只校验 sender capability/目标状态并合并 pending 虚拟 IRQ，不解析 payload；见 AOU-030、ADR-013、`make test-ipc`。
+- **交互式 console**：Phase 1 延伸的平台级可选能力，UART0 保留 hypervisor 日志、UART1 由 EL2 mux 路由，`Ctrl-A` 焦点/日志暂停由 platform 接口实现；`m3-console.toml` 启用，纯测试/CI 仍走 raw stdio。见 ADR-015。
 - **virtio-mmio 转发边界**：核心只做寄存器页写陷阱转发、原始写应用与服务 mailbox 通知，不解析 feature/queue 语义；virtqueue 共享内存直通；blk/net/vsock 设备子集；共享页 owner 只读、服务 VM 可写 canonical、alias 只读；越权/停机 drop 语义经 SA-004 验证。
 - **SMMU program-then-lock（Phase 1 QEMU 级）**：五步在 QEMU SMMUv3 模型上执行，服务 VM 两阶段（无中断 EL1 shim → 核心审计/锁定 → Linux）；不声称真板攻击面结论。
 - **TDM**：M1 最小格式与 M5 测量共用；静态预算、`CNTPCT_EL0` 记录、报告脚本；M5 报告见 [m5-tdm-report.md](./m5-tdm-report.md)。
-- **platform trait**：`platform-trait-1.0.0`，签名/语义/版本见 [platform-trait-freeze.md](./platform-trait-freeze.md)，反向依赖检查 CI 化。
+- **platform trait**：`platform-trait-1.1.0`，签名/语义/版本见 [platform-trait-freeze.md](./platform-trait-freeze.md)，反向依赖检查 CI 化。1.1.0 的交互 console 方法均为默认实现，旧平台无需迁移。
 - **安全/需求证据链**：E1 覆盖表、unsafe 落点清单、fp-audit 零命中、AOU/ADR/NOTES/CHANGELOG、需求追踪报告。
 
 ## 已知偏差（已在 AOU/ADR 记录）
@@ -23,6 +24,7 @@
 - **virtio 寄存器语义**：owner 读写全部触发 EL2，EL2 只转发原始寄存器写并通过服务 mailbox 通知服务 VM；feature/queue/每队列视图语义由服务 VM 维护（ADR-004 的 M3 实现偏差已消除）。
 - **QEMU TCG 时间**：TDM/中断延迟数字只作指示性测量，见 M5 报告；不作为真板实时性结论。
 - **gdb 测试**：本机 `make test-inject` 受 aarch64 gdb Python 3.14 动态库缺失影响，CI 使用 Linux runner；CI 门禁保留。
+- **里程碑配置不累积**：M4 的 SMMU/PCIe host 设备与 M5 的 4-VM/TDM 是各自验收夹具，`m5.toml` 不继承 M4 设备；Phase 2 再提供累积参考配置与真板边界（见 `phase2-preflight.md`）。
 
 ## 保留至 Phase 2
 
@@ -34,7 +36,7 @@
 
 - [requirements.md](./requirements.md) — 需求规范/E1
 - [aou-assumptions.md](./aou-assumptions.md) — 假设及 retired
-- [architecture-decisions.md](./architecture-decisions.md) — ADR-001..008 及 Phase 1 增量
+- [architecture-decisions.md](./architecture-decisions.md) — ADR-001..015（含 Phase 1 交互 console）
 - [NOTES.md](../NOTES.md) — Phase 1 实测结论
 - [platform-trait-freeze.md](./platform-trait-freeze.md) — 冻结 trait
 - [m5-tdm-report.md](./m5-tdm-report.md) — 超配测量

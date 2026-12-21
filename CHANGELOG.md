@@ -7,6 +7,18 @@
 
 ## [Unreleased]
 
+### Added (Phase 1 收尾：交互 console 与 handoff 修复)
+
+- 交互式 Linux VM console：EL2 对 UART1 实现焦点/日志暂停 mux，platform trait 追加 `console_read`/`console_write`/`set_log_paused`/`set_console_focus`（`platform-trait-1.1.0`，全默认实现）；新增 `m3-console.toml`、`make console`、`make test-console` 与 guest 侧 shell 模式，`make run` 使用 QEMU 串口 mux 支持 `Ctrl-A x` 退出。见 ADR-015。
+- 文档：README 增加命令语义名/旧别名、QEMU 参考平台定位、里程碑配置矩阵、交互 console 用法、64 行切换日志上限与 M5 独立配置说明；toolchain 补充 clang/musl/CI QEMU；CONTRIBUTING/manifest 记录新仓库 `main` 分支治理；platform trait/architecture/Phase 2 前置清单同步 console、M5 继承偏差与 `main` 治理。
+
+### Fixed (handoff 2026-12-21)
+
+- M4 shim 窗口内 timer IRQ 早退时重新装载 CNTHP，避免 QEMU 10.x 下 `test-m4`/`test-m4-sa003` 因计时器风暴必现失败。
+- `tools/traceability.py` 报告头部内嵌的 SPDX 字符串加 `REUSE-IgnoreStart/End`，修复 GitHub REUSE 6.3 将其误判为第二条许可证声明导致 `build-and-test` 失败；同时补 `tools/test-console.py` SPDX 与 unsafe 清单 287 处。
+- 端到端测试（M3/M4/M5）输出拆分行与阶段提示，避免长时间静默；Makefile 增加语义目标别名并修正 console 焦点说明。
+
+
 ### Added (Linux VM 通用 IPC)
 
 - Linux guest 端点：host 构建期 DTB 生成 `murus,ipc` 节点（channel-id/role/receiver IRQ），新增 built-in platform 驱动 `guests/kernel/driver/murus-ipc.c` 与 UAPI 头文件，暴露 `/dev/murus-ipcN`；sender 经 ioctl 的 `HVC #4` 门铃、receiver 由虚拟 IRQ 唤醒并 ACK。
@@ -19,7 +31,7 @@
 
 ### Changed (Phase 1 收尾)
 
-- M3 virtio 共享页完成“owner 全 trap + 服务 VM mailbox/每队列视图”重构，消除 EL2 feature/queue 语义镜像；M4 host PCIe DMA 经 stage-2 STE 翻译；M5 TDM vCPU 切换使用 EL1 FP helper（AOU-029），EL2 fp-audit 保持 0。unsafe 清单更新为 268 处，host 测试 55 项、doctest 25 项、E1 89 段（25/64）。
+- M3 virtio 共享页完成“owner 全 trap + 服务 VM mailbox/每队列视图”重构，消除 EL2 feature/queue 语义镜像；M4 host PCIe DMA 经 stage-2 STE 翻译；M5 TDM vCPU 切换使用 EL1 FP helper（AOU-029），EL2 fp-audit 保持 0。unsafe 清单更新为 287 处，host 测试 55 项、doctest 25 项、E1 89 段（25/64）。
 - 文档审计同步：README、architecture-freeze、phase1-audit、phase2-preflight、AOU-019/020/029、ADR-004/012 与 CHANGELOG 移除已解决偏差，更新测试/unsafe 计数。
 
 ### Changed (Phase 1 M3)

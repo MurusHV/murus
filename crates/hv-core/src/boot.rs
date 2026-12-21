@@ -140,6 +140,229 @@ unsafe fn gic_state_ptr(index: usize) -> *mut GicState {
     }
 }
 
+/// Interactive console mux state (UART1 input -> focused Linux/BareMetal VM).
+const CONSOLE_RX_SIZE: usize = 256;
+static mut CONSOLE_RX: [[u8; CONSOLE_RX_SIZE]; MAX_VMS] = [[0; CONSOLE_RX_SIZE]; MAX_VMS];
+static mut CONSOLE_RX_HEAD: [usize; MAX_VMS] = [0; MAX_VMS];
+static mut CONSOLE_RX_TAIL: [usize; MAX_VMS] = [0; MAX_VMS];
+static mut CONSOLE_RX_COUNT: [usize; MAX_VMS] = [0; MAX_VMS];
+static mut CONSOLE_RX_IMSC: [u32; MAX_VMS] = [0; MAX_VMS];
+/// Whether a virtual UART IRQ has already been injected for queued data.
+static mut CONSOLE_RX_NOTIFIED: [bool; MAX_VMS] = [false; MAX_VMS];
+/// 0 = log-only, 1..=MAX_VMS = VM index+1.
+static mut CONSOLE_FOCUS: u8 = 0;
+/// Escape-prefix state: 0 idle, 1 prefix seen.
+static mut CONSOLE_ESCAPE_STATE: u8 = 0;
+static mut CONSOLE_PAUSED: bool = false;
+static mut CONSOLE_DROPPED: u64 = 0;
+static CONSOLE_LOCK: AtomicBool = AtomicBool::new(false);
+
+fn console_lock() {
+    while CONSOLE_LOCK.swap(true, Ordering::Acquire) {
+        core::hint::spin_loop();
+    }
+}
+fn console_unlock() {
+    CONSOLE_LOCK.store(false, Ordering::Release);
+}
+
+/// Push one byte into `vm`'s RX FIFO. Caller holds `CONSOLE_LOCK`.
+/// # Safety
+/// Caller holds [`CONSOLE_LOCK`] and `vm < MAX_VMS`.
+unsafe fn console_rx_push_locked(vm: usize, byte: u8) {
+    unsafe {
+        if CONSOLE_RX_COUNT[vm] >= CONSOLE_RX_SIZE {
+            CONSOLE_DROPPED = CONSOLE_DROPPED.wrapping_add(1);
+            return;
+        }
+        let tail = CONSOLE_RX_TAIL[vm];
+        CONSOLE_RX[vm][tail] = byte;
+        CONSOLE_RX_TAIL[vm] = (tail + 1) % CONSOLE_RX_SIZE;
+        CONSOLE_RX_COUNT[vm] += 1;
+    }
+}
+
+fn console_focus_message(p: &dyn Platform, focus: u8) {
+    p.console_write("[murus-console] focus=");
+    if focus == 0 {
+        p.console_write("log-only");
+    } else if let Some(vm) = p.config().vms.get((focus - 1) as usize) {
+        p.console_write(vm.name);
+    } else {
+        p.console_write("invalid");
+    }
+    p.console_write("\n");
+}
+
+fn console_help(p: &dyn Platform) {
+    p.console_write("[murus-console] Ctrl-A 0=log-only  1..n=focus VM  p=pause guest UART logs  ?=help  Ctrl-A Ctrl-A=literal prefix\n");
+}
+
+/// Route one byte from the host console. Caller holds `CONSOLE_LOCK`.
+/// # Safety
+/// Caller holds [`CONSOLE_LOCK`]; `p` is the active platform.
+unsafe fn console_feed_locked(p: &dyn Platform, byte: u8) {
+    unsafe {
+        let escape = p.config().console_escape;
+        let vm_count = p.config().vms.len() as u8;
+        if CONSOLE_ESCAPE_STATE != 0 {
+            CONSOLE_ESCAPE_STATE = 0;
+            if byte == escape {
+                if CONSOLE_FOCUS > 0 && CONSOLE_FOCUS <= vm_count {
+                    console_rx_push_locked((CONSOLE_FOCUS - 1) as usize, byte);
+                }
+            } else if byte == b'0' {
+                CONSOLE_FOCUS = 0;
+                p.set_console_focus(0);
+                console_focus_message(p, 0);
+            } else if (b'1'..=b'9').contains(&byte) {
+                let index = (byte - b'1') as usize;
+                if index < vm_count as usize {
+                    CONSOLE_FOCUS = (index + 1) as u8;
+                    p.set_console_focus(CONSOLE_FOCUS);
+                    console_focus_message(p, CONSOLE_FOCUS);
+                } else {
+                    p.console_write("[murus-console] no such VM; press Ctrl-A ?\n");
+                }
+            } else if byte == b'p' {
+                CONSOLE_PAUSED = !CONSOLE_PAUSED;
+                p.set_log_paused(CONSOLE_PAUSED);
+                p.console_write(if CONSOLE_PAUSED {
+                    "[murus-console] guest UART logs paused\n"
+                } else {
+                    "[murus-console] guest UART logs resumed\n"
+                });
+            } else if byte == b'?' {
+                console_help(p);
+            } else {
+                p.console_write("[murus-console] unknown command; press Ctrl-A ?\n");
+            }
+            return;
+        }
+        if byte == escape {
+            CONSOLE_ESCAPE_STATE = 1;
+            return;
+        }
+        if CONSOLE_FOCUS > 0 && CONSOLE_FOCUS <= vm_count {
+            console_rx_push_locked((CONSOLE_FOCUS - 1) as usize, byte);
+        }
+    }
+}
+
+/// Poll up to 64 bytes from the host console and feed the mux. Called from EL2
+/// timer IRQs on every core; the lock serializes cores and the UART driver.
+///
+/// # Safety
+/// Called at EL2 after the platform is initialized.
+/// # Safety
+/// Caller is in the EL2 exception context with a valid platform reference.
+unsafe fn console_poll(p: &dyn Platform) {
+    unsafe {
+        console_lock();
+        for _ in 0..64 {
+            match p.console_read() {
+                Some(byte) => console_feed_locked(p, byte),
+                None => break,
+            }
+        }
+        console_unlock();
+    }
+}
+
+/// Read one virtual PL011 register for VM `vm`, including the RX FIFO.
+///
+/// # Safety
+/// `vm < MAX_VMS`; called from the EL2 data-abort handler.
+/// # Safety
+/// `vm < MAX_VMS`; caller holds [`CONSOLE_LOCK`].
+unsafe fn console_uart_read(vm: usize, offset: u64) -> u64 {
+    unsafe {
+        console_lock();
+        let value = match offset {
+            0x00 => {
+                if CONSOLE_RX_COUNT[vm] == 0 {
+                    0
+                } else {
+                    let head = CONSOLE_RX_HEAD[vm];
+                    let byte = CONSOLE_RX[vm][head];
+                    CONSOLE_RX_HEAD[vm] = (head + 1) % CONSOLE_RX_SIZE;
+                    CONSOLE_RX_COUNT[vm] -= 1;
+                    if CONSOLE_RX_COUNT[vm] == 0 {
+                        CONSOLE_RX_NOTIFIED[vm] = false;
+                    }
+                    byte as u64
+                }
+            }
+            0x18 => {
+                // TXFE is always set. With queued RX data RXFE is clear;
+                // otherwise RXFE is set (no RXFF/TXFF/BUSY flags needed).
+                if CONSOLE_RX_COUNT[vm] == 0 {
+                    0x90
+                } else {
+                    0x80
+                }
+            }
+            0x2c => 0x70,
+            0x30 => 0x301,
+            0x38 => CONSOLE_RX_IMSC[vm] as u64,
+            0x3c => {
+                if CONSOLE_RX_COUNT[vm] != 0 {
+                    0x10
+                } else {
+                    0
+                }
+            }
+            0x40 if CONSOLE_RX_COUNT[vm] != 0 && (CONSOLE_RX_IMSC[vm] & 0x10) != 0 => 0x10,
+            0x40 => 0,
+            _ => 0,
+        };
+        console_unlock();
+        value
+    }
+}
+
+/// Write one virtual PL011 register that affects RX interrupt state.
+/// # Safety
+/// `vm < MAX_VMS`; caller holds [`CONSOLE_LOCK`].
+unsafe fn console_uart_write(vm: usize, offset: u64, value: u64) {
+    unsafe {
+        console_lock();
+        if offset == 0x38 {
+            // Only RXIM (bit 4) is emulated.
+            CONSOLE_RX_IMSC[vm] = (value as u32) & 0x10;
+            if CONSOLE_RX_IMSC[vm] == 0 {
+                CONSOLE_RX_NOTIFIED[vm] = false;
+            }
+        }
+        console_unlock();
+    }
+}
+
+/// Inject the virtual UART IRQ for `id` if RX data is queued and unmasked.
+///
+/// # Safety
+/// Must be called at EL2 for VM `id` before ERET.
+/// # Safety
+/// `id` names a configured VM and its GIC state is initialized.
+unsafe fn console_inject_rx(id: VmId, vcpu: u8) {
+    unsafe {
+        let index = id.index();
+        console_lock();
+        let need = CONSOLE_RX_COUNT[index] != 0
+            && (CONSOLE_RX_IMSC[index] & 0x10) != 0
+            && !CONSOLE_RX_NOTIFIED[index];
+        if need {
+            let cfg = &platform().config().vms[index];
+            if guest_irq_enabled_vcpu(id, vcpu, cfg.uart_irq)
+                && arch::sysregs::vgic_inject_virtual(cfg.uart_irq, 0xA0)
+            {
+                CONSOLE_RX_NOTIFIED[index] = true;
+            }
+        }
+        console_unlock();
+    }
+}
+
 /// Set once any guest fault is observed; test runs turn this into exit code 4.
 static FAULTED: AtomicBool = AtomicBool::new(false);
 /// Host PCIe INTx SPIs 35..38 whose virtual interrupt has been delivered and
@@ -1079,9 +1302,11 @@ unsafe fn emulate_uart(ctx: *mut GuestContext, esr: u64) -> bool {
         if is_write {
             if offset == 0 {
                 p.vm_uart_putc(current.index(), (value & 0xFF) as u8);
+            } else if offset == 0x38 {
+                console_uart_write(current.index(), offset, value);
             }
         } else if srt < 31 {
-            let loaded = if offset == 0x18 { 0x90 } else { 0 };
+            let loaded = console_uart_read(current.index(), offset);
             (*ctx).x[srt] = loaded;
         }
         (*ctx).pc = (*ctx).pc.wrapping_add(4);
@@ -1696,6 +1921,10 @@ unsafe fn inject_vtimer_if_needed(id: VmId) {
             }
         }
     }
+    // Interactive UART RX: only inject for queued data while RXIM is set.
+    let core = unsafe { arch::sysregs::current_core() };
+    let vcpu = unsafe { sched_ref(core).current_vcpu() };
+    unsafe { console_inject_rx(id, vcpu) };
     // A virtio backend event was posted by another core. Inject it into this
     // VM's LR on its own core; if its GIC has not enabled the SPI yet, queue it
     // rather than dropping the event.
@@ -1960,6 +2189,9 @@ pub unsafe extern "C" fn hv_irq_handler(ctx: *mut GuestContext) -> ! {
         let core = arch::sysregs::current_core();
         match p.on_el2_irq() {
             El2Irq::Timer => {
+                // Drain host console input on every 1 ms tick; focus routing is
+                // global and the per-VM RX FIFOs are consumed by guests later.
+                console_poll(p);
                 // M4: the shim window (map SMMU MMIO -> program -> audit ->
                 // lock) is non-preemptible. Until the shim signals completion
                 // and EL2 locks the SMMU, keep the owner VM's shim running
@@ -1972,6 +2204,13 @@ pub unsafe extern "C" fn hv_irq_handler(ctx: *mut GuestContext) -> ! {
                         .shim
                         .is_some_and(|shim| shim.vm == current.index() as u8);
                 if shim_window {
+                    // The shim window must stay non-preemptible, but the
+                    // physical CNTHP timer is level-triggered: returning to
+                    // the shim without re-arming it re-pends PPI 26 forever
+                    // and starves the shim (M4 regression under QEMU 10.x).
+                    // Re-arm the same 1 ms EL2 quantum before returning.
+                    let (before, after) = p.timer_reload();
+                    *last_reload_ptr(core) = (before, after);
                     el2_nesting_leave();
                     arch::context::restore_sysregs(&*ctx);
                     arch::context::restore_and_eret(ctx);

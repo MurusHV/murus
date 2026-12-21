@@ -49,30 +49,47 @@ fn assemble_entry(manifest_dir: &Path, out_dir: &Path) -> PathBuf {
     let asm_path = manifest_dir.join("src").join("entry.s");
     let obj_path = out_dir.join("entry.o");
 
-    // Prefer `clang` (explicit cross-target support), fall back to `cc` (which
-    // is Apple clang on macOS). Both understand `-target aarch64-none-elf`.
+    // Only clang understands the `-target aarch64-none-elf` triple used for
+    // this bare-metal assembly. On macOS `cc` is Apple clang and is accepted;
+    // on Linux a plain `cc` is usually GCC and is rejected with a clear error.
     let compiler = ["clang", "cc"]
         .iter()
         .find(|c| {
             Command::new(c)
                 .arg("--version")
                 .output()
-                .map(|o| o.status.success())
+                .map(|o| {
+                    o.status.success()
+                        && String::from_utf8_lossy(&o.stdout)
+                            .to_ascii_lowercase()
+                            .contains("clang")
+                })
                 .unwrap_or(false)
         })
-        .expect("no C compiler found to assemble src/entry.s");
+        .unwrap_or_else(|| {
+            panic!(
+                "no clang-compatible assembler found to assemble {}; install clang \
+                 (macOS: Xcode Command Line Tools; Debian/Ubuntu: apt install clang)",
+                asm_path.display()
+            )
+        });
 
-    let status = Command::new(compiler)
+    let output = Command::new(compiler)
         .arg("-target")
         .arg("aarch64-none-elf")
         .arg("-c")
         .arg(&asm_path)
         .arg("-o")
         .arg(&obj_path)
-        .status()
-        .expect("failed to run the assembler");
+        .output()
+        .unwrap_or_else(|e| panic!("failed to run {compiler} for {}: {e}", asm_path.display()));
 
-    assert!(status.success(), "assembling {} failed", asm_path.display());
+    assert!(
+        output.status.success(),
+        "assembling {} with {compiler} failed: {}",
+        asm_path.display(),
+        String::from_utf8_lossy(&output.stderr)
+    );
     obj_path
 }
 

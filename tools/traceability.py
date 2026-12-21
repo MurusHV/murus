@@ -135,8 +135,10 @@ def main() -> int:
         if not (r["doctest"] or r["waiver"] or r["unit_tests"])
     ]
     lines = [
+        # REUSE-IgnoreStart
         "<!-- SPDX-FileCopyrightText: 2026 Murus contributors -->",
         "<!-- SPDX-License-Identifier: Apache-2.0 -->",
+        # REUSE-IgnoreEnd
         "# 需求追踪矩阵报告",
         "",
         "由 `python3 tools/traceability.py --report doc/traceability-report.md` 生成。",

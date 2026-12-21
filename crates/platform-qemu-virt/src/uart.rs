@@ -105,6 +105,26 @@ pub fn putc(byte: u8) {
     UART0_LOCK.unlock();
 }
 
+/// Non-blocking read of one byte from the UART1 RX FIFO.
+///
+/// Returns `None` when the RX FIFO is empty. Used by the EL2 interactive console
+/// mux; the UART1 lock serializes it with guest output on the same backend.
+pub fn vm_getc() -> Option<u8> {
+    UART1_LOCK.lock();
+    // SAFETY: UART1_BASE is the fixed QEMU PL011 MMIO mapping on the reference platform.
+    let fr = unsafe { core::ptr::read_volatile((UART1_BASE as usize + UARTFR) as *const u32) };
+    let byte = if fr & (1 << 4) != 0 {
+        None
+    } else {
+        Some(unsafe {
+            // SAFETY: same fixed PL011 MMIO mapping; UARTFR reported data available.
+            core::ptr::read_volatile((UART1_BASE as usize + UARTDR) as *const u32) as u8
+        })
+    };
+    UART1_LOCK.unlock();
+    byte
+}
+
 /// Writes one byte to UART1 (shared VM virtual-UART backend).
 ///
 /// # Examples
@@ -140,6 +160,25 @@ pub fn vm_unlock() {
 pub unsafe fn vm_putc_locked(byte: u8) {
     // SAFETY: caller holds the VM-UART lock.
     unsafe { putc_at_unlocked(UART1_BASE, byte) };
+}
+
+/// Locks the EL2 log UART (UART0) for a multi-byte tagged output.
+pub fn log_lock() {
+    UART0_LOCK.lock();
+}
+
+/// Releases the EL2 log UART lock.
+pub fn log_unlock() {
+    UART0_LOCK.unlock();
+}
+
+/// Writes one byte to UART0 while the caller already holds its lock.
+///
+/// # Safety
+/// The caller must hold [`log_lock`].
+pub unsafe fn log_putc_locked(byte: u8) {
+    // SAFETY: caller holds the UART0 lock.
+    unsafe { putc_at_unlocked(UART_BASE, byte) };
 }
 
 /// Blocks until the transmit FIFO of `base` has room, then writes one byte.

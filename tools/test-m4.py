@@ -73,15 +73,29 @@ def build(config: Path) -> Path:
 
 
 def wait_for(logs: list[Path], markers: list[str], timeout: float) -> bool:
-    deadline = time.monotonic() + timeout
+    """Wait for all markers with periodic progress and timeout diagnostics."""
+    start = time.monotonic()
+    deadline = start + timeout
+    last_report = start
     while time.monotonic() < deadline:
         text = ""
         for log in logs:
             if log.exists():
                 text += log.read_text(errors="replace")
         if all(m in text for m in markers):
+            print(f"test-m4: condition met in {time.monotonic() - start:.1f}s", flush=True)
             return True
+        now = time.monotonic()
+        if now - last_report >= 10:
+            print(f"test-m4: waiting ({now - start:.0f}s/{timeout:.0f}s), missing: {[m for m in markers if m not in text]}", flush=True)
+            last_report = now
         time.sleep(0.5)
+    text = ""
+    for log in logs:
+        if log.exists():
+            text += log.read_text(errors="replace")
+    print(f"test-m4: TIMEOUT after {timeout:.0f}s; missing: {[m for m in markers if m not in text]}; logs: {logs}", flush=True)
+    print("test-m4: last 20 log lines:\n" + "\n".join(text.splitlines()[-20:]), flush=True)
     return False
 
 
@@ -331,7 +345,11 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("mode", choices=("normal", "sa003"))
     args = ap.parse_args()
-    return run(args.mode)
+    title = "M4 SMMUv3/PCIe end-to-end" if args.mode == "normal" else "M4 SMMU audit rejection (SA-003)"
+    print(f"TEST: {title}", flush=True)
+    rc = run(args.mode)
+    print(f"RESULT: {'PASS' if rc == 0 else 'FAIL'}", flush=True)
+    return rc
 
 
 if __name__ == "__main__":

@@ -12,20 +12,21 @@
 | M3 通用 IPC（prompt line 182） | 完成（bare-metal + Linux 端点） | `make test-ipc`（two bare-metal VMs, `HVC #4`, `ipc recv ping`）、`make test-ipc-linux`（DTB 端点 + 内置驱动，ADAS→service `send/recv PASS`）、host DTB/IPC validator/pending tests | 每通道一个 sender、无端到端流控；共享区协议由 guest 约定（AOU-030/031、ADR-013/014）。Linux 驱动随 6.18.68 目标补丁队列构建。 |
 | M3 Linux guest + virtio + 服务 VM | 完成 | `make test-m3`、`test-m3-sa004`、musl BusyBox/服务 daemon/vsock-test 工件、host 生成 DTB | owner 寄存器页按 prompt 要求以只读映射，写全部触发 EL2 并用服务 mailbox 转发；feature/queue 语义与每队列视图由服务 VM 维护（ADR-004 偏差消除，AOU-020）。 |
 | M4 SMMU program-then-lock + host PCIe | 完成 | `make test-m4`（host blk/net/vsock 数据面）、`test-m4-sa003`、锁定 stage-2 STE、全量流表/寄存器审计、锁定后 SMMU MMIO fault | QEMU 11.1.3 smmuv3 模型为功能子集；Phase 2 真板需重新枚举别名/EL3/power/clock/reset 通道（已在 AOU/ADR 记录）。 |
-| M5 4-VM/TDM/测量/trait 冻结/跟踪矩阵 | 完成 | `make test-m5`（含 TDM 测量）、`tools/traceability.py`、`platform-trait-freeze.md`、`architecture-freeze.md`、`m5-tdm-report.md` | TDM 测量为 QEMU TCG 指示性数据，不代表真板时延；prompt 已允许。 |
+| M5 4-VM/TDM/测量/trait 冻结/跟踪矩阵 | 完成 | `make test-m5`（含 TDM 测量）、`tools/traceability.py`、`platform-trait-freeze.md`、`architecture-freeze.md`、`m5-tdm-report.md` | TDM 测量为 QEMU TCG 指示性数据，不代表真板时延；prompt 已允许。M5 夹具不继承 M4 SMMU/PCIe host 设备（独立验收；Phase 2 提供累积参考配置）。 |
+| Phase 1 收尾（handoff 2026-12-21） | 完成 | `make test-m4`/`test-m4-sa003`、`make test-console`、M3/M4/M5 回归、REUSE/unsafe/fp-audit 门禁 | 修复 shim timer 风暴、REUSE 内嵌 SPDX、交互 console（platform 1.1.0）、语义测试名与文档可读性；新增仓库 `main` 分支在首个发布时按 CONTRIBUTING 流程建立。 |
 
 ## 横切门禁（2026-12-20 最终代码）
 
 - `cargo fmt --all --check`、`cargo clippy`（host + bare-metal runtime）、`cargo test --workspace --exclude murus-platform-qemu-virt`、`cargo test --doc --workspace`：通过。
-- `tools/fp-audit.sh`：0 命中；`python3 tools/unsafe_check.py`：集合一致（268 处）；M5 EL1 FP helper（`arch/fp.rs`、`fp_helper.bin`）在 M5 TDM 测试中覆盖。
+- `tools/fp-audit.sh`：0 命中；`python3 tools/unsafe_check.py`：集合一致（287 处）；M5 EL1 FP helper（`arch/fp.rs`、`fp_helper.bin`）在 M5 TDM 测试中覆盖。
 - `python3 tools/check-platform-boundary.py`：通过；`tools/traceability.py` 无非豁免未覆盖段。
-- `python3 -m reuse lint`：通过。
+- `python3 -m reuse lint`：通过（当前本地 reuse 5.1.1；CI 使用 reuse-action@v6，针对 traceability 内嵌 SPDX 的 6.3 解析问题已加忽略标记）。
 - 端到端：`test-run`、`test-ipc`、`test-m3`、`test-m3-sa004`、`test-m4`、`test-m4-sa003`、`test-m5` 均通过。
 - CI 固定 `runs-on: ubuntu-26.04`，安装后断言 QEMU 上游版本为 10.2.1（`QEMU_UPSTREAM_VERSION`，apt 解析当前发行版包修订号）；nightly `schedule` 事件同时覆盖 M3/M4/M5 端到端作业（`.github/workflows/ci.yml`）。
 - CI 通过 `guests/scripts/install-musl-toolchain.sh` 从 Alpine v3.20 安装 musl 1.2.5 sysroot，并生成 `aarch64-linux-musl-gcc` 及 musl 前缀 binutils 包装器；M3/M4 作业据此构建静态 BusyBox、服务 daemon 和 guest 测试二进制。
 - 本地开发环境的 QEMU 为 11.1.3；CI 固定为 10.2.1，两者均支持 M4 所需的 SMMUv3 stage-2 翻译。
 - 六个仓库均配置 `origin` 多 pushurl（Gitee fetch + Gitee/GitHub push），同时保留命名 remote；各 `develop` 已推送 Gitee 与 GitHub。
-- `murus`、`guests`、`service-vm`、`manifest` 的当前改动均在 `develop` 提交并推送。
+- `murus`、`guests`、`service-vm`、`manifest` 的当前改动均在 `develop` 提交并推送；本次 handoff 修复与交互 console 也会在同一轮提交/推送并等待 GitHub Actions 全部 job 绿。
 
 ## 仍待处理
 

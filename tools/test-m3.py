@@ -60,13 +60,27 @@ def build(config: Path) -> Path:
 
 
 def wait_for(log: Path, markers: list[str], timeout: float) -> None:
-    deadline = time.monotonic() + timeout
+    """Wait for all markers, reporting progress once per 10 seconds."""
+    start = time.monotonic()
+    deadline = start + timeout
+    last_report = start
     while time.monotonic() < deadline:
         if log.exists():
             text = log.read_text(errors="replace")
             if all(m in text for m in markers):
+                print(f"test-m3: condition met in {time.monotonic() - start:.1f}s", flush=True)
                 return
+        now = time.monotonic()
+        if now - last_report >= 10:
+            missing = [m for m in markers if not (log.exists() and m in log.read_text(errors="replace"))]
+            print(f"test-m3: waiting ({now - start:.0f}s/{timeout:.0f}s), missing: {missing}", flush=True)
+            last_report = now
         time.sleep(0.5)
+    text = log.read_text(errors="replace") if log.exists() else ""
+    missing = [m for m in markers if m not in text]
+    print(f"test-m3: TIMEOUT after {timeout:.0f}s; missing: {missing}; log: {log}", flush=True)
+    print("test-m3: last 20 log lines:\n" + "\n".join(text.splitlines()[-20:]), flush=True)
+    raise SystemExit("test-m3: timed out waiting for guest output")
 
 
 def run(mode: str) -> int:
@@ -153,7 +167,11 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("mode", choices=("normal", "sa004"))
     args = ap.parse_args()
-    return run(args.mode)
+    title = "M3 Linux virtio end-to-end" if args.mode == "normal" else "M3 service fault isolation (SA-004)"
+    print(f"TEST: {title}", flush=True)
+    rc = run(args.mode)
+    print(f"RESULT: {'PASS' if rc == 0 else 'FAIL'}", flush=True)
+    return rc
 
 
 if __name__ == "__main__":

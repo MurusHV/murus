@@ -301,3 +301,16 @@
 - **后果**：Linux 与 bare-metal 共用同一 capability/失败语义（AOU-030），EL2 不解析 payload；新增一个内核补丁队列项和 DT ABI（AOU-031）。代价是内核需 rebuilt/revalidated，且通道仍为静态、单 sender。
 - **备选**：把 IPC 实现为 virtio-vsock 设备（会把通用 IPC 绑定到 virtio 语义且扩大 device 配置面）；用户态直接映射物理地址（不可行且绕过 capability 校验）；运行时动态创建通道（违反静态配置/EL2 最小语义原则）。
 - **证据**：`guests/kernel/driver/murus-ipc.c`、`guests/kernel/patches/0001-murus-ipc.patch`、`guests/include/linux/murus_ipc.h`、`guests/tests/murus-ipc-test.c`、`murus/tools/test-linux-ipc.py`、`make test-ipc-linux`。
+
+
+## ADR-015：Phase 1 交互式 console——平台原语 + 可选配置（2026-12）
+
+- **背景**：Phase 1 的 M3/M4/M5 已让 Linux 成为可用的开发 guest，但 `make run` 只展示 stub VM 的标签行，Linux 的 `ttyAMA0` 没有用户可控的交互入口；文档中的 QEMU 路由又被误解为「一个 VM 必须绑定一个独立 TCP 端口」。用户在 Phase 1 收尾时明确要求交互 console 必需，同时不能改变已冻结的 VM 隔离、调度与 EL2 语义边界。
+- **决定**：
+  1. 交互 console 作为 **platform 可选能力**：platform trait 追加 `console_read`、`console_write`、`set_log_paused`、`set_console_focus`（全部默认实现，`platform-trait-1.1.0`），由平台实现字节 I/O，EL2 只保存焦点/暂停状态并路由。
+  2. QEMU 保持两条物理串口：UART0 输出 hypervisor 日志；UART1 作为所有 VM 虚拟 UART 的共享后端并暴露为 TCP chardev。EL2 在 UART1 上游做 mux 状态机：`console_escape`（默认 `Ctrl-A`）后 `0` 回日志、`N` 聚焦 VM N-1、`p` 暂停/恢复日志、`?` 帮助；焦点不影响调度/绑定。
+  3. 默认配置仍为纯 stub 场景；`m3-console.toml` 显式启用 `console_shell=true` 与 console 配置，`make console` 使用它。CI/回归默认使用 raw stdio，避免 mux 转义污染断言；`make test-console` 覆盖聚焦、暂停、双 VM shell。
+  4. service VM 的登录/提示符由 guest 侧初始化脚本决定；console 不改变 PSCI/shutdown、安全路径或 FP 策略。Phase 1 的配置矩阵把该场景独立列出，不视为 M1–M3 验收的默认输出。
+- **后果**：用户可以在 Phase 1 的 Linux guest 中交互调试；额外复杂度仅限 platform 字节接口与 EL2 mux 状态，无动态配置/解析负载。代价是 console 只在带 `console_shell` 的 Linux 配置中有 shell，stub 默认配置仍无 shell；独立 TCP per VM 留作后续扩展而非验收要求。
+- **备选**：每 VM 一个 TCP server（QEMU 仅两条物理串口，会增加平台配置复杂度）；只用 QEMU monitor 发字符（没有 EL2 mux，无法满足串口焦点语义）；把 console 塞进服务 VM 用户态（安全 VM 日志路径依赖服务 VM 存活，违反 Phase 1 约束）。
+- **证据**：`crates/platform-qemu-virt/src/uart.rs`、`crates/hv-core/src/platform.rs`、`crates/hv-core/src/boot.rs`、`crates/platform-qemu-virt/config/m3-console.toml`、`tools/test-console.py`、`make console`/`make test-console`、`doc/platform-trait-freeze.md` 1.1.0。
