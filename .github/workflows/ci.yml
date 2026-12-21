@@ -318,8 +318,12 @@ jobs:
       # gate is last, so no build output is needed after this point.
       - name: Clean untracked files before REUSE
         run: git clean -fdx
+      - name: Install REUSE 6.3.0
+        run: |
+          python3 -m venv /tmp/reuse-venv
+          /tmp/reuse-venv/bin/pip install --quiet 'reuse==6.3.0'
       - name: REUSE lint
-        uses: fsfe/reuse-action@v6
+        run: /tmp/reuse-venv/bin/reuse lint
 
   # M3 end-to-end: build the Linux guest artifacts from the sibling repos, then
   # boot the three-VM configuration and execute the SA-004 cases under QEMU.
