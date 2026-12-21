@@ -213,8 +213,9 @@ jobs:
                 exit 1;
               }
             }
-          ' /tmp/test-run.log; then
-            echo '::error::integration output sanity check failed (see awk diagnostics above)'
+          ' /tmp/test-run.log 2>/tmp/awk.err; then
+            while IFS= read -r line; do echo "::error::$line"; done < /tmp/awk.err
+            tail -30 /tmp/test-run.log | while IFS= read -r line; do echo "::error::$line"; done
             exit 1
           fi
 
