@@ -41,7 +41,7 @@ crate 边界原则：`murus-hv-core` **不包含任何 MMIO 地址与平台寄�
 | --- | --- | --- |
 | `make build` | 构建 hypervisor（`aarch64-unknown-none`，release） | 只构建 hypervisor，不需要 Linux 工件 |
 | `make run` | QEMU 交互运行默认 3 个 bare-metal stub VM | 与 `make test-*` 使用相同 QEMU 参数；QEMU 的串口 mux 接收 `Ctrl-A` 前缀，`Ctrl-A x` 退出；默认 stub 不含 shell |
-| `make console` | 启动带 Linux 交互 shell 的 3 VM 场景（`m3-console.toml`） | 需 `../tarball/m3`；告警/控制台日志写到 `target/murus-hv-uart.log`，VM UART1 监听 `127.0.0.1:4444`；另开终端执行 `socat -,raw,echo=0 tcp:127.0.0.1:4444`，再用 `Ctrl-A 2`（ADAS）/`Ctrl-A 3`（service）聚焦；服务 VM shell 需要按一次 Enter 才显示提示符；`Ctrl-A 0` 只看日志，`Ctrl-A p` 暂停日志，`Ctrl-A ?` 查看帮助 |
+| `make console` | 启动带 Linux 交互 shell 的 3 VM 场景（`m3-console.toml`） | 需 `../tarball/m3`；告警/控制台日志写到 `target/murus-hv-uart.log`，VM UART1 监听 `127.0.0.1:4444`；`make` 窗口是 QEMU monitor，`Ctrl-A x` 退出 QEMU（`Ctrl-C` 也可）；另开终端执行 `socat -,raw,echo=0 tcp:127.0.0.1:4444`，再用 `Ctrl-A 2`（ADAS）/`Ctrl-A 3`（service）聚焦；服务 VM shell 需要按一次 Enter 才显示提示符；`Ctrl-A 0` 只看日志，`Ctrl-A p` 暂停日志，`Ctrl-A ?` 查看帮助 |
 | `make test-console` | 自动化 ADAS/service 交互 console 验收 | 需要 `../tarball/m3`，无需人工操作 |
 | `make test` | 主机侧单元测试（`murus-hv-core` + `murus-config` 负向配置夹具） | 不需要 QEMU；`murus-config` 含 15 个非法/合法配置夹具 |
 | `make test-run`（`test-smoke`） | 确定性运行：每个活跃核完成 12 轮切换后 semihosting 退出并输出 `TEST PASS` | QEMU；VM 串口写入 `target/murus-vm-uart.log`，启动日志含 `[vgic maint]`、三核 `[switch]` 与 VM 标签的 `psci`/`smc`/`guest`/`vtimer` |
@@ -137,6 +137,8 @@ socat -,raw,echo=0 tcp:127.0.0.1:4444
 ```
 
 在 VM UART 终端里先按 `Ctrl-A`，再按：`2` 聚焦 ADAS、`3` 聚焦 service、`0` 回到只显示日志、`p` 暂停日志、`?` 显示帮助。焦点只影响 EL2 路由到 UART1 的字符，不改变 VM 调度。当前焦点与日志暂停状态保存在 EL2 的 console 状态里，VM 退出或重启不会清空；ADAS 与 service 的 shell 已随 `guests` 的 M3 工件提供，service shell 可能需要先按 Enter。
+
+**退出与串口说明**：`make console` 的运行窗口连接的是 QEMU monitor，`Ctrl-A x` 或 `Ctrl-C` 退出 QEMU；VM 控制台所在的 `socat`/`nc` 终端里，`Ctrl-A` 归 EL2 焦点 mux 使用，不能用 `Ctrl-A x` 退出 QEMU。guest shell 执行 `exit` 后，init 会重新拉起交互 shell，不会让 VM 失去控制台。QEMU 参考形态保留两条串口：UART0 是 hypervisor 日志，UART1 是 VM 控制台；这是交接文档第 7 条允许/采用的参考平台实现，真板的生产方向仍是单物理 UART 上的 escape mux。
 
 ## 质量门禁
 

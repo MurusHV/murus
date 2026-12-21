@@ -4,7 +4,7 @@
 """Exercise the interactive Linux VM console (m3-console.toml).
 
 The hypervisor mux listens on UART1 (a TCP chardev here). Focus ADAS with
-Ctrl-A 2, run a shell command, focus service with Ctrl-A 1, and run a shell
+Ctrl-A 2, run a shell command, focus service with Ctrl-A 3, and run a shell
 command there. UART0 stays the hypervisor/log terminal.
 """
 import os
@@ -128,6 +128,13 @@ def main() -> int:
             sock.sendall(b"echo ADAS_CONSOLE_OK\r")
             recv_until(sock, b"ADAS_CONSOLE_OK", 10, "ADAS console command")
 
+            # A debug shell must not leave the VM without a console.
+            sock.sendall(b"exit\r")
+            recv_until(sock, b"shell exited; respawning", 10, "ADAS shell respawn notice")
+            recv_until(sock, b"# ", 30, "ADAS respawned shell prompt")
+            sock.sendall(b"echo ADAS_RESPAWN_OK\r")
+            recv_until(sock, b"ADAS_RESPAWN_OK", 10, "ADAS respawned console command")
+
             sock.sendall(b"\x013")
             recv_until(sock, b"focus=service", 10, "service focus")
             # The service shell may already have printed its prompt before the
@@ -136,6 +143,12 @@ def main() -> int:
             recv_until(sock, b"# ", 30, "service shell prompt")
             sock.sendall(b"echo SERVICE_CONSOLE_OK\r")
             recv_until(sock, b"SERVICE_CONSOLE_OK", 10, "service console command")
+
+            sock.sendall(b"exit\r")
+            recv_until(sock, b"shell exited; respawning", 10, "service shell respawn notice")
+            recv_until(sock, b"# ", 30, "service respawned shell prompt")
+            sock.sendall(b"echo SERVICE_RESPAWN_OK\r")
+            recv_until(sock, b"SERVICE_RESPAWN_OK", 10, "service respawned console command")
 
             sock.sendall(b"\x010")
             recv_until(sock, b"focus=log-only", 10, "log-only focus")

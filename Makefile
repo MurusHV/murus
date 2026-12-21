@@ -62,9 +62,15 @@ QEMU_ARGS     := $(QEMU_MACHINE) -display none -monitor none \
                  -serial stdio -serial file:$(VM_UART_LOG)
 QEMU_ARGS_RUN := $(QEMU_MACHINE) -display none -monitor none \
                  -serial mon:stdio -serial file:$(VM_UART_LOG)
-QEMU_ARGS_CONSOLE := $(QEMU_MACHINE) -display none -monitor none \
+# The console window keeps a QEMU monitor on stdio so Ctrl-A x still quits
+# QEMU.  The guest console is a separate TCP chardev: its Ctrl-A is consumed by
+# the EL2 focus mux, not by QEMU.  wait=off lets the guest boot before a client
+# attaches to UART1.
+QEMU_ARGS_CONSOLE := $(QEMU_MACHINE) -display none \
+                 -chardev stdio,id=console-mon,mux=on \
+                 -object monitor-hmp,id=console-mon,chardev=console-mon \
                  -serial file:$(HYPER_UART_LOG) \
-                 -serial tcp:127.0.0.1:$(CONSOLE_PORT),server=on,wait=on
+                 -serial tcp:127.0.0.1:$(CONSOLE_PORT),server=on,wait=off
 
 .PHONY: all build run console test-console test debug test-run test-inject test-inject-nested test-m3 test-m3-sa004 test-m4 test-m4-sa003 test-m5 test-ipc test-ipc-linux clean help test-list test-linux-virtio test-service-fault-isolation test-smmu-pcie test-smmu-audit-reject test-4vm test-4vm-smp test-tdm-budget test-4vm-deterministic test-smoke test-stage2-fault test-nested-el2-fault
 
@@ -77,7 +83,7 @@ help:
 	  '  make test-list                 list semantic end-to-end tests' \
 	  '  make build                     build release hypervisor' \
 	  '  make run                       interactive QEMU run (Ctrl-A x quits)' \
-	  '  make console                   Linux VM console: run, connect to tcp:127.0.0.1:4444, Ctrl-A 2=ADAS 3=service' \
+	  '  make console                   Linux VM console: connect to tcp:127.0.0.1:4444, Ctrl-A 2=ADAS 3=service; Ctrl-A x quits QEMU monitor' \
 	  '  make test-console              automated ADAS/service interactive console test' \
 	  '  make test                      host unit tests' \
 	  '  make test-run                  deterministic smoke (TEST PASS)' \
@@ -131,15 +137,18 @@ run: build
 	$(QEMU) $(QEMU_ARGS_RUN)
 
 # Interactive guest console. Hypervisor logs go to target/murus-hv-uart.log;
-# UART1 is a TCP server. Connect with e.g.
+# UART1 is a TCP server. The make window is a QEMU monitor (Ctrl-A x exits
+# QEMU). Connect the guest console from another terminal with e.g.
 #   socat -,raw,echo=0 tcp:127.0.0.1:4444
 # then use Ctrl-A 2 (ADAS) or Ctrl-A 3 (service), Ctrl-A 0 (log-only),
-# Ctrl-A p (pause logs), Ctrl-A ? (help).
+# Ctrl-A p (pause logs), Ctrl-A ? (help).  Ctrl-A in that terminal belongs to
+# the EL2 mux, not to QEMU.
 console:
 	@printf '%s\n' \
 	  'Starting interactive console (UART0 -> $(HYPER_UART_LOG))' \
-	  'Connect from another terminal: socat -,raw,echo=0 tcp:127.0.0.1:$(CONSOLE_PORT)' \
-	  'Escape prefix in the guest console: Ctrl-A (0=log-only, 1..n=focus in VM order, p=pause logs, ?=help)'
+	  'The QEMU monitor is in this window: Ctrl-A x quits QEMU (Ctrl-C also works)' \
+	  'Connect the VM console from another terminal: socat -,raw,echo=0 tcp:127.0.0.1:$(CONSOLE_PORT)' \
+	  'VM console escape: Ctrl-A (0=log-only, 1..n=focus, p=pause logs, ?=help); Ctrl-A belongs to the EL2 mux there'
 	rm -f $(HYPER_UART_LOG)
 	MURUS_CONFIG=$(CONSOLE_CONFIG) $(CARGO) build --release --target $(TARGET) -p murus-platform-qemu-virt
 	$(QEMU) $(QEMU_ARGS_CONSOLE)
