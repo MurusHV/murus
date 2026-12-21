@@ -377,6 +377,29 @@ jobs:
             bash guests/scripts/install-musl-toolchain.sh
           echo "/opt/musl/bin" >> "$GITHUB_PATH"
 
+      - name: Probe guest toolchain
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          export PATH="/opt/musl/bin:$PATH"
+          gcc=$(command -v aarch64-linux-musl-gcc || true)
+          cbq_wrapper=0
+          if [ -n "$gcc" ]; then
+            printf '#include <linux/pkt_sched.h>\nint x = TC_CBQ_MAXPRIO;\n' | "$gcc" -E -x c - >/tmp/musl-pkt.h 2>/dev/null || true
+            cbq_wrapper=$(grep -c TC_CBQ_MAXPRIO /tmp/musl-pkt.h 2>/dev/null || true)
+          fi
+          {
+            echo "### Guest toolchain probe"
+            echo "- guests HEAD: $(git -C guests rev-parse --short HEAD)"
+            echo "- guests script: $(git -C guests show -s --format=%s HEAD)"
+            echo "- service-vm HEAD: $(git -C service-vm rev-parse --short HEAD)"
+            echo "- musl gcc: ${gcc:-MISSING}"
+            echo "- wrapper: $(sed -n '2p' "${gcc:-/dev/null}" 2>/dev/null || true)"
+            echo "- CBQ header: $(grep -c TC_CBQ_MAXPRIO /opt/alpine-musl/usr/include/linux/pkt_sched.h 2>/dev/null || true)"
+            echo "- CBQ via wrapper: $cbq_wrapper"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          test -n "$gcc"
+
       - name: Build guest artifacts (kernel, BusyBox, initramfs, rootfs)
         working-directory: ${{ github.workspace }}
         run: |
@@ -386,7 +409,8 @@ jobs:
           echo "musl CBQ header: $(grep -c TC_CBQ_MAXPRIO /opt/alpine-musl/usr/include/linux/pkt_sched.h 2>/dev/null || true)"
           out=$(MUSL_BIN=/opt/musl/bin USER_CROSS_COMPILE=aarch64-linux-musl- ./guests/scripts/build-all.sh 2>&1) || {
             printf '%s\n' "$out" | tail -50
-            printf '%s\n' "$out" | grep -E 'error:|fatal error|Error|No such file|not found|failed|build-all:|build-busybox:|CROSS_COMPILE|guests HEAD' | tail -15 | while IFS= read -r line; do echo "::error::$line"; done
+            diag=$(printf '%s\n' "$out" | grep -E 'error:|fatal error|Error|No such file|not found|failed|build-all:|build-busybox:|CROSS_COMPILE' | head -20 | tr '\n' '|')
+            echo "::error::guest build failed: ${diag:0:1800}"
             exit 1
           }
           printf '%s\n' "$out"
@@ -461,6 +485,29 @@ jobs:
             bash guests/scripts/install-musl-toolchain.sh
           echo "/opt/musl/bin" >> "$GITHUB_PATH"
 
+      - name: Probe guest toolchain
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          export PATH="/opt/musl/bin:$PATH"
+          gcc=$(command -v aarch64-linux-musl-gcc || true)
+          cbq_wrapper=0
+          if [ -n "$gcc" ]; then
+            printf '#include <linux/pkt_sched.h>\nint x = TC_CBQ_MAXPRIO;\n' | "$gcc" -E -x c - >/tmp/musl-pkt.h 2>/dev/null || true
+            cbq_wrapper=$(grep -c TC_CBQ_MAXPRIO /tmp/musl-pkt.h 2>/dev/null || true)
+          fi
+          {
+            echo "### Guest toolchain probe"
+            echo "- guests HEAD: $(git -C guests rev-parse --short HEAD)"
+            echo "- guests script: $(git -C guests show -s --format=%s HEAD)"
+            echo "- service-vm HEAD: $(git -C service-vm rev-parse --short HEAD)"
+            echo "- musl gcc: ${gcc:-MISSING}"
+            echo "- wrapper: $(sed -n '2p' "${gcc:-/dev/null}" 2>/dev/null || true)"
+            echo "- CBQ header: $(grep -c TC_CBQ_MAXPRIO /opt/alpine-musl/usr/include/linux/pkt_sched.h 2>/dev/null || true)"
+            echo "- CBQ via wrapper: $cbq_wrapper"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          test -n "$gcc"
+
       - name: Build guest artifacts (kernel, BusyBox, initramfs, rootfs)
         working-directory: ${{ github.workspace }}
         run: |
@@ -470,7 +517,8 @@ jobs:
           echo "musl CBQ header: $(grep -c TC_CBQ_MAXPRIO /opt/alpine-musl/usr/include/linux/pkt_sched.h 2>/dev/null || true)"
           out=$(MUSL_BIN=/opt/musl/bin USER_CROSS_COMPILE=aarch64-linux-musl- ./guests/scripts/build-all.sh 2>&1) || {
             printf '%s\n' "$out" | tail -50
-            printf '%s\n' "$out" | grep -E 'error:|fatal error|Error|No such file|not found|failed|build-all:|build-busybox:|CROSS_COMPILE|guests HEAD' | tail -15 | while IFS= read -r line; do echo "::error::$line"; done
+            diag=$(printf '%s\n' "$out" | grep -E 'error:|fatal error|Error|No such file|not found|failed|build-all:|build-busybox:|CROSS_COMPILE' | head -20 | tr '\n' '|')
+            echo "::error::guest build failed: ${diag:0:1800}"
             exit 1
           }
           printf '%s\n' "$out"
