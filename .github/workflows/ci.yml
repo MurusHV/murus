@@ -416,7 +416,8 @@ jobs:
           echo "musl CBQ header: $(grep -c TC_CBQ_MAXPRIO /opt/alpine-musl/usr/include/linux/pkt_sched.h 2>/dev/null || true)"
           out=$(MUSL_BIN=/opt/musl/bin USER_CROSS_COMPILE=aarch64-linux-musl- ./guests/scripts/build-all.sh 2>&1) || {
             printf '%s\n' "$out" | tail -50
-            diag=$(printf '%s\n' "$out" | tail -80 | tr '\n' '|')
+            echo "::error::$(printf '%s\n' "$out" | grep -m1 'build-all:' || true)"
+            diag=$(printf '%s\n' "$out" | grep -E 'error:|collect2:|cannot find|undefined reference|ld: |Error [0-9]|make: \*\*\*' | tail -30 | tr '\n' '|')
             echo "::error::guest build failed: ${diag:0:1800}"
             exit 1
           }
@@ -531,7 +532,8 @@ jobs:
           echo "musl CBQ header: $(grep -c TC_CBQ_MAXPRIO /opt/alpine-musl/usr/include/linux/pkt_sched.h 2>/dev/null || true)"
           out=$(MUSL_BIN=/opt/musl/bin USER_CROSS_COMPILE=aarch64-linux-musl- ./guests/scripts/build-all.sh 2>&1) || {
             printf '%s\n' "$out" | tail -50
-            diag=$(printf '%s\n' "$out" | tail -80 | tr '\n' '|')
+            echo "::error::$(printf '%s\n' "$out" | grep -m1 'build-all:' || true)"
+            diag=$(printf '%s\n' "$out" | grep -E 'error:|collect2:|cannot find|undefined reference|ld: |Error [0-9]|make: \*\*\*' | tail -30 | tr '\n' '|')
             echo "::error::guest build failed: ${diag:0:1800}"
             exit 1
           }
