@@ -20,13 +20,13 @@
 - `cargo fmt --all --check`、`cargo clippy`（host + bare-metal runtime）、`cargo test --workspace --exclude murus-platform-qemu-virt`、`cargo test --doc --workspace`：通过。
 - `tools/fp-audit.sh`：0 命中；`python3 tools/unsafe_check.py`：集合一致（287 处）；M5 EL1 FP helper（`arch/fp.rs`、`fp_helper.bin`）在 M5 TDM 测试中覆盖。
 - `python3 tools/check-platform-boundary.py`：通过；`tools/traceability.py` 无非豁免未覆盖段。
-- `python3 -m reuse lint`：通过（当前本地 reuse 5.1.1；CI 使用 reuse-action@v6，针对 traceability 内嵌 SPDX 的 6.3 解析问题已加忽略标记）。
+- `python3 -m reuse lint`：本地 REUSE 5.1.1 通过；CI 使用显式安装的 REUSE 6.3.0（`python3 -m venv` + `pip install reuse==6.3.0`）。6.3.0 曾把 `NOTES.md` 正文中的字面 SPDX 标识解析为第二条许可证表达式，已在正文改写；CI 失败时输出 REUSE 诊断行。
 - 端到端：`test-run`、`test-ipc`、`test-m3`、`test-m3-sa004`、`test-m4`、`test-m4-sa003`、`test-m5` 均通过。
 - CI 固定 `runs-on: ubuntu-26.04`，安装后断言 QEMU 上游版本为 10.2.1（`QEMU_UPSTREAM_VERSION`，apt 解析当前发行版包修订号）；nightly `schedule` 事件同时覆盖 M3/M4/M5 端到端作业（`.github/workflows/ci.yml`）。
 - CI 通过 `guests/scripts/install-musl-toolchain.sh` 从 Alpine v3.20 安装 musl 1.2.5 sysroot，并生成 `aarch64-linux-musl-gcc` 及 musl 前缀 binutils 包装器；M3/M4 作业据此构建静态 BusyBox、服务 daemon 和 guest 测试二进制。
 - 本地开发环境的 QEMU 为 11.1.3；CI 固定为 10.2.1，两者均支持 M4 所需的 SMMUv3 stage-2 翻译。
 - 六个仓库均配置 `origin` 多 pushurl（Gitee fetch + Gitee/GitHub push），同时保留命名 remote；各 `develop` 已推送 Gitee 与 GitHub。
-- `murus`、`guests`、`service-vm`、`manifest` 的当前改动均在 `develop` 提交并推送；本次 handoff 修复与交互 console 也会在同一轮提交/推送并等待 GitHub Actions 全部 job 绿。
+- `murus`、`guests`、`service-vm`、`manifest` 的改动均在 `develop` 提交并推送。GitHub Actions run `50815514856`（`murus` head `7d88f68`）的 `build-and-test`、`m3-end-to-end`、`m4-end-to-end` 三个 job 全部 success；未见 Node 20 runtime 弃用告警。
 
 ## 仍待处理
 
