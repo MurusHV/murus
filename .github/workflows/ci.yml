@@ -384,10 +384,17 @@ jobs:
           export PATH="/opt/musl/bin:$PATH"
           gcc=$(command -v aarch64-linux-musl-gcc || true)
           cbq_wrapper=0
+          link_probe=not-run
           if [ -n "$gcc" ]; then
             printf '#include <linux/pkt_sched.h>\nint x = TC_CBQ_MAXPRIO;\n' | "$gcc" -E -x c - >/tmp/musl-pkt.h 2>/dev/null || true
             cbq_wrapper=$(grep -c TC_CBQ_MAXPRIO /tmp/musl-pkt.h 2>/dev/null || true)
+            if link_probe_out=$(printf 'int main(void){return 0;}\n' | "$gcc" -static -x c - -o /tmp/musl-link-probe 2>&1); then
+              link_probe=ok
+            else
+              link_probe="FAILED: $(printf '%s' "$link_probe_out" | tr '\n' '|')"
+            fi
           fi
+          echo "::notice title=Guest toolchain::musl gcc=${gcc:-MISSING}; CBQ wrapper=$cbq_wrapper; static link=$link_probe"
           {
             echo "### Guest toolchain probe"
             echo "- guests HEAD: $(git -C guests rev-parse --short HEAD)"
@@ -409,7 +416,7 @@ jobs:
           echo "musl CBQ header: $(grep -c TC_CBQ_MAXPRIO /opt/alpine-musl/usr/include/linux/pkt_sched.h 2>/dev/null || true)"
           out=$(MUSL_BIN=/opt/musl/bin USER_CROSS_COMPILE=aarch64-linux-musl- ./guests/scripts/build-all.sh 2>&1) || {
             printf '%s\n' "$out" | tail -50
-            diag=$(printf '%s\n' "$out" | grep -E 'error:|fatal error|Error|No such file|not found|failed|build-all:|build-busybox:|CROSS_COMPILE' | head -20 | tr '\n' '|')
+            diag=$(printf '%s\n' "$out" | tail -80 | tr '\n' '|')
             echo "::error::guest build failed: ${diag:0:1800}"
             exit 1
           }
@@ -492,10 +499,17 @@ jobs:
           export PATH="/opt/musl/bin:$PATH"
           gcc=$(command -v aarch64-linux-musl-gcc || true)
           cbq_wrapper=0
+          link_probe=not-run
           if [ -n "$gcc" ]; then
             printf '#include <linux/pkt_sched.h>\nint x = TC_CBQ_MAXPRIO;\n' | "$gcc" -E -x c - >/tmp/musl-pkt.h 2>/dev/null || true
             cbq_wrapper=$(grep -c TC_CBQ_MAXPRIO /tmp/musl-pkt.h 2>/dev/null || true)
+            if link_probe_out=$(printf 'int main(void){return 0;}\n' | "$gcc" -static -x c - -o /tmp/musl-link-probe 2>&1); then
+              link_probe=ok
+            else
+              link_probe="FAILED: $(printf '%s' "$link_probe_out" | tr '\n' '|')"
+            fi
           fi
+          echo "::notice title=Guest toolchain::musl gcc=${gcc:-MISSING}; CBQ wrapper=$cbq_wrapper; static link=$link_probe"
           {
             echo "### Guest toolchain probe"
             echo "- guests HEAD: $(git -C guests rev-parse --short HEAD)"
@@ -517,7 +531,7 @@ jobs:
           echo "musl CBQ header: $(grep -c TC_CBQ_MAXPRIO /opt/alpine-musl/usr/include/linux/pkt_sched.h 2>/dev/null || true)"
           out=$(MUSL_BIN=/opt/musl/bin USER_CROSS_COMPILE=aarch64-linux-musl- ./guests/scripts/build-all.sh 2>&1) || {
             printf '%s\n' "$out" | tail -50
-            diag=$(printf '%s\n' "$out" | grep -E 'error:|fatal error|Error|No such file|not found|failed|build-all:|build-busybox:|CROSS_COMPILE' | head -20 | tr '\n' '|')
+            diag=$(printf '%s\n' "$out" | tail -80 | tr '\n' '|')
             echo "::error::guest build failed: ${diag:0:1800}"
             exit 1
           }
