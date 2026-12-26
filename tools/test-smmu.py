@@ -11,7 +11,8 @@ Modes:
                refuse to lock and must not enter the service Linux image.
 
 Batch 1 switches the scenario to the four-VM config and generic VM labels;
-batch 2 finalizes the SMMU assertion set.
+batch 2 finalizes the SMMU assertion set and derives the expected VM index and
+addresses from the selected scenario config instead of duplicating constants.
 """
 from __future__ import annotations
 
@@ -27,7 +28,76 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import testlib as tl
 
-SMMU_CR0 = "0x9050020"
+# The audited register list and stream-table entry width are hypervisor
+# constants (crates/hv-core/src/smmu.rs and config.rs), not per-scenario data.
+SMMU_REGISTER_COUNT = 21
+SMMU_STE_BYTES = 64
+SMMU_CR0_OFFSET = 0x20
+
+
+def _parse_scenario_config(path: Path) -> dict:
+    """Read the scalar/table subset needed by this test.
+
+    The host Python may predate ``tomllib``; scenario configs only use
+    ``[table]``, ``[[array]]`` and scalar assignments for the fields below.
+    """
+    data: dict = {}
+    current = data
+    for raw in path.read_text().splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        if line.startswith("[[") and line.endswith("]]"):
+            name = line[2:-2].strip()
+            current = {}
+            data.setdefault(name, []).append(current)
+        elif line.startswith("[") and line.endswith("]"):
+            name = line[1:-1].strip()
+            current = data.setdefault(name, {})
+        elif "=" in line:
+            key, value = line.split("=", 1)
+            value = value.strip()
+            if len(value) >= 2 and value[0] == value[-1] == '"':
+                parsed: object = value[1:-1]
+            else:
+                try:
+                    parsed = int(value, 0)
+                except ValueError:
+                    parsed = value
+            current[key.strip()] = parsed
+    return data
+
+
+def _expectations(item: dict) -> dict:
+    """Derive the four-VM SMMU coordinates from the scenario config."""
+    config = _parse_scenario_config(tl.REPO / item["config"])
+    vms = config.get("vm", [])
+    service = next(
+        (pair for pair in enumerate(vms) if pair[1].get("name") == "service"),
+        None,
+    )
+    smmu = config.get("smmu")
+    shim = config.get("shim")
+    if service is None or not isinstance(smmu, dict):
+        raise SystemExit(
+            f"config {item['config']}: missing service VM or [smmu] section"
+        )
+    index, vm = service
+    if not isinstance(shim, dict) or shim.get("vm") != vm.get("name"):
+        raise SystemExit(
+            f"config {item['config']}: missing [shim] for the service VM"
+        )
+    entries = 1 << int(smmu["log2size"])
+    return {
+        "service_index": index,
+        "service_boot_entry": int(vm["ram_base"]) + int(shim["entry_offset"]),
+        "service_entry": int(vm["ram_base"]) + int(vm.get("entry_offset", 0)),
+        "service_uart": int(vm["uart_base"]),
+        "service_pcpu": int(vm["pcpu"]),
+        "far": int(smmu["base"]) + SMMU_CR0_OFFSET,
+        "entries": entries,
+        "table_bytes": entries * SMMU_STE_BYTES,
+    }
 
 
 def _recv_exact(sock: socket.socket, n: int) -> bytes:
@@ -143,6 +213,7 @@ def _serial_peer(path: Path, stop: threading.Event) -> None:
 def run(mode: str, scenario_name) -> int:
     item = tl.scenario(scenario_name)
     name = item["scenario"]
+    expect = _expectations(item)
     print(f"TEST: {name}: {item['description']}", flush=True)
     kernel = tl.build_hypervisor(item, item.get("test_features", []))
     logs = tl.REPO / "target" / f"test-{name}-logs"
@@ -245,30 +316,93 @@ def run(mode: str, scenario_name) -> int:
             print(f"{name}: UNEXPECTED {what}: {text}", file=sys.stderr)
             failed = True
 
+    def order(before: str, after: str) -> None:
+        nonlocal failed
+        first, second = both.find(before), both.find(after)
+        if first < 0 or second < 0 or first >= second:
+            print(f"{name}: ORDER VIOLATION {before} < {after}", file=sys.stderr)
+            failed = True
+
+    def exactly_once(text: str, what: str) -> None:
+        nonlocal failed
+        count = both.count(text)
+        if count != 1:
+            print(
+                f"{name}: EXPECTED ONE {what}: {text} (found {count})",
+                file=sys.stderr,
+            )
+            failed = True
+
     if mode == "audit-reject":
         require("[smmu] audit failed", "audit rejection")
         require(
             "[smmu] audit failed: refusing to lock; service VM Linux not entered",
             "refuse lock",
         )
+        require(" ids=1 ", "ID snapshot unchanged under audit rejection")
+        require(" registers=1 ", "programmable-register audit passed")
+        require("table_hash=0 ", "table hash mismatch detected")
+        require("state_hash_ok=0", "state hash mismatch detected")
         forbid("[smmu] audit ok", "audit success")
         forbid("[smmu] lock ok", "lock success")
         forbid("[smmu] lock probe fault", "post-lock probe")
         forbid("[smmu] shim->linux switch", "Linux switch")
         forbid("[service] linux booted", "service Linux entry")
     else:
-        require("[smmu] audit ok entries=64 registers=21", "full audit")
+        require(
+            f"[Murus] vm{expect['service_index']} name=\"service\" "
+            f"entry={expect['service_boot_entry']:#x} "
+            f"uart={expect['service_uart']:#x} pcpu={expect['service_pcpu']}",
+            "service VM slot and coordinates",
+        )
+        require(
+            f"[Murus] smmu audit coverage: table={expect['table_bytes']} bytes "
+            f"registers={SMMU_REGISTER_COUNT}",
+            "stream-table coverage",
+        )
+        require(
+            "[smmu] enumerate channels: mmio=checked alias=N/A qemu-single-window "
+            "secure_el3=N/A qemu-no-el3 power_clock_reset=N/A qemu-virt",
+            "enumerate channels",
+        )
+        require(
+            f"[smmu] audit ok entries={expect['entries']} "
+            f"registers={SMMU_REGISTER_COUNT}",
+            "full audit",
+        )
         require("table_hash=0x", "table hash evidence")
-        require("[smmu] lock ok vm=1", "lock")
+        require("state_hash=0x", "state hash evidence")
+        require(f"[smmu] lock ok vm={expect['service_index']}", "lock")
         require("pcie_mapped=1", "PCIe mapped at lock")
         require("smmu_mmio=AccessNone", "SMMU access revoked")
         require("window_ticks=", "shim window length")
-        require("[smmu] lock probe fault vm1 write=1", "post-lock write fault")
-        require(f"far={SMMU_CR0}", "probe target SMMU CR0")
+        require(
+            f"[smmu] lock probe fault vm{expect['service_index']} write=1",
+            "post-lock write fault",
+        )
+        require(f"far={expect['far']:#x}", "probe target SMMU CR0")
         require("state_unchanged=1", "SMMU state unchanged after fault")
         require(
-            "[smmu] shim->linux switch vm1 entry=0x58000000", "shim->Linux switch"
+            f"[smmu] shim->linux switch vm{expect['service_index']} "
+            f"entry={expect['service_entry']:#x}",
+            "shim->Linux switch",
         )
+        order("[smmu] audit ok", "[smmu] lock ok")
+        order("[smmu] lock ok", "[smmu] lock probe fault")
+        order("[smmu] lock probe fault", "[smmu] shim->linux switch")
+        order("[smmu] shim->linux switch", "[service] linux booted")
+        order('[Murus] vm0 name="primacy"', '[Murus] vm1 name="service"')
+        order('[Murus] vm1 name="service"', '[Murus] vm2 name="guest1"')
+        order('[Murus] vm1 name="service"', '[Murus] vm3 name="guest2"')
+        require("[primacy] guest", "primacy VM runs in the SMMU scenario")
+        for marker in (
+            "[smmu] audit ok",
+            "[smmu] lock ok",
+            "[smmu] lock probe fault",
+            "[smmu] shim->linux switch",
+            "[service] linux booted",
+        ):
+            exactly_once(marker, "five-step marker")
         require("PCI host bridge to bus 0000:00", "PCI host bridge")
         require("ECAM at [mem 0xc0000000-0xcfffffff]", "ECAM window")
         require("[service] virtio_blk virtio0: [vda]", "virtio-blk-pci")

@@ -14,6 +14,7 @@
 | M4 SMMU program-then-lock + host PCIe | 完成 | `make test-m4`（host blk/net/vsock 数据面）、`test-m4-sa003`、锁定 stage-2 STE、全量流表/寄存器审计、锁定后 SMMU MMIO fault | QEMU 11.1.3 smmuv3 模型为功能子集；Phase 2 真板需重新枚举别名/EL3/power/clock/reset 通道（已在 AOU/ADR 记录）。 |
 | M5 4-VM/TDM/测量/trait 冻结/跟踪矩阵 | 完成 | `make test-m5`（含 TDM 测量）、`tools/traceability.py`、`platform-trait-freeze.md`、`architecture-freeze.md`、`m5-tdm-report.md` | TDM 测量为 QEMU TCG 指示性数据，不代表真板时延；prompt 已允许。M5 夹具不继承 M4 SMMU/PCIe host 设备（独立验收；Phase 2 提供累积参考配置）。 |
 | Phase 1 收尾（handoff 2026-12-21） | 完成 | `make test-m4`/`test-m4-sa003`、`make test-console`、M3/M4/M5 回归、REUSE/unsafe/fp-audit 门禁 | 修复 shim timer 风暴、REUSE 内嵌 SPDX、交互 console（platform 1.1.0）、语义测试名与文档可读性；新增仓库 `main` 分支在首个发布时按 CONTRIBUTING 流程建立。 |
+| 4-VM 重排 SMMU 复核（重构批次 2，2026-12-26） | 完成 | `make test SCENARIO=qemu-4vm-smmu-pcie`、`make test SCENARIO=qemu-4vm-smmu-audit-reject`；`tools/test-smmu.py` 从场景配置推导 service index/入口/far 并断言五步顺序、哈希/ID 快照、PCIe/virtio 与 guest 数据面 | 旧 `test-m4`/`test-m4-sa003` 行保留为历史记录；`service` 现为 index 1/pCPU1，SA-003 拒绝语义与五步不变；QEMU SMMUv3 子集与 Phase 2 真板重枚举要求不变，新命令见 ADR-003/AOU-023..026 的批次 2 追加说明。 |
 
 ## 横切门禁（2026-12-20 最终代码）
 

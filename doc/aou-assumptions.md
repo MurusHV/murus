@@ -248,6 +248,8 @@
 
 **假设**：QEMU 11.1.3 的 `iommu=smmuv3` 是功能子集：只有单一 MMIO 窗（0x09050000/0x20000），覆盖 PCIe root complex 而不覆盖 guest virtio-mmio；支持静态线性流表、SMMUEN/STRTAB 编程与 stage-2 转换，无 EL3/安全固件、无 MMIO 别名窗、无 power/clock/reset 控制寄存器。M4 原型对 service VM 的 host PCIe SID（0x8/0x10/0x18）生成 stage-2 STE：S2VTCR 与 40-bit PA、S2VMID=3、S2TTB 指向链接期固定在 0x4F100000 的 locked stage-2 root；未列出的 SID 仍为 abort。流表在 host 构建期生成，因此锁定后的 root 地址也必须构建期确定；EL2 在服务 VM 进入 locked stage-2 后沿用同一页表作为 SMMU S2 翻译表。QEMU 仍无 EL3/别名/power 通道，这些项显式记 N/A；Phase 2 真板必须重新枚举攻击面并验证硬件 SMMU 语义。
 
+**4-VM 重排复核（批次 2，2026-12-26）**：4-VM 基线不改变 QEMU SMMUv3 功能子集边界；`service` 为 index 1/pCPU1，`[smmu]` 仍按 VM 名解析 owner，`stream_table_base=0x66000000`、`log2size=6`（64 项×64 B）、审计 21 个寄存器与只读 ID 快照不变，N/A 项与 Phase 2 真板重枚举要求保留。
+
 **为什么选择**：构建期把 S2TTB 固定到专用 64 KiB 段（`SMMU_STE_STAGE2_S2TTB = 0x4F10_0000`，链接脚本 `.stage2_locked`）才能与构建期流表一致；服务 VM 的 locked stage-2 同时服务 CPU 与 SMMU 的 host PCIe DMA。M4 端到端测试覆盖 stage-2 转换下的 host blk/net/serial 数据面；QEMU 无 EL3/别名/power 通道，故这些项显式记 N/A 而非静默忽略。
 
 **证据 ID**：`EVID-M4-SMMU-WINDOW`、`EVID-M4-SA003-1`、`EVID-M4-SA003-3`、`EVID-M4-S2-STE`（`tools/test-m4.py normal|sa003`；SID 0x8/0x10/0x18 STEs 为 S2；`[smmu] enumerate channels: ... alias=N/A ... secure_el3=N/A ... power_clock_reset=N/A`）。
@@ -262,6 +264,8 @@
 
 **证据 ID**：`EVID-M4-PCIE`（`tools/test-m4.py normal`：`pci-host-generic` 枚举 00:01.0/02.0/03.0、virtio-pci 绑定、host virtio-blk 出 `[vda]`）。
 
+**4-VM 重排复核（批次 2，2026-12-26）**：PCIe 平台坐标（ECAM/MMIO/IO/64-bit MMIO 与设备 RID 0x8/0x10/0x18）不变；`host_vm` 按 VM 名解析为 `service`（index 1/pCPU1），legacy INTx 路由为 SPI 35..38，service DTB 地址 `0x67ffe000`、`descriptor_base=0x65000000`、`uart_base=0x0a001000`/IRQ 33；service DT 仍不含 SMMU 节点/iommu-map。新证据命令为 `make test SCENARIO=qemu-4vm-smmu-pcie`（原 `tools/test-m4.py normal` 为历史记录）。
+
 ---
 
 ## AOU-025 服务 VM 窗口期不可抢占与锁定后写 fault（M4）
@@ -272,6 +276,8 @@
 
 **证据 ID**：`EVID-M4-SMMU-WINDOW`（`window_ticks` 与顺序日志）、`EVID-M4-SA003-1`（`sa003`: `audit failed ... refusing to lock`）、`EVID-M4-SA003-3`（`normal`: `lock probe fault vm2 write=1 ... state_unchanged=1`）。
 
+**4-VM 重排复核（批次 2，2026-12-26）**：旧 `vm2` 期望值改为 `service` 的新 index 1/pCPU1（原记录保留为历史）；`far` 仍为 `0x9050020`，锁定后写探测仍断言 `lock probe fault vm1 write=1`、`state_unchanged=1`，`shim->linux switch vm1 entry=0x58000000`，顺序 `audit < lock < probe < switch < [service] linux booted`；shim 窗口内 timer IRQ 重装载 CNTHP 的修复保持，窗口正常结束且无 timer 风暴。审计拒绝模式额外断言 `ids=1`、`registers=1`、`table_hash=0`、`state_hash_ok=0`。
+
 ---
 
 ## AOU-026 服务 VM 宿主 PCIe 数据面边界（M4）
@@ -281,6 +287,8 @@
 **为什么选择**：M4 的可验证范围聚焦 SMMU 五步与平台 PCIe 暴露，通过服务 VM 用户态后端完成 host 设备数据面，同时保留 QEMU 模型子集的明确限制；QEMU 11.1.3 的 `vhost-vsock-pci` 缺失使 vsock 宿主通道改用串行字符设备等价路径，并在文档中标注。
 
 **证据 ID**：`EVID-M4-HOST-DATA`（`make test-m4`：`[adas] net test: PASS`、`[adas] vsock test: PASS`、rootfs 挂载）、`EVID-M4-PCIE`（service Linux 枚举与 virtio-pci 绑定）、`EVID-M3-BOOT`（guest 内部后端回归仍通过）。
+
+**4-VM 重排复核（批次 2，2026-12-26）**：旧 `[adas]` 标签历史称呼现为 `[guest1]`；host-facing PCIe 设备与 `murus-service` 后端边界不变，证据命令改为 `make test SCENARIO=qemu-4vm-smmu-pcie`（断言 `[guest1] net test: PASS`、`[guest1] vsock test: PASS`）与 `make test SCENARIO=qemu-4vm-smmu-audit-reject`（断言审计拒绝、不进入 service Linux）。QEMU 11.1.3 无 `vhost-vsock-pci` 的限制保留。
 
 ---
 
