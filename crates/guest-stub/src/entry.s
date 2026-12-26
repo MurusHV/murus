@@ -25,7 +25,7 @@
  * virtual Group 1 IRQ through ICH_LR; the EL1 IRQ handler prints "vtimer".
  *
  * `x19` is intentionally kept as the counter address at `guest_loop`:
- * tools/inject-stage2-fault.sh corrupts it there to exercise the EL2 data-abort
+ * tools/test-stage2-fault.py corrupts it there to exercise the EL2 data-abort
  * path.
  *
  * This lives in a separate assembly file (rather than `global_asm!`) so that
@@ -132,7 +132,7 @@ stub_print:
     ret
 
     /*
-     * `guest_loop` is exported so tools/inject-stage2-fault.sh can place its
+     * `guest_loop` is exported so tools/test-stage2-fault.py can place its
      * breakpoint by symbol instead of a hard-coded address (N-22).
      */
     .global guest_loop

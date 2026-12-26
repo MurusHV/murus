@@ -110,9 +110,9 @@ fn accepts_valid_three_vm_fixture() {
     let loaded = load(&config, Some(&stub)).expect("valid 3-VM fixture must be accepted");
     assert_eq!(loaded.config.vms.len(), 3);
     assert_eq!(loaded.config.name, "test");
-    assert_eq!(loaded.config.vms[0].name, "instrument");
-    assert_eq!(loaded.config.vms[1].name, "adas");
-    assert_eq!(loaded.config.vms[2].name, "service");
+    assert_eq!(loaded.config.vms[0].name, "vm0");
+    assert_eq!(loaded.config.vms[1].name, "vm1");
+    assert_eq!(loaded.config.vms[2].name, "vm2");
     assert_ne!(loaded.hash, 0);
 
     let out = dir.join("out");
@@ -126,4 +126,30 @@ fn accepts_valid_three_vm_fixture() {
         .filter(|entry| entry.path().extension().and_then(|e| e.to_str()) == Some("mimg"))
         .count();
     assert_eq!(images, 3, "one wrapped image per VM");
+}
+
+#[test]
+fn accepts_valid_four_vm_fixture() {
+    let dir = temp_dir("valid-four");
+    let stub = write_stub(&dir);
+    let config = fixtures_dir().join("valid_four_vm.toml");
+
+    let loaded = load(&config, Some(&stub)).expect("valid 4-VM fixture must be accepted");
+    assert_eq!(loaded.config.vms.len(), 4);
+    assert_eq!(loaded.config.name, "test");
+    assert_eq!(loaded.config.vms[0].name, "primacy");
+    assert_eq!(loaded.config.vms[1].name, "service");
+    assert_eq!(loaded.config.vms[2].name, "guest1");
+    assert_eq!(loaded.config.vms[3].name, "guest2");
+    assert_eq!(loaded.config.vms[0].pcpu, 0);
+    assert_eq!(loaded.config.vms[1].pcpu, 1);
+    assert_eq!(loaded.config.vms[2].pcpu, 2);
+    assert_eq!(loaded.config.vms[3].pcpu, 3);
+    assert_ne!(loaded.hash, 0);
+
+    let out = dir.join("out");
+    let summary = generate(&config, &stub, &out).expect("valid 4-VM fixture must generate output");
+    assert_eq!(summary.vms, 4);
+    assert_eq!(summary.hash, loaded.hash);
+    assert!(out.join("murus_config.rs").is_file());
 }

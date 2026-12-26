@@ -14,7 +14,7 @@ base = 0x40000000
 size = 0x80000000
 
 [[vm]]
-name = "instrument"
+name = "vm0"
 kind = "stub"
 vcpus = 1
 pcpu = 0
@@ -31,7 +31,7 @@ boot_group = 0
 executable = true
 
 [[vm]]
-name = "adas"
+name = "vm1"
 kind = "stub"
 vcpus = 1
 pcpu = 1
@@ -48,7 +48,7 @@ boot_group = 0
 executable = true
 
 [[vm]]
-name = "service"
+name = "vm2"
 kind = "stub"
 vcpus = 2
 pcpu = 2
@@ -68,15 +68,15 @@ executable = true
 pcpu = 2
 period_us = 0
 slots = [
-  { vm = "service", vcpu = 0, budget_us = 5000 },
-  { vm = "service", vcpu = 1, budget_us = 5000 },
+  { vm = "vm2", vcpu = 0, budget_us = 5000 },
+  { vm = "vm2", vcpu = 1, budget_us = 5000 },
 ]
 
 [[irq]]
 intid = 32
-vm = "instrument"
+vm = "vm0"
 vcpu = 0
 
 [[boot_group]]
 id = 0
-members = ["instrument", "adas", "service"]
+members = ["vm0", "vm1", "vm2"]

@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Murus contributors
 # SPDX-License-Identifier: Apache-2.0
 #
-# Invalid: the "service" image starts at load_offset 0x800000, which is the end
+# Invalid: the "vm2" image starts at load_offset 0x800000, which is the end
 # of its 8 MiB partition, so the image extends past its RAM partition.
 # Expected: CONFIG error 0x00D (ErrorCode::ImageTooLarge).
 
@@ -15,7 +15,7 @@ base = 0x40000000
 size = 0x80000000
 
 [[vm]]
-name = "instrument"
+name = "vm0"
 kind = "stub"
 vcpus = 1
 pcpu = 0
@@ -32,7 +32,7 @@ boot_group = 0
 executable = true
 
 [[vm]]
-name = "adas"
+name = "vm1"
 kind = "stub"
 vcpus = 1
 pcpu = 1
@@ -49,7 +49,7 @@ boot_group = 0
 executable = true
 
 [[vm]]
-name = "service"
+name = "vm2"
 kind = "stub"
 vcpus = 1
 pcpu = 2
@@ -67,9 +67,9 @@ executable = true
 
 [[irq]]
 intid = 32
-vm = "instrument"
+vm = "vm0"
 vcpu = 0
 
 [[boot_group]]
 id = 0
-members = ["instrument", "adas", "service"]
+members = ["vm0", "vm1", "vm2"]

@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Murus contributors
 # SPDX-License-Identifier: Apache-2.0
 #
-# Positive fixture: the 3-VM test configuration (instrument + adas + service)
+# Positive fixture: the 3-VM test configuration (vm0 + vm1 + vm2)
 # must be accepted by the validator. `image = "guest-stub"` makes
 # `murus_config::load` use the stub path supplied by the test, so no image file
 # needs to sit next to this fixture.
@@ -16,7 +16,7 @@ base = 0x40000000
 size = 0x80000000
 
 [[vm]]
-name = "instrument"
+name = "vm0"
 kind = "stub"
 vcpus = 1
 pcpu = 0
@@ -33,7 +33,7 @@ boot_group = 0
 executable = true
 
 [[vm]]
-name = "adas"
+name = "vm1"
 kind = "stub"
 vcpus = 1
 pcpu = 1
@@ -50,7 +50,7 @@ boot_group = 0
 executable = true
 
 [[vm]]
-name = "service"
+name = "vm2"
 kind = "stub"
 vcpus = 1
 pcpu = 2
@@ -68,9 +68,9 @@ executable = true
 
 [[irq]]
 intid = 32
-vm = "instrument"
+vm = "vm0"
 vcpu = 0
 
 [[boot_group]]
 id = 0
-members = ["instrument", "adas", "service"]
+members = ["vm0", "vm1", "vm2"]

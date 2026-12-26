@@ -76,8 +76,8 @@ cargo test --doc --workspace  # doctest
 cargo clippy --target aarch64-unknown-none --workspace --lib --bins -- -D warnings
 cargo clippy -p murus-hv-core --all-targets -- -D warnings
 tools/fp-audit.sh             # FP/SIMD 门禁（退出码 0）
-make test-run                 # 集成测试：退出码 0 + TEST PASS
-make test-inject              # 故障注入回归：退出码 4 + TEST FAIL（需 aarch64 版 gdb）
+make test SCENARIO=qemu-4vm-smoke   # 确定性集成场景：退出码 0 + TEST PASS
+make test SCENARIO=qemu-4vm-stage2-fault  # 故障注入回归：退出码 4 + TEST FAIL（需 aarch64 版 gdb）
 cargo deny check              # 许可证 / advisory 策略
 python3 tools/unsafe_check.py # unsafe 落点清单集合相等
 python3 -m reuse lint         # SPDX / 版权合规

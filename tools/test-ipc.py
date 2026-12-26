@@ -1,110 +1,63 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Murus contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Run the generic inter-VM IPC doorbell test under QEMU.
+"""Four-VM mixed IPC scenario entry.
 
-The test boots two bare-metal stubs on separate pCPUs.  The configured sender
-writes "ping" into a static shared ring and rings HVC #4; the receiver must get
-its virtual IRQ and print the payload.  No Linux guest artifacts are needed.
+The configuration boots primacy (stub) and service/guest1/guest2 (Linux) with
+the static IPC channels.  Batch 1 keeps this entry runnable with the generic
+VM labels and records the observed send/receive evidence; the full six-pair
+IPC acceptance belongs to batch 3.
 """
-import os
-import shutil
-import subprocess
+from __future__ import annotations
+
+import argparse
 import sys
-import tempfile
-import time
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parent.parent
-TARGET = "aarch64-unknown-none"
-CONFIG = REPO / "crates" / "platform-qemu-virt" / "config" / "ipc.toml"
-
-
-def qemu_path() -> str:
-    env = os.environ.get("QEMU")
-    if env:
-        return env
-    local = Path.home() / ".local/qemu/bin/qemu-system-aarch64"
-    if local.is_file():
-        return str(local)
-    found = shutil.which("qemu-system-aarch64")
-    if found:
-        return found
-    raise SystemExit("test-ipc: qemu-system-aarch64 not found (set QEMU)")
-
-
-def build() -> Path:
-    env = os.environ.copy()
-    env.setdefault("PATH", "")
-    cargo_home = Path.home() / ".cargo/bin"
-    if cargo_home.is_dir():
-        env["PATH"] = f"{cargo_home}:{env['PATH']}"
-    env["MURUS_CONFIG"] = str(CONFIG)
-    subprocess.run(
-        ["cargo", "build", "--release", "--target", TARGET,
-         "-p", "murus-platform-qemu-virt"],
-        cwd=REPO,
-        env=env,
-        check=True,
-    )
-    return REPO / "target" / TARGET / "release" / "murus"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import testlib as tl
 
 
 def main() -> int:
-    kernel = build()
-    qemu = qemu_path()
-    with tempfile.TemporaryDirectory(prefix="murus-ipc-") as td:
-        td = Path(td)
-        stdio = td / "stdio.log"
-        uart = td / "uart.log"
-        proc = subprocess.Popen(
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--scenario")
+    args = parser.parse_args()
+    item = tl.scenario(args.scenario)
+    name = item["scenario"]
+    print(f"TEST: {name}: {item['description']}", flush=True)
+    kernel = tl.build_hypervisor(item, item.get("test_features", []))
+    logs = tl.REPO / "target" / f"test-{name}-logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    stdio, uart = logs / "stdio.log", logs / "uart.log"
+    for path in (stdio, uart):
+        path.write_text("")
+    proc = tl.start_qemu(kernel, item, stdio, uart)
+    try:
+        tl.wait_for(
+            [stdio, uart],
             [
-                qemu, "-M", "virt,virtualization=on,gic-version=3",
-                "-cpu", "cortex-a72", "-smp", "2", "-m", "1024",
-                "-kernel", str(kernel), "-display", "none",
-                "-monitor", "none",
-                "-serial", f"file:{stdio}",
-                "-serial", f"file:{uart}",
+                "vms=4",
+                "[service] linux booted",
+                "[guest1] linux booted",
+                "[guest2] linux booted",
+                "[ipc-linux] send PASS",
+                "[ipc-linux] recv PASS",
             ],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            item["timeout_s"],
+            name,
+            forbidden=(
+                "[ipc-linux] send FAIL",
+                "[ipc-linux] recv FAIL",
+                "FAIL (no /dev/murus-ipc",
+                "linux ipc test exit 1",
+                "unexpected EL2 exception",
+                "Kernel panic",
+            ),
         )
-        deadline = time.monotonic() + 15
-        try:
-            while time.monotonic() < deadline:
-                if uart.exists():
-                    text = uart.read_text(errors="replace")
-                    if (
-                        "[ipc-tx] ipc sent" in text
-                        and "[ipc-rx] ipc recv ping" in text
-                    ):
-                        break
-                time.sleep(0.25)
-            text = uart.read_text(errors="replace") if uart.exists() else ""
-            if "[ipc-tx] ipc sent" not in text:
-                print("test-ipc: sender did not ring the doorbell", file=sys.stderr)
-                print(text, file=sys.stderr)
-                return 1
-            if "[ipc-rx] ipc recv ping" not in text:
-                print("test-ipc: receiver did not print the IPC payload", file=sys.stderr)
-                print(text, file=sys.stderr)
-                return 1
-            if "ipc error" in text:
-                print("test-ipc: doorbell returned an error", file=sys.stderr)
-                print(text, file=sys.stderr)
-                return 1
-            if "guest fault" in text or "panic" in text.lower():
-                print("test-ipc: unexpected guest fault/debug output", file=sys.stderr)
-                print(text, file=sys.stderr)
-                return 1
-            print("IPC TEST PASS")
-            return 0
-        finally:
-            proc.terminate()
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
+    finally:
+        tl.stop(proc)
+    print(f"{name}: 4-VM boot and generic IPC send/receive evidence", flush=True)
+    return tl.finish(name, 0)
 
 
 if __name__ == "__main__":

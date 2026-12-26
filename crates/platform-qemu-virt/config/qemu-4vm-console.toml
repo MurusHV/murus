@@ -1,20 +1,21 @@
 # SPDX-FileCopyrightText: 2026 Murus contributors
 # SPDX-License-Identifier: Apache-2.0
 #
-# M5 reference configuration: four VMs / five vCPUs on four physical CPUs.
-# instrumentation (stub) on pCPU0, ADAS Linux on pCPU1, service-VM Linux on
-# pCPU2, and a two-vCPU Linux guest on pCPU3 with a static TDM slot table.
+# Four-VM dual-UART console scenario with configurable escape focus and interactive shell (basic entry; full semantics batch 4).
 [hypervisor]
-name = "m5"
+name = "m3-console"
 version = 1
 smp = true
+
+console_escape = 1
+console_shell = true
 
 [memory]
 base = 0x40000000
 size = 0x80000000
 
 [[vm]]
-name = "instrument"
+name = "primacy"
 kind = "stub"
 vcpus = 1
 pcpu = 0
@@ -31,7 +32,7 @@ boot_group = 0
 executable = true
 
 [[vm]]
-name = "adas"
+name = "service"
 kind = "linux"
 vcpus = 1
 pcpu = 1
@@ -43,12 +44,12 @@ entry_offset = 0
 load_offset = 0
 uart_base = 0x0a001000
 uart_irq = 33
-descriptor_base = 0
+descriptor_base = 0x00000000
 boot_group = 0
 executable = true
 
 [[vm]]
-name = "service"
+name = "guest1"
 kind = "linux"
 vcpus = 1
 pcpu = 2
@@ -60,12 +61,12 @@ entry_offset = 0
 load_offset = 0
 uart_base = 0x0a002000
 uart_irq = 34
-descriptor_base = 0
+descriptor_base = 0x00000000
 boot_group = 0
 executable = true
 
 [[vm]]
-name = "android"
+name = "guest2"
 kind = "linux"
 vcpus = 2
 pcpu = 3
@@ -76,91 +77,91 @@ image = "../../../../tarball/m3/Image"
 entry_offset = 0
 load_offset = 0
 uart_base = 0x0a003000
-uart_irq = 35
-descriptor_base = 0
+uart_irq = 39
+descriptor_base = 0x00000000
 boot_group = 0
 executable = true
 
 [[irq]]
 intid = 32
-vm = "instrument"
+vm = "primacy"
 vcpu = 0
 
 [[irq]]
 intid = 33
-vm = "adas"
-vcpu = 0
-
-[[irq]]
-intid = 34
 vm = "service"
 vcpu = 0
 
 [[irq]]
-intid = 35
-vm = "android"
+intid = 34
+vm = "guest1"
+vcpu = 0
+
+[[irq]]
+intid = 39
+vm = "guest2"
+vcpu = 0
+
+[[irq]]
+intid = 48
+vm = "guest1"
+vcpu = 0
+
+[[irq]]
+intid = 49
+vm = "guest1"
+vcpu = 0
+
+[[irq]]
+intid = 50
+vm = "guest1"
 vcpu = 0
 
 [[virtio]]
-vm = "adas"
+vm = "guest1"
 name = "blk"
 reg_base = 0x0b000000
 reg_size = 0x1000
-queue_base = 0x59f00000
+queue_base = 0x68f00000
 queue_size = 0x10000
 doorbell = 0x0b000050
 irq = 48
 
 [[virtio]]
-vm = "adas"
+vm = "guest1"
 name = "net"
 reg_base = 0x0b001000
 reg_size = 0x1000
-queue_base = 0x59f10000
+queue_base = 0x68f10000
 queue_size = 0x10000
 doorbell = 0x0b001050
 irq = 49
 mac = "52:54:00:12:34:56"
 
 [[virtio]]
-vm = "adas"
+vm = "guest1"
 name = "vsock"
 reg_base = 0x0b002000
 reg_size = 0x1000
-queue_base = 0x59f20000
+queue_base = 0x68f20000
 queue_size = 0x10000
 doorbell = 0x0b002050
 irq = 50
-
-[[irq]]
-intid = 48
-vm = "adas"
-vcpu = 0
-
-[[irq]]
-intid = 49
-vm = "adas"
-vcpu = 0
-
-[[irq]]
-intid = 50
-vm = "adas"
-vcpu = 0
 
 [[tdm]]
 pcpu = 3
 period_us = 2000
 
 [[tdm.slots]]
-vm = "android"
+vm = "guest2"
 vcpu = 0
 budget_us = 1000
 
 [[tdm.slots]]
-vm = "android"
+vm = "guest2"
 vcpu = 1
 budget_us = 1000
 
 [[boot_group]]
 id = 0
-members = ["instrument", "adas", "service", "android"]
+members = ["primacy", "service", "guest1", "guest2"]

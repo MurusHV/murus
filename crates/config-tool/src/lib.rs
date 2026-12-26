@@ -1185,8 +1185,8 @@ mod tests {
         p
     }
 
-    /// Base TOML for three VMs; `extra` replaces nothing and is appended
-    /// verbatim before the TDM/boot group section if provided.
+    /// Base TOML for the four-VM reference layout; `extra` replaces nothing and
+    /// is appended verbatim before the TDM/boot group section if provided.
     fn base_toml(dir: &Path) -> String {
         let stub = write_payload(dir, "stub.bin", b"guest-payload");
         format!(
@@ -1201,7 +1201,7 @@ base = 0x40000000
 size = 0x80000000
 
 [[vm]]
-name = "instrument"
+name = "primacy"
 kind = "stub"
 vcpus = 1
 pcpu = 0
@@ -1218,48 +1218,66 @@ boot_group = 0
 executable = true
 
 [[vm]]
-name = "adas"
+name = "service"
 kind = "stub"
 vcpus = 1
 pcpu = 1
 safety = false
-ram_base = 0x51000000
-ram_size = 0x00800000
+ram_base = 0x58000000
+ram_size = 0x10000000
 image = "{}"
 entry_offset = 0
 load_offset = 0
 uart_base = 0x0a001000
 uart_irq = 33
-descriptor_base = 0x51006000
+descriptor_base = 0x58006000
 boot_group = 0
 executable = true
 
 [[vm]]
-name = "service"
+name = "guest1"
 kind = "stub"
 vcpus = 1
 pcpu = 2
 safety = false
-ram_base = 0x52000000
-ram_size = 0x00800000
+ram_base = 0x68000000
+ram_size = 0x10000000
 image = "{}"
 entry_offset = 0
 load_offset = 0
 uart_base = 0x0a002000
 uart_irq = 34
-descriptor_base = 0x52006000
+descriptor_base = 0x68006000
+boot_group = 0
+executable = true
+
+[[vm]]
+name = "guest2"
+kind = "stub"
+vcpus = 1
+pcpu = 3
+safety = false
+ram_base = 0x78000000
+ram_size = 0x40000000
+image = "{}"
+entry_offset = 0
+load_offset = 0
+uart_base = 0x0a003000
+uart_irq = 39
+descriptor_base = 0x78006000
 boot_group = 0
 executable = true
 
 [[irq]]
 intid = 32
-vm = "instrument"
+vm = "primacy"
 vcpu = 0
 
 [[boot_group]]
 id = 0
-members = ["instrument", "adas", "service"]
+members = ["primacy", "service", "guest1", "guest2"]
 "#,
+            stub.display(),
             stub.display(),
             stub.display(),
             stub.display()
@@ -1277,9 +1295,9 @@ members = ["instrument", "adas", "service"]
         let dir = temp_dir("ok");
         let cfg = write_config(&dir, &base_toml(&dir));
         let loaded = load(&cfg, None).unwrap();
-        assert_eq!(loaded.config.vms.len(), 3);
-        assert_eq!(loaded.config.vms[0].name, "instrument");
-        assert!(loaded.config.vms.len() == 3);
+        assert_eq!(loaded.config.vms.len(), 4);
+        assert_eq!(loaded.config.vms[0].name, "primacy");
+        assert!(loaded.config.vms.len() == 4);
         assert_ne!(loaded.hash, 0);
         // Deterministic hash of the same text.
         let loaded2 = load(&cfg, None).unwrap();
@@ -1290,10 +1308,10 @@ members = ["instrument", "adas", "service"]
     fn rejects_duplicate_name() {
         let dir = temp_dir("dup");
         let text = base_toml(&dir)
-            .replace("name = \"adas\"", "name = \"instrument\"")
+            .replace("name = \"service\"", "name = \"primacy\"")
             .replace(
-                "members = [\"instrument\", \"adas\", \"service\"]",
-                "members = [\"instrument\", \"instrument\", \"service\"]",
+                "members = [\"primacy\", \"service\", \"guest1\", \"guest2\"]",
+                "members = [\"primacy\", \"primacy\", \"guest1\", \"guest2\"]",
             );
         let cfg = write_config(&dir, &text);
         let err = load(&cfg, None).unwrap_err();
@@ -1307,20 +1325,20 @@ members = ["instrument", "adas", "service"]
         text.push_str(
             r#"
 [[tdm]]
-pcpu = 2
+pcpu = 3
 period_us = 10000
-slots = [{ vm = "service", vcpu = 0, budget_us = 5000 }]
+slots = [{ vm = "guest2", vcpu = 0, budget_us = 5000 }]
 "#,
         );
         let cfg = write_config(&dir, &text);
         assert!(load(&cfg, None).is_ok());
 
-        let bad = text.replace("vm = \"service\"", "vm = \"instrument\"");
+        let bad = text.replace("vm = \"guest2\"", "vm = \"primacy\"");
         let cfg = write_config(&dir, &bad);
         let err = load(&cfg, None).unwrap_err();
         assert_eq!(err.numeric, Some(ErrorCode::TdmSafety.as_u16()));
 
-        let bad = text.replace("vm = \"service\"", "vm = \"nope\"");
+        let bad = text.replace("vm = \"guest2\"", "vm = \"nope\"");
         let cfg = write_config(&dir, &bad);
         assert_eq!(load(&cfg, None).unwrap_err().code, "PARSE");
     }
@@ -1357,11 +1375,11 @@ slots = [{ vm = "service", vcpu = 0, budget_us = 5000 }]
         let stub = dir.join("stub.bin");
         let out = dir.join("out");
         let summary = generate(&cfg, &stub, &out).unwrap();
-        assert_eq!(summary.vms, 3);
+        assert_eq!(summary.vms, 4);
         let code = fs::read_to_string(out.join("murus_config.rs")).unwrap();
         assert!(code.contains("MURUS_CONFIG"));
         assert!(code.contains("MURUS_IMAGE_0"));
-        assert_eq!(fs::read_dir(&out).unwrap().count(), 4);
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 5);
     }
 
     #[test]

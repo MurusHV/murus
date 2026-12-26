@@ -69,7 +69,7 @@ pub const fn virtio_alias_base(reg_base: u64) -> u64 {
 ///
 /// No runnable example (host unit test covered): 主机单测
 /// `virtio_stage2_attributes` 覆盖 owner 只读、service 可写、alias 只读
-/// 三种组合；QEMU 映射由 `tools/test-m3.py` 验证。
+/// 三种组合；QEMU 映射由 `tools/scenario.py` 验证。
 pub const fn virtio_stage2_attributes(service: bool, alias: bool) -> (Access, bool) {
     let access = if !service {
         // Prompt M3: the owner's register page is read-only; every store traps
@@ -1439,8 +1439,8 @@ mod tests {
 
     fn three_vms() -> &'static [VmConfig] {
         leak([
-            vm("instrument", 0x5000_0000, 0),
-            vm("adas", 0x5100_0000, 1),
+            vm("primacy", 0x5000_0000, 0),
+            vm("guest1", 0x5100_0000, 1),
             vm("service", 0x5200_0000, 2),
         ])
     }
@@ -1567,19 +1567,19 @@ mod tests {
 
     #[test]
     fn validates_tdm_and_rejects_safety_or_over_budget() {
-        let android = VmConfig {
+        let guest2 = VmConfig {
             vcpus: 2,
             safety: false,
             pcpu: 3,
             ram_base: 0x5200_0000,
             uart_base: 0x0A00_3000,
             descriptor_base: 0x5200_1000,
-            ..vm("android", 0x5200_0000, 3)
+            ..vm("guest2", 0x5200_0000, 3)
         };
         let vms = leak([
-            vm("instrument", 0x5000_0000, 0),
-            vm("adas", 0x5100_0000, 1),
-            android,
+            vm("primacy", 0x5000_0000, 0),
+            vm("guest1", 0x5100_0000, 1),
+            guest2,
         ]);
         let groups = leak([BootGroup {
             id: 0,
@@ -1805,11 +1805,11 @@ mod tests {
         let vms = leak([
             VmConfig {
                 dtb: &[],
-                ..vm("instrument", 0x5000_0000, 0)
+                ..vm("primacy", 0x5000_0000, 0)
             },
             VmConfig {
                 dtb: &[],
-                ..vm("adas", 0x5100_0000, 1)
+                ..vm("guest1", 0x5100_0000, 1)
             },
             owner,
         ]);
@@ -1923,8 +1923,8 @@ mod tests {
         // Owner must be a Linux VM.
         let mut c = m4_config();
         let vms = leak([
-            vm("instrument", 0x5000_0000, 0),
-            vm("adas", 0x5100_0000, 1),
+            vm("primacy", 0x5000_0000, 0),
+            vm("guest1", 0x5100_0000, 1),
             VmConfig {
                 name: "service",
                 ..vm("s", 0x6100_0000, 2)

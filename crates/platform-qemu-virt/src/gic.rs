@@ -129,7 +129,7 @@ pub unsafe fn init_core(core: usize) {
 ///
 /// # Examples
 ///
-/// No runnable example (MMIO, host-incompatible); exercised by `make test-m4`.
+/// No runnable example (MMIO, host-incompatible); exercised by `make test SCENARIO=qemu-4vm-smmu-pcie`.
 pub unsafe fn enable_spi(intid: u32, core: usize) {
     if !(32..1020).contains(&intid) {
         return;
@@ -172,7 +172,7 @@ pub unsafe fn enable_spi(intid: u32, core: usize) {
 ///
 /// # Examples
 ///
-/// No runnable example (MMIO, host-incompatible); exercised by `make test-m4`.
+/// No runnable example (MMIO, host-incompatible); exercised by `make test SCENARIO=qemu-4vm-smmu-pcie`.
 pub unsafe fn disable_spi(intid: u32) {
     if !(32..1020).contains(&intid) {
         return;

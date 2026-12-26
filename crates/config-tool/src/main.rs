@@ -3,7 +3,7 @@
 //! `murus-config` command-line entry point.
 //!
 //! Subcommands:
-//! * `validate <config.toml> [--stub <raw-stub.bin>]` — validate only.
+//! * `validate <config.toml> [--stub <raw-stub.bin>] [--shim <raw-shim.bin>]` — validate only.
 //! * `generate <config.toml> --out-dir <dir> --stub <raw-stub.bin>` —
 //!   validate, wrap guest images, and write `murus_config.rs`.
 
@@ -12,7 +12,7 @@ use std::process::ExitCode;
 
 fn usage() -> ! {
     eprintln!(
-        "usage:\n  murus-config validate <config.toml> [--stub <raw-stub.bin>]\n  murus-config generate <config.toml> --out-dir <dir> --stub <raw-stub.bin>"
+        "usage:\n  murus-config validate <config.toml> [--stub <raw-stub.bin>] [--shim <raw-shim.bin>]\n  murus-config generate <config.toml> --out-dir <dir> --stub <raw-stub.bin>"
     );
     std::process::exit(2);
 }
@@ -28,7 +28,12 @@ fn main() -> ExitCode {
                 usage();
             };
             let stub = find_opt(&args, "--stub").map(PathBuf::from);
-            match murus_config::load(PathBuf::from(config).as_path(), stub.as_deref()) {
+            let shim = find_opt(&args, "--shim").map(PathBuf::from);
+            match murus_config::load_with_shim(
+                PathBuf::from(config).as_path(),
+                stub.as_deref(),
+                shim.as_deref(),
+            ) {
                 Ok(loaded) => {
                     println!(
                         "OK hash=0x{:016x} vms={}",

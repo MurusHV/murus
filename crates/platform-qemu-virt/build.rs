@@ -46,7 +46,7 @@ fn main() {
     println!("cargo:rerun-if-changed=../smmu-shim/Cargo.toml");
     let config_path = env::var("MURUS_CONFIG")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| Path::new("config/default.toml").to_path_buf());
+        .unwrap_or_else(|_| Path::new("config/qemu-4vm.toml").to_path_buf());
     println!("cargo:rerun-if-changed={}", config_path.display());
 
     let target = env::var("TARGET").unwrap_or_default();
@@ -67,12 +67,12 @@ fn main() {
     generate_config(&manifest_dir, &stub, &shim, &config_path);
 }
 
-/// Generates the embedded configuration + guest images from `config/default.toml`.
+/// Generates the embedded configuration + guest images from the selected config.
 fn generate_config(manifest_dir: &str, stub: &Path, shim: &Path, config: &Path) {
     let out_dir = env::var("OUT_DIR").expect("OUT_DIR is not set");
     let config = if config.is_absolute() {
         config.to_path_buf()
-    } else if config == Path::new("config/default.toml") {
+    } else if config.starts_with("config/") {
         Path::new(manifest_dir).join(config)
     } else {
         Path::new(manifest_dir).join("../..").join(config)

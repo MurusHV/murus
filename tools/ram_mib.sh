@@ -4,7 +4,7 @@
 #
 # Print the guest RAM size in MiB, taken from the single source of truth
 # (`RAM_SIZE_MIB` in crates/platform-qemu-virt/src/memory.rs). Both the Makefile
-# (`-m`) and tools/inject-stage2-fault.sh derive their value from here so the
+# (`-m`) and tools/test-stage2-fault.py derive their value from here so the
 # two can never drift (C2 / N-18).
 #
 # Fails loudly (exit 1) if the constant cannot be derived, rather than silently

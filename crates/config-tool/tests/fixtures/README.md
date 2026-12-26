@@ -19,14 +19,14 @@ during TOML parsing or symbolic name resolution, before the validator runs.
 
 | Fixture | Expected code | Violated invariant |
 | --- | --- | --- |
-| `duplicate_vm_name.toml` | `CONFIG` 0x005 | Two VMs share the name `instrument` |
+| `duplicate_vm_name.toml` | `CONFIG` 0x005 | Two VMs share the name `vm0` |
 | `vcpus_over_limit.toml` | `CONFIG` 0x006 | `vcpus = 5` exceeds `MAX_VCPUS_PER_VM` (4) |
-| `ram_overlap.toml` | `CONFIG` 0x00B | `adas` and `instrument` partitions overlap |
+| `ram_overlap.toml` | `CONFIG` 0x00B | `vm1` and `vm0` partitions overlap |
 | `image_outside_ram.toml` | `CONFIG` 0x00D | Image load offset extends past the VM partition |
 | `tdm_budget_over_period.toml` | `CONFIG` 0x01C | Slot budgets sum to 12000 us > 10000 us period |
-| `tdm_safety_vm.toml` | `CONFIG` 0x01F | Safety VM `instrument` appears in a TDM slot |
+| `tdm_safety_vm.toml` | `CONFIG` 0x01F | Safety VM `vm0` appears in a TDM slot |
 | `tdm_unknown_vm.toml` | `PARSE` | TDM slot references unknown VM `ghost` |
-| `tdm_duplicate_vcpu.toml` | `CONFIG` 0x01E | `service` vCPU 0 is scheduled in two slots |
+| `tdm_duplicate_vcpu.toml` | `CONFIG` 0x01E | `vm2` vCPU 0 is scheduled in two slots |
 | `tdm_bad_period.toml` | `CONFIG` 0x01B | TDM period is zero |
 | `mmio_bad_align.toml` | `CONFIG` 0x013 | MMIO region base is not 4 KiB aligned |
 | `mmio_bad_size.toml` | `CONFIG` 0x013 | MMIO region size is not a 4 KiB multiple |
@@ -38,4 +38,5 @@ during TOML parsing or symbolic name resolution, before the validator runs.
 
 | Fixture | Expected result |
 | --- | --- |
-| `valid_three_vm.toml` | Accepted; matches the 3-VM `base_toml` configuration from the crate's unit tests |
+| `valid_three_vm.toml` | Accepted 3-VM boundary fixture (vm0 + vm1 + vm2) matching the crate's unit-test base |
+| `valid_four_vm.toml` | Accepted 4-VM baseline fixture (primacy + service + guest1 + guest2) |
