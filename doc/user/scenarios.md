@@ -1,0 +1,55 @@
+<!-- SPDX-FileCopyrightText: 2026 Murus contributors -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+# 场景清单
+
+唯一机器真值是 `scenarios.json`；`make help` 由它生成。下表列出全部 16 个场景。
+“工件”列“是”表示需先在工作区根运行一次 `guests/scripts/build-all.sh`；
+“否”表示只需 hypervisor 与（故障注入场景所需的）aarch64 gdb。
+
+| 场景 | 配置 | 工件 | 入口 | 断言 / 通过判据（日志在 `target/test-<scenario>-logs/`） |
+| --- | --- | --- | --- | --- |
+| `qemu-4vm` | `qemu-4vm.toml` | 否 | 默认交互/冒烟（`make run` 或 `make test SCENARIO=qemu-4vm`） | 4 个 VM banner/Plan；`TEST PASS` 且 12 次切换；脚本 `tools/test-smoke.py` |
+| `qemu-4vm-smoke` | `qemu-4vm.toml` | 否 | 自动 | `TEST PASS`、4 VM banner、12 次切换；`tools/test-smoke.py` |
+| `qemu-4vm-stage2-fault` | `qemu-4vm.toml` | 否 | 自动 | stage-2 故障注入：QEMU 退出码 4、`TEST FAIL`、guest fault 证据；`tools/test-stage2-fault.py` |
+| `qemu-4vm-nested-el2-fault` | `qemu-4vm.toml` | 否 | 自动 | 嵌套 EL2 异常：QEMU 退出码 5；`tools/test-nested-el2-fault.py` |
+| `qemu-4vm-console` | `qemu-4vm-console.toml` | 是 | 自动（默认前缀与 `CONSOLE_ESCAPE=0x1d`） | 双 UART console 语义：UART0 带标签 EL2 日志、UART1 焦点原始输出、可配置 escape、tty/respawn、暂停/log-only、丢弃计数、QEMU monitor 冒烟；`tools/test-console.py` |
+| `qemu-4vm-single-uart` | `qemu-4vm-single-uart.toml` | 是 | 自动（默认前缀与 `CONSOLE_ESCAPE=0x02`） | 单物理 UART 共享通道：EL2/VM 带标签日志、焦点原始输出、log-only、可配置 escape、有界 TX 环丢弃计数；`tools/test-single-uart.py` |
+| `qemu-4vm-ipc` | `qemu-4vm-ipc.toml` | 是 | 自动 | 4-VM 启动；6 条单向 IPC 通道逐条 send/recv 配对且各出现一次；`tools/test-ipc.py` |
+| `qemu-4vm-virtio` | `qemu-4vm-virtio.toml` | 是 | 自动 | 通用 guest 标签；net 测试与 vsock 测试均 PASS；无 guest fault；`tools/test-virtio.py` |
+| `qemu-4vm-service-fault-isolation` | `qemu-4vm-service-fault-isolation.toml` | 是 | 自动 | 服务 VM halt 被观测；其他 guest 存活；无越权写成功；`tools/test-service-fault-isolation.py` |
+| `qemu-4vm-smmu-pcie` | `qemu-4vm-smmu-pcie.toml` | 是 | 自动 | SMMU 五步顺序、表/状态哈希与 ID 快照；PCIe/virtio 绑定；guest1 net/vsock PASS；`tools/test-smmu.py` |
+| `qemu-4vm-smmu-audit-reject` | `qemu-4vm-smmu-audit-reject.toml` | 是 | 自动 | 审计失败并拒绝锁定（`audit failed: refusing to lock`），服务 VM Linux 不进入；`tools/test-smmu.py` |
+| `qemu-4vm-tdm` | `qemu-4vm-tdm.toml` | 是 | 自动 | guest2 2 vCPU 启动；net/vsock PASS；TDM 证据；`TEST PASS`；`tools/test-tdm.py` |
+| `qemu-4vm-tdm-smp` | `qemu-4vm-tdm.toml` | 是 | 自动 | guest2 2 vCPU SMP 启动证据（`smp: Brought up 1 node, 2 CPUs` 等）；`tools/test-tdm.py` |
+| `qemu-4vm-tdm-budget` | `qemu-4vm-tdm-budget.toml` | 是 | 自动 | 每个 vCPU 至少 20 个 TDM 样本；预算/周期证据；`tools/test-tdm.py` |
+| `qemu-4vm-tdm-deterministic` | `qemu-4vm-tdm.toml` | 是 | 自动 | 4-VM/TDM 确定性运行 `TEST PASS`；`tools/test-tdm.py` |
+| `qemu-4vm-full` | `qemu-4vm-full.toml` | 是 | 自动 | 累积产品形态：4 VM + TDM vCPU1、SMMU 审计/锁定/探测/PCIe、virtio blk/net/serial、guest1 net/vsock、6 条 IPC 通道、双 UART console 焦点/暂停/帮助；`tools/test-full.py` |
+
+单功能配置（`qemu-4vm-virtio`、`qemu-4vm-ipc`、`qemu-4vm-smmu-*`、`qemu-4vm-tdm*`、
+`qemu-4vm-console`、`qemu-4vm-single-uart` 等）用于定位与回归分解；**产品形态覆盖以
+`qemu-4vm-full` 累积参考场景为准**，它把 4-VM/TDM、IPC、virtio、SMMU/PCIe 与 console
+同时启用来验证组合不退化。批次 6 的中断准入将使用独立专项配置做不变量验证，
+不要求把其设备组合并入 `qemu-4vm-full`；该场景由批次 6 接入。
+
+## 场景选择建议
+
+- 只想确认 hypervisor 能启动：`qemu-4vm-smoke`（无需工件）。
+- 验证故障注入：`qemu-4vm-stage2-fault` / `qemu-4vm-nested-el2-fault`（需 aarch64 gdb）。
+- 验证交互 console：`qemu-4vm-console`；目标单物理 UART 形态：`qemu-4vm-single-uart`。
+- 验证完整组合：`qemu-4vm-full`。
+
+## 运行与日志
+
+```sh
+make test SCENARIO=qemu-4vm-smoke
+make run SCENARIO=qemu-4vm-console
+```
+
+`make test` 的脚本只在断言全部满足时以 0 退出；故障注入场景按元数据期望非零退出（4/5），
+并由脚本校验具体证据。首次失败先看脚本打印的日志尾部，再查
+`target/test-<scenario>-logs/` 与 [troubleshooting.md](troubleshooting.md)。
+
+## 不在本批的场景
+
+批次 6（中断准入）与批次 7（故障遏制/恢复接口、真板累积参考）尚未实现，
+不在 `scenarios.json` 登记；不要在本文档新增“已通过”的批次 6/7 场景步骤。

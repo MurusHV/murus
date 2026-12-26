@@ -17,6 +17,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Iterable, List, Optional, Sequence, Union
@@ -148,6 +149,20 @@ def qemu() -> str:
     if found:
         return found
     raise PrecheckError("qemu-system-aarch64 not found (set QEMU or install QEMU)")
+
+
+def qemu_version() -> str:
+    """Return the QEMU version string, e.g. ``11.1.3``."""
+    try:
+        out = subprocess.run(
+            [qemu(), "--version"], capture_output=True, text=True, timeout=10, check=True
+        ).stdout
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise PrecheckError(f"cannot run {qemu()} --version: {exc}") from exc
+    match = re.search(r"version\s+([0-9][0-9.]*)", out)
+    if not match:
+        raise PrecheckError(f"cannot parse QEMU version from: {out.strip()!r}")
+    return match.group(1).rstrip(".")
 
 
 def gdb_candidates() -> List[Path]:
@@ -329,6 +344,7 @@ def qemu_special_args(
     hv_uart_log: Union[str, Path],
     vm_uart_log: Union[str, Path],
     port: Optional[int] = None,
+    extra_fields: Optional[dict] = None,
 ) -> List[str]:
     """Formats the scenario's QEMU console wiring exactly as `make run` does."""
     port = console_port() if port is None else port
@@ -339,6 +355,18 @@ def qemu_special_args(
         "console_port": str(port),
         "qemu_echr": str(qemu_echr(escape)),
     }
+    # Defaults for optional product-form device fields used by qemu-4vm-full.
+    if "rootfs_artifact" not in fields:
+        fields["rootfs_artifact"] = str(ARTIFACTS / "rootfs.ext2")
+    if "net_port" not in fields:
+        fields["net_port"] = str(free_port())
+    if "serial_sock" not in fields:
+        sock = REPO / "target" / f"console-serial-{os.getpid()}.sock"
+        if sock.exists():
+            sock.unlink()
+        fields["serial_sock"] = str(sock)
+    if extra_fields:
+        fields.update({key: str(value) for key, value in extra_fields.items()})
     return [arg.format(**fields) for arg in item.get("qemu_special_args", [])]
 
 
@@ -429,6 +457,13 @@ def precheck(item: dict) -> None:
     require_artifacts(item)
     require_gdb(item)
     qemu()
+    version = qemu_version()
+    allowed = metadata()["qemu_versions"]
+    if version not in set(allowed.values()):
+        raise PrecheckError(
+            f"unsupported QEMU {version}; supported versions are "
+            + ", ".join(f"{label} {value}" for label, value in allowed.items())
+        )
 
 
 def wait_for(
@@ -576,3 +611,115 @@ def symbol_address(elf: Path, symbol: str) -> int:
     if not matches:
         raise PrecheckError(f"symbol {symbol!r} not found in {elf}")
     raise PrecheckError(f"symbol {symbol!r} is ambiguous in {elf}")
+
+
+def recv_exact(sock: socket.socket, n: int) -> bytes:
+    buf = b""
+    while len(buf) < n:
+        chunk = sock.recv(n - len(buf))
+        if not chunk:
+            raise EOFError
+        buf += chunk
+    return buf
+
+
+def ipv4_checksum(data: bytes) -> int:
+    if len(data) & 1:
+        data += b"\x00"
+    total = sum(int.from_bytes(data[i:i + 2], "big") for i in range(0, len(data), 2))
+    while total >> 16:
+        total = (total & 0xffff) + (total >> 16)
+    return (~total) & 0xffff
+
+
+def net_peer(port: int, stop: threading.Event) -> None:
+    """Answers ARP and ICMP echo for the service VM virtio-net backend."""
+    peer_mac = bytes.fromhex("525400123457")
+    peer_ip = bytes([10, 0, 2, 2])
+    sock = None
+    while not stop.is_set() and sock is None:
+        try:
+            sock = socket.create_connection(("127.0.0.1", port), timeout=0.5)
+            sock.settimeout(0.5)
+        except OSError:
+            time.sleep(0.1)
+    if sock is None:
+        return
+    while not stop.is_set():
+        try:
+            frame = recv_exact(sock, int.from_bytes(recv_exact(sock, 4), "big"))
+        except (socket.timeout, OSError, EOFError):
+            continue
+        if len(frame) < 14:
+            continue
+        dst, src, etype = frame[0:6], frame[6:12], int.from_bytes(frame[12:14], "big")
+        payload = frame[14:]
+        out = None
+        if etype == 0x0806 and len(payload) >= 28:
+            op = int.from_bytes(payload[6:8], "big")
+            sha, spa, tpa = payload[8:14], payload[14:18], payload[24:28]
+            if op == 1 and tpa == peer_ip:
+                out = (
+                    src
+                    + peer_mac
+                    + (0x0806).to_bytes(2, "big")
+                    + (1).to_bytes(2, "big")
+                    + (0x0800).to_bytes(2, "big")
+                    + (6).to_bytes(1, "big")
+                    + (4).to_bytes(1, "big")
+                    + (2).to_bytes(2, "big")
+                    + peer_mac
+                    + peer_ip
+                    + sha
+                    + spa
+                )
+        elif etype == 0x0800 and len(payload) >= 20:
+            ihl = (payload[0] & 0xF) * 4
+            if (
+                payload[9] == 1
+                and payload[16:20] == peer_ip
+                and len(payload) >= ihl + 8
+                and payload[ihl] == 8
+            ):
+                ip = bytearray(payload[:ihl])
+                ip[12:16], ip[16:20] = ip[16:20], ip[12:16]
+                ip[10:12] = b"\x00\x00"
+                ip[10:12] = ipv4_checksum(bytes(ip)).to_bytes(2, "big")
+                icmp = bytearray(payload[ihl:])
+                icmp[0] = 0
+                icmp[2:4] = b"\x00\x00"
+                icmp[2:4] = ipv4_checksum(bytes(icmp)).to_bytes(2, "big")
+                out = src + peer_mac + (0x0800).to_bytes(2, "big") + bytes(ip) + bytes(icmp)
+        if out is not None:
+            try:
+                sock.sendall(len(out).to_bytes(4, "big") + out)
+            except OSError:
+                break
+
+
+def serial_peer(path: Path, stop: threading.Event) -> None:
+    """Echoes bytes from the service VM virtio-serial port."""
+    sock = None
+    while not stop.is_set() and sock is None:
+        try:
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            sock.settimeout(0.5)
+            sock.connect(str(path))
+        except OSError:
+            sock = None
+            time.sleep(0.1)
+    if sock is None:
+        return
+    while not stop.is_set():
+        try:
+            data = sock.recv(4096)
+        except socket.timeout:
+            continue
+        except OSError:
+            break
+        if not data:
+            break
+        try:
+            sock.sendall(data)
+        except OSError:
+            break

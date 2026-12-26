@@ -3,7 +3,7 @@
 # Murus top-level Makefile.
 #
 # Top-level actions only:
-#   make help                 scenario list and plans from tools/scenarios.json
+#   make help                 scenario list and plans from scenarios.json
 #   make build                release hypervisor (aarch64-unknown-none)
 #   make run [SCENARIO=...]   interactive QEMU run (default qemu-4vm)
 #   make test [SCENARIO=...]  host unit tests, or one automated QEMU scenario
@@ -13,7 +13,7 @@
 #
 # `make run` / `make debug` use the scenario metadata for their QEMU arguments;
 # `make test SCENARIO=<name>` runs the scenario's script. Scenario metadata is
-# the single source of truth (tools/scenarios.json, read via tools/scenario.py).
+# the single source of truth (scenarios.json, read via tools/scenario.py).
 
 export PATH := $(HOME)/.cargo/bin:$(PATH)
 
@@ -47,7 +47,9 @@ debug:
 
 # Host-side gates available on this machine. CI-only tools (cargo-deny,
 # cargo-geiger, REUSE) are invoked when installed and reported as SKIP when
-# absent; the CI wiring that must install them is finalized in batch 5.
+# absent; build-and-test installs them and runs the same gates.
+# tools/check-rename.py is the batch-5 machine truth check for role names,
+# connection scheme, UART escape, configs, scenarios, CI and docs.
 check:
 	$(CARGO) fmt --all -- --check
 	$(CARGO) clippy --target $(TARGET) -p murus-hv-core -p murus-platform-qemu-virt -p murus-guest-stub -p murus-smmu-shim --lib --bins -- -D warnings
@@ -57,6 +59,7 @@ check:
 	$(CARGO) test -p murus-config
 	$(CARGO) test --doc --workspace
 	$(PYTHON) tools/scenario.py help >/dev/null
+	$(PYTHON) tools/check-rename.py
 	$(PYTHON) tools/check-docs-commands.py
 	$(PYTHON) tools/traceability.py --check
 	$(PYTHON) tools/check-platform-boundary.py

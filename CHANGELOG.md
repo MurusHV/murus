@@ -7,6 +7,17 @@
 
 ## [Unreleased]
 
+### Added / Changed (2026-12-22 重构批次 5：CI、文档拆分与遗留项收口)
+
+- CI 收敛为两个逻辑 job：`build-and-test`（`make check` + 免工件场景，不检出 sibling、不构建 guest 工件）与 `qemu-guest-scenarios`（一次检出、一次共享 setup、一次 `build-all.sh`，经 `make test` 运行全部需工件场景）；新增共享 composite action `.github/actions/setup`。
+- `tools/check-rename.py` 机判检查接入 `make check` 与 `build-and-test`；文档命令校验 `tools/check-docs-commands.py` 覆盖新文档。
+- 文档拆分：门户 `README.md`、`doc/README.md`、`doc/user/{quickstart,scenarios,console,troubleshooting}.md`；`CONTRIBUTING`/`NOTES`/`CHANGELOG` 同步；历史证据与需求 ID 保留。
+- 新增产品形态累积参考场景 `qemu-4vm-full`（`tools/test-full.py`、`qemu-4vm-full.toml`）并接入 `qemu-guest-scenarios`。
+- 遗留项闭合：guest 工件校验改为未提交的 `tarball/m3/SHA256SUMS`；guest RAM `-m` 使用 `RAM_SIZE_MIB` 单一真值；场景超时/静默短路规则统一。
+- ADR-017 合入；`doc/project-vision.md` 追加 2026-12-24 ASIL-D 更正；ADR-009/010 追加更正；`doc/phase2-preflight.md` 登记 INV-1..10（INV-7 待批次 6，INV-9/10 待批次 7）。
+- 迁移：旧的 `m3-end-to-end`/`m4-end-to-end` job、单测试脚本/旧 Makefile 目标与 guest 工件锁文件不再作为当前入口；见 `docs/murus-refactor/run/05-report.md` 的旧→新映射。
+- 前批遗留缺陷修复：`test-run` 的 4 核切换计数改为各核达到 `TEST_SWITCHES`（12）后停止计数并等待其余核，`TEST PASS (switches = N)` 重新确定（修复此前核间竞态输出 14 导致 `qemu-4vm-smoke` 超时）。
+
 ### Added / Changed (2026-12-22 重构批次 4：console 与单 UART)
 
 - 交互 console 统一为 4-VM 通用基线场景 `qemu-4vm-console`：UART0 完整日志（EL2 + 所有 VM 带标签，含焦点镜像），UART1 仅焦点 VM 原始流与 `[murus-console]` 控制消息；补齐 `p` 暂停/恢复、`log-only`、双前缀字面量、`?` 状态（各 VM `rx-dropped` + `tx-dropped`）与伪造标签拒绝的自动化断言。
@@ -46,7 +57,7 @@
 
 ### Changed (Phase 1 M3)
 
-- 服务 VM 用户态统一为 musl 静态运行时：`busybox`、`murus-service`、`vsock-test` 以 aarch64 musl sysroot 构建，替换此前的 glibc 静态替代；`guests/artifacts.lock`、SHA256SUMS 与 CI 构建链同步，CI 安装 aarch64 musl 工具链；M3/M4/M5 端到端回归保持通过。
+- 服务 VM 用户态统一为 musl 静态运行时：`busybox`、`murus-service`、`vsock-test` 以 aarch64 musl sysroot 构建，替换此前的 glibc 静态替代；工件校验清单、SHA256SUMS 与 CI 构建链同步，CI 安装 aarch64 musl 工具链；M3/M4/M5 端到端回归保持通过。
 ### Added (Phase 1 M1)
 
 - 声明式 TOML 配置与 `murus-config` host 工具：解析/校验配置、校验 guest 镜像、生成 const 配置快照与 `.mimg` 镜像；默认配置含 3 个 stub VM（instrument/adas/service）。

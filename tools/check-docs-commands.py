@@ -24,7 +24,15 @@ def main() -> int:
     data = json.loads((ROOT / "scenarios.json").read_text())
     scenarios = {item["scenario"] for item in data["scenarios"]}
     errors = []
-    for rel in ("README.md", "CONTRIBUTING.md"):
+    for rel in (
+        "README.md",
+        "CONTRIBUTING.md",
+        "doc/README.md",
+        "doc/user/quickstart.md",
+        "doc/user/scenarios.md",
+        "doc/user/console.md",
+        "doc/user/troubleshooting.md",
+    ):
         path = ROOT / rel
         if not path.exists():
             continue

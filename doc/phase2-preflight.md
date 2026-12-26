@@ -19,15 +19,17 @@
 - [x] FP/SIMD 上下文：M4 静态 1:1 直接放行（AOU-019），M5 TDM 通过 EL1 helper 保存/恢复（AOU-029）；`fp-audit` 保持 0。
 - [x] virtio-mmio 寄存器语义下沉：owner 读写全 trap，feature/queue/每队列视图由服务 VM 维护（ADR-004 偏差已消除）。
 - [ ] 服务 VM 后端故障恢复（除停机 drop 外）、backend 重启/恢复与审计。
-- [ ] vGIC 优先级/抢占、SPI/SGI 注入、虚拟 UART 中断、完整嵌套/异常路径。
+- [ ] vGIC 优先级/抢占、SPI/SGI 注入、虚拟 UART 中断：**批次 6 闭合**（虚拟 UART 中断 RX 注入已有 `console_inject_rx`，本批仅核验，不重做）。
+- [ ] 完整嵌套/异常路径：保留为 Phase 2 证据门。
 - [ ] M4 QEMU PCIe 宿主设备（NIC/blk/vsock）完整端到端与宿主通信的复核；QEMU SMMU 模型仅功能子集。
 - [ ] 自动化需求追踪报告的覆盖口径扩展（当前仅 `# Examples` 公共项；Phase 2 补模块级需求/单元测试映射）。
-- [ ] QEMU 固定版本与夜间 CI 的长期维护策略（当前 CI 记录/使用系统包，真板之前继续固定 11.1.3 语义）。
+- [ ] QEMU 固定版本与夜间 CI 的长期维护策略（当前 CI 固定/断言 10.2.1、开发机实测 11.1.3；两者均需通过 console 等场景，真板之前继续固定 11.1.3 语义）。
 
 ## 里程碑配置与继承
 
-- [x] Phase 1 的 `m3`/`m4`/`m5` 配置是独立验收夹具：`m5.toml`（4 VM、5 vCPU、TDM）不继承 `m4.toml` 的 SMMU/PCIe host 设备，避免提前固化 Phase 2 真板组合；M4 与 M5 分别由 `test-smmu-pcie`/`test-4vm` 覆盖。
-- [ ] Phase 2 新增**累积参考配置**：SMMU/PCIe 宿主设备 + 4-VM/TDM + 真板平台同时启用；在此之前不要把 M5 配置误当作完整量产组合。
+- [x] Phase 1 的 `m3`/`m4`/`m5` 配置是独立验收夹具：`m5.toml`（4 VM、5 vCPU、TDM）不继承 `m4.toml` 的 SMMU/PCIe host 设备，避免提前固化 Phase 2 真板组合；M4 与 M5 分别由 `qemu-4vm-smmu-pcie`/`qemu-4vm-tdm` 覆盖。
+- [x] QEMU 产品形态**累积参考配置** `qemu-4vm-full`（4-VM + TDM + IPC + virtio + SMMU/PCIe + console）已在批次 5 作为参考场景实跑并通过；见 `doc/user/scenarios.md`。
+- [ ] **真板平台累积参考配置**：在 Phase 2 真板上同时启用 SMMU/PCIe 宿主设备 + 4-VM/TDM + console；在此之前不要把 M5 配置误当作完整量产组合。
 
 ## 文档与证据
 
@@ -44,3 +46,30 @@
 - [x] `platform-trait-1.2.0` 追加带默认实现的 `console_output_dropped`（单 UART 静态 TX 环计数），既有签名/语义不变；单/双 UART 差异收敛在 `platform-qemu-virt`，核心与配置/校验器仍保持任意 VM 数量通用。
 - [ ] 真板生产化仍待 Phase 2：每 VM 静态有界环形缓冲与时间戳、服务 VM 经 vsock/virtio-console 聚合落盘、安全 VM 日志采集不依赖服务 VM 存活、生产配置可禁用交互输入、物理 UART IP/时钟/波特率/pinmux 归 platform crate。
 - 限制：本机仅 QEMU 11.1.3 实测；CI 固定 10.2.1 的对应场景结果以 CI 日志为准（开发机已检查 PATH/`~/.local/`/`QEMU` 覆盖，未找到 10.2.1）。
+
+## 2026-12-26 重构批次 5 收口（CI、文档、遗留项）
+
+- [x] CI 收敛为两个逻辑 job：`build-and-test`（PR/push/手动/nightly，`make check` + 免工件场景，不检出 sibling、不构建工件）与 `qemu-guest-scenarios`（push `develop`/nightly/手动，一次检出、一次共享 setup、一次 `build-all.sh`，经 `make test` 跑全部需工件场景）。
+- [x] `tools/check-rename.py`（§6.3 可机判检查）接入 `make check` 与 `build-and-test`。
+- [x] 文档拆分：门户 `README.md`、`doc/README.md`、`doc/user/{quickstart,scenarios,console,troubleshooting}.md`；`CONTRIBUTING`/`NOTES`/`CHANGELOG` 同步。
+- [x] 遗留项：guest 工件校验使用 `tarball/m3/SHA256SUMS` 构建产物且不提交；guest RAM `-m` 单一真值（`RAM_SIZE_MIB`）与场景超时短路由公共 `testlib` 覆盖。
+- [x] `qemu-4vm-full` 累计参考场景接入 `tools/test-full.py`、`scenarios.json` 与 `qemu-guest-scenarios`（无批次 6/7 场景登记）。
+
+### ASIL-D 仪表准入不变量（ADR-017 登记）
+
+`primacy`（原“仪表 VM”）安全目标自 2026-12-24 起为 ASIL-D（安全目标，非认证状态）。下表与 ADR-017 的 10 条不变量编号/含义一致；原始 ASIL-B 方案与历史证据保留不改写。
+
+| ID | 不变量 | 本批登记状态 | 证据/门 |
+| --- | --- | --- | --- |
+| INV-1 | 时间独占：安全 VM 的 vCPU 1:1 绑定 pCPU，永不进入 TDM 槽 | 已满足（Phase 1 QEMU 级，AOU-027） | Phase 2 真板证据门保留 |
+| INV-2 | 内存隔离：独立 stage-2；仅显式声明共享区；越权访问确定性故障终止 | 已满足（Phase 1 QEMU 级） | Phase 2 真板证据门保留 |
+| INV-3 | 配置静态可审计：全部资源来自构建期配置，非法配置启动前拒绝 | 已满足（Phase 1 QEMU 级） | Phase 2 真板证据门保留 |
+| INV-4 | DMA 路径受控：安全 VM 不依赖服务 VM virtio 后端，直通 DMA 受 SMMU 约束 | QEMU 级设计已满足（ADR-004/007/009/010） | Phase 2 真板待验 |
+| INV-5 | 启动自包含：primacy 先于 service 且不等待任何 VM 就绪 | 已满足（ADR-010；service-fault-isolation 场景） | Phase 2 真板证据门保留 |
+| INV-6 | 失效出口确定：EL2 失效记录证据后确定性进入安全态；guest 同步故障只遏制故障 VM | 机制已满足；文档口径待批次 7 对齐 | Phase 2 真板证据门保留 |
+| INV-7 | 中断语义可界：vGIC 优先级/抢占、SPI/SGI 注入可机判 | **待批次 6 闭合**（`qemu-4vm-irq` 不在本批） | 批次 6 |
+| INV-8 | 产品路径一致：QEMU 产品形态累积配置承载全部定义功能 | 已满足（批次 5 `qemu-4vm-full` 实跑） | 本批 + CI；Phase 2 真板累积配置另列 |
+| INV-9 | 异步故障单 VM 遏制：guest 侧 SError/FIQ 只终止故障 VM | **待批次 7 闭合** | 批次 7 |
+| INV-10 | 复位/重建状态一致：复位路径清零/重建目标 VM 维护状态（含 SMMU owner） | **待批次 7 闭合** | 批次 7 |
+
+- 说明：本表登记不等于 Phase 2 安全认证证据已完成；INV-1–6 的 Phase 2 证据门保留，详见 ADR-017。批次 6/7 只登记待闭合，不在本批实现或宣称通过。

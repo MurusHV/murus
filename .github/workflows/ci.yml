@@ -13,267 +13,57 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
-  # Ubuntu 26.04 provides QEMU 10.2.1; let apt resolve the current package
-  # revision, then assert the upstream version below. The development
-  # workspace uses 11.1.3.
+  # Ubuntu 26.04 provides QEMU 10.2.1; the development workspace uses 11.1.3.
+  # Both versions are asserted by tools/check-rename.py and the shared setup
+  # action below.
   QEMU_UPSTREAM_VERSION: '10.2.1'
 
 jobs:
   build-and-test:
     runs-on: ubuntu-26.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
 
-      - name: Install Rust toolchain (1.99.1 + aarch64-unknown-none)
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: 1.99.1
-          targets: aarch64-unknown-none
-          components: rustfmt, clippy
+      # Shared with qemu-guest-scenarios: Rust, QEMU, clang, gdb and the
+      # exact-version assertion live in one composite action.
+      - uses: ./.github/actions/setup
 
-      # QEMU runs the integration test; clang assembles the guest-stub entry
-      # point (`crates/guest-stub/src/entry.s`) since `forbid(unsafe_code)` (F4)
-      # forbids `global_asm!` in Rust; gdb-multiarch drives the stage-2
-      # fault-injection regression (N-6/N-23).
-      - name: Install QEMU, clang, and gdb-multiarch (system aarch64)
+      - name: Host gates (make check)
+        run: make check
+
+      - name: Machine truth check (tools/check-rename.py)
+        run: python3 tools/check-rename.py
+
+      # No guest artifacts: the all-stub four-VM configuration covers the
+      # scheduler, stage-2 fault and nested-EL2 scenarios.
+      - name: No-artifact scenarios (make test SCENARIO=...)
         run: |
-          sudo apt-get update
-          out=$(sudo apt-get install -y \
-            qemu-system-arm qemu-system-data \
-            clang gdb-multiarch 2>&1) || {
-            printf '%s\n' "$out" | tail -30
-            printf '%s\n' "$out" | grep -E '^E:|^Package|no installation candidate|depends' | tail -8 | while IFS= read -r line; do echo "::error::$line"; done
-            exit 1
-          }
-          printf '%s\n' "$out"
-          qemu-system-aarch64 --version | tee /tmp/qemu-version.txt
-          grep -q "version $QEMU_UPSTREAM_VERSION" /tmp/qemu-version.txt
+          make test SCENARIO=qemu-4vm
+          make test SCENARIO=qemu-4vm-smoke
+          timeout 60s make test SCENARIO=qemu-4vm-stage2-fault
+          timeout 60s make test SCENARIO=qemu-4vm-nested-el2-fault
 
-      # Cross-compilation exercises the `aarch64` code paths (the arch layer and
-      # platform MMIO) that a host build would cfg-gate. `missing_docs` is
-      # enforced on every workspace member via `[workspace.lints.rust]`;
-      # `deny(warnings)` is NOT unconditional — it only bites under Ferrocene
-      # (`cfg_attr(ferrocene, deny(warnings))` in each crate root).
-      - name: Build hypervisor (cross-compile)
-        run: make build
-
-      # Clippy gate (N-3/N-5): lint the aarch64 code paths (cross) and the
-      # host-testable pure logic. The cross target deliberately omits
-      # `--all-targets` (tests/benches have no host to run against
-      # aarch64-unknown-none). `-D warnings` makes every lint a hard failure.
-      - name: Clippy (cross, aarch64 runtime crates)
-        run: |
-          cargo clippy --target aarch64-unknown-none \
-            -p murus-hv-core -p murus-platform-qemu-virt -p murus-guest-stub -p murus-smmu-shim \
-            --lib --bins -- -D warnings
-
-      - name: Clippy (host, pure-logic crates)
-        run: |
-          cargo clippy -p murus-hv-core --all-targets -- -D warnings
-          cargo clippy -p murus-config --all-targets -- -D warnings
-
-      # Host-side pure-logic unit tests: stage-2 builder, partition, VM,
-      # scheduler, IPC, memory layout.
-      - name: Host unit tests
-        run: |
-          cargo test -p murus-hv-core
-          cargo test -p murus-config
-
-      # Doctests are mandatory: a doc example that drifts from the code fails.
-      - name: Doctests
-        run: cargo test --doc --workspace
-
-      # M5 delivery: every # Examples requirement is covered by a doctest or a
-      # written waiver, and the platform crate respects the frozen boundary.
-      - name: Requirement traceability
-        run: python3 tools/traceability.py --check
-      - name: Platform trait reverse-dependency check
-        run: python3 tools/check-platform-boundary.py
-
-      # FP/SIMD/SVE disassembly hard gate (0 instructions in executable
-      # sections; exit code 0 required).
-      - name: fp-audit gate
-        run: tools/fp-audit.sh
-
-      # Integration test: make test-run exits via semihosting SYS_EXIT (QEMU
-      # ends with the guest exit code; 0 = TEST PASS). `pipefail` (D1) ensures a
-      # `make test-run` failure is not swallowed by the `tee` pipe.
-      - name: Integration test (make test-run)
-        run: |
-          set -o pipefail
-          timeout 30s make test-run 2>&1 | tee /tmp/test-run.log
-
-      # Assertions: EL2 banner, at least 10 switches, all three VMs present,
-      # TEST PASS, per-VM counters non-decreasing (D2), and each VM reaches a
-      # full quantum of progress at least once (N-7; M2 guest UART/vTimer
-      # output can legitimately span quanta while a guest prints, so equality
-      # is allowed but a stalled scheduler still fails).
-      # VM virtual-UART output is checked on the second PL011 log.
-      - name: Assert integration output
-        run: |
-          set -euo pipefail
-          fail=0
-          check() {
-            if ! grep -q "$1" "$2"; then
-              echo "::error::missing pattern '$1' in $2"
-              fail=1
-            fi
-          }
-          check "running at EL2" /tmp/test-run.log
-          check "\[switch 1[01]\]" /tmp/test-run.log
-          check "vms=3" /tmp/test-run.log
-          check "vm=0 vcpu=0 counter=" /tmp/test-run.log
-          check "vm=1 vcpu=0 counter=" /tmp/test-run.log
-          check "vm=2 vcpu=0 counter=" /tmp/test-run.log
-          check "TEST PASS" /tmp/test-run.log
-          check "\[vgic maint\]" /tmp/test-run.log
-          check "core=0 vm=" /tmp/test-run.log
-          check "core=1 vm=" /tmp/test-run.log
-          check "core=2 vm=" /tmp/test-run.log
-          for vm in instrument adas service; do
-            for key in psci smc guest vtimer; do
-              if ! grep -aq "\[$vm\] $key" target/murus-vm-uart.log; then
-                echo "::error::missing UART pattern '$vm/$key' in target/murus-vm-uart.log"
-                fail=1
-              fi
-            done
-          done
-          if grep -qiE "panic|unexpected sync trap|abort|guest fault|all VMs halted" /tmp/test-run.log; then
-            echo "::error::unexpected panic/trap/fault output in /tmp/test-run.log"
-            fail=1
-          fi
-          if [ "$fail" -ne 0 ]; then
-            echo "--- test-run.log tail ---"
-            tail -60 /tmp/test-run.log || true
-            echo "--- murus-vm-uart.log tail ---"
-            tail -60 target/murus-vm-uart.log || true
-            exit 1
-          fi
-          if ! awk '
-            function hex2dec(h,   i, c, v, d) {
-              v = 0;
-              for (i = 1; i <= length(h); i++) {
-                c = substr(h, i, 1);
-                d = index("0123456789abcdef", tolower(c)) - 1;
-                if (d < 0) { return -1; }
-                v = v * 16 + d;
-              }
-              return v;
-            }
-            /^\[switch / {
-              vm = ""; counter = "";
-              if (match($0, /vm=[0-2]/)) {
-                vm = substr($0, RSTART + 3, 1);
-              }
-              if (match($0, /counter=[0-9]+/)) {
-                counter = substr($0, RSTART + 8) + 0;
-              }
-              # N-20: every switch line reports the previous switch timer
-              # reload as `reload=<before>..<after>` (CNTPCT_EL0, hex). The
-              # counter is monotonic, so `after` must be >= `before`.
-              if (match($0, /reload=0x[0-9a-fA-F]+\.\.0x[0-9a-fA-F]+/)) {
-                win = substr($0, RSTART, RLENGTH);
-                sub(/^reload=0x/, "", win);
-                split(win, rp, /\.\.0x/);
-                reload_b = hex2dec(rp[1]);
-                reload_a = hex2dec(rp[2]);
-                if (reload_b < 0 || reload_a < 0 || reload_a < reload_b) {
-                  printf "invalid reload window for vm=%s: reload=0x%s..0x%s\n",
-                         vm, rp[1], rp[2] > "/dev/stderr";
-                  exit 1;
-                }
-              }
-              if (vm == "" || counter == "") {
-                print "unparseable switch line: " $0 > "/dev/stderr";
-                exit 1;
-              }
-              if (vm in last && counter < last[vm]) {
-                printf "counter decreased for vm=%s (last=%d, now=%d)\n",
-                       vm, last[vm], counter > "/dev/stderr";
-                exit 1;
-              }
-              # N-7: require evidence that each VM executed at least once.
-              # Fixed iteration thresholds are host/QEMU-speed dependent
-              # (QEMU 10 CI failed even at 10000); use total growth between
-              # the first and maximum observed counter instead. Switch counts
-              # and per-VM UART markers independently assert scheduling.
-              if (!(vm in first)) {
-                first[vm] = counter;
-              }
-              if (!(vm in maxc) || counter > maxc[vm]) {
-                maxc[vm] = counter;
-              }
-              last[vm] = counter;
-              seen[vm] = 1;
-            }
-            END {
-              if (!(0 in seen) || !(1 in seen) || !(2 in seen)) {
-                print "not all three VMs switched" > "/dev/stderr";
-                exit 1;
-              }
-              for (i = 0; i < 3; i++) {
-                if (!(i in maxc) || maxc[i] <= first[i]) {
-                  printf "VM %d made no progress\n", i > "/dev/stderr";
-                  exit 1;
-                }
-              }
-            }
-          ' /tmp/test-run.log 2>/tmp/awk.err; then
-            while IFS= read -r line; do echo "::error::$line"; done < /tmp/awk.err
-            tail -30 /tmp/test-run.log | while IFS= read -r line; do echo "::error::$line"; done
-            exit 1
-          fi
-
-      - name: Generic IPC end-to-end
-        run: python3 tools/test-ipc.py
-
-      # Fault-injection regression (N-6/N-23/N-24): build with test-run, inject a
-      # stage-2 fault into a live guest, and assert it surfaces as `TEST FAIL`
-      # with QEMU exit 4 (the script asserts both the exit code and the log).
-      - name: Fault-injection regression (make test-inject)
-        run: |
-          set -o pipefail
-          timeout 60s make test-inject 2>&1 | tee /tmp/test-inject.log
-
-      # Nested-EL2 regression (N-25/N-26): inject a fault from inside the vGIC
-      # maintenance handler and assert the deterministic nested-EL2 exit path.
-      - name: Nested-EL2 fault-injection regression (make test-inject-nested)
-        run: |
-          set -o pipefail
-          timeout 60s make test-inject-nested 2>&1 | tee /tmp/test-inject-nested.log
-
-      # License gate (F1): cargo-deny with a deny.toml allowing only
-      # Apache-2.0 / MIT.
+      # License gate: cargo-deny with deny.toml allowing only Apache-2.0/MIT.
       - name: cargo deny (license check)
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check
 
-      # Unsafe audit (F2): cargo-geiger MUST run against the aarch64 target and
-      # per-crate --manifest-path; a host build would cfg-gate the entire
-      # `#[cfg(target_arch = "aarch64")]` arch layer and report a false zero.
+      # Unsafe audit (F2): geiger must run against the aarch64 target. The
+      # JSON hard gates below are the judge; the ASCII table is informational.
       - name: Install cargo-geiger (pinned 0.14.0)
         run: cargo install cargo-geiger --locked --version 0.14.0
+
       - name: Unsafe audit (geiger, aarch64 target)
         env:
           CARGO_BUILD_TARGET: aarch64-unknown-none
         run: |
-          # cargo-geiger exits 1 on benign "Dependency file was never scanned"
-          # warnings (the virtual workspace manifest and the generated
-          # guest-stub.bin) even when every crate scans cleanly, so this ASCII
-          # audit is informational: it prints the table to the log and records
-          # the exit code. The enforced judge is the JSON hard gate below
-          # (which fails on malformed output). Verified locally: ASCII rc=1,
-          # JSON rc=0 for the same crate.
           for c in hv-core platform-qemu-virt guest-stub smmu-shim; do
             cargo geiger --manifest-path "$PWD/crates/$c/Cargo.toml" \
               || echo "note: geiger exited $? for $c (benign 'never scanned' warnings)"
           done
 
-      # F4 hard gate 1: the guest-stub must forbid all Rust `unsafe`. The judge
-      # is geiger's JSON `forbids_unsafe` field, NOT the ASCII-table emoji
-      # (which this round showed to disagree with the facts — `0/0` does not
-      # mean "no unsafe", the `?` means "no forbid").
       - name: Unsafe hard gate (guest-stub and smmu-shim forbid unsafe)
         env:
           CARGO_BUILD_TARGET: aarch64-unknown-none
@@ -309,23 +99,10 @@ jobs:
           PY
           done
 
-      # F4 hard gate 2: the source-scanner landing sites must equal the
-      # hand-maintained inventory exactly (both directions), and every row must
-      # carry a category and a non-empty evidence pointer. The guest-stub has
-      # zero sites, so "unsafe only in hv-core / platform" is enforced by the
-      # set equality itself (a site in any other crate would be in the code set
-      # but not the inventory set). Also enforced row-by-row by ALLOWED_CRATES in
-      # tools/unsafe_check.py, which rejects any inventory row whose crate is not
-      # in the allow-list even when the code and inventory were changed together.
       - name: Unsafe inventory set-equality (F4)
         run: python3 tools/unsafe_check.py
 
-      # SPDX/REUSE gate (F3): first-party files carry SPDX headers, the
-      # LICENSES/ directory holds the license texts, and generated Cargo.lock is
-      # covered by the annotation in REUSE.toml.
-      # Build/test steps run before this gate and may leave untracked files in
-      # the workspace; REUSE scans the whole tree, so discard them first. The
-      # gate is last, so no build output is needed after this point.
+      # SPDX/REUSE gate (F3). The gate is last; discard build/test output first.
       - name: Clean untracked files before REUSE
         run: git clean -fdx
       - name: Install REUSE 6.3.0
@@ -345,12 +122,13 @@ jobs:
             exit "$rc"
           fi
 
-  # M3 end-to-end: build the Linux guest artifacts from the sibling repos, then
-  # boot the three-VM configuration and execute the SA-004 cases under QEMU.
-  # The guest repos are separate checkouts because the M3 deliverables live in
-  # `guests` and `service-vm`, not in the hypervisor repository.
-  m3-end-to-end:
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/develop')
+  qemu-guest-scenarios:
+    # Only develop pushes, the nightly schedule and manual dispatch run the
+    # full guest-artifact suite; PRs stay on build-and-test.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event_name == 'schedule' ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/develop')
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     steps:
@@ -373,33 +151,10 @@ jobs:
           ref: develop
           path: service-vm
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      # Same shared setup as build-and-test, plus the guest toolchain.
+      - uses: ./murus/.github/actions/setup
         with:
-          toolchain: 1.99.1
-          targets: aarch64-unknown-none
-
-      - name: Install M3 build and QEMU dependencies
-        run: |
-          sudo apt-get update
-          out=$(sudo apt-get install -y \
-            qemu-system-arm qemu-system-data \
-            gcc-aarch64-linux-gnu \
-            make bc flex bison libssl-dev libelf-dev \
-            python3 xz-utils cpio e2fsprogs 2>&1) || {
-            printf '%s\n' "$out" | tail -30
-            printf '%s\n' "$out" | grep -E '^E:|^Package|no installation candidate|depends' | tail -8 | while IFS= read -r line; do echo "::error::$line"; done
-            exit 1
-          }
-          printf '%s\n' "$out"
-          qemu-system-aarch64 --version | tee /tmp/qemu-version.txt
-          grep -q "version $QEMU_UPSTREAM_VERSION" /tmp/qemu-version.txt
-
-      - name: Install aarch64 musl toolchain
-        run: |
-          sudo env ALPINE_MUSL_PREFIX=/opt/alpine-musl MUSL_WRAPPER_DIR=/opt/musl/bin \
-            bash guests/scripts/install-musl-toolchain.sh
-          echo "/opt/musl/bin" >> "$GITHUB_PATH"
+          guest: 'true'
 
       - name: Probe guest toolchain
         working-directory: ${{ github.workspace }}
@@ -431,6 +186,8 @@ jobs:
           } | tee -a "$GITHUB_STEP_SUMMARY"
           test -n "$gcc"
 
+      # Guest artifacts are built exactly once; every scenario below consumes
+      # them through make test SCENARIO=..., never through a direct script.
       - name: Build guest artifacts (kernel, BusyBox, initramfs, rootfs)
         working-directory: ${{ github.workspace }}
         run: |
@@ -447,127 +204,24 @@ jobs:
           }
           printf '%s\n' "$out"
 
-      - name: Normal M3 end-to-end
-        working-directory: ${{ github.workspace }}/murus
-        run: python3 tools/test-m3.py normal
-
-      - name: Linux VM generic IPC end-to-end
-        working-directory: ${{ github.workspace }}/murus
-        run: python3 tools/test-linux-ipc.py
-
-      - name: SA-004 end-to-end
-        working-directory: ${{ github.workspace }}/murus
-        run: python3 tools/test-m3.py sa004
-
-      - name: M5 4-VM TDM acceptance
+      - name: Four-VM guest scenarios (make test SCENARIO=...)
         working-directory: ${{ github.workspace }}/murus
         run: |
-          python3 tools/test-m5.py boot
-          python3 tools/test-m5.py tdm
-          python3 tools/test-m5.py test-run
-  m4-end-to-end:
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/develop')
-    runs-on: ubuntu-26.04
-    timeout-minutes: 60
-    steps:
-      - name: Checkout hypervisor
-        uses: actions/checkout@v6
-        with:
-          path: murus
+          make test SCENARIO=qemu-4vm-ipc
+          make test SCENARIO=qemu-4vm-virtio
+          make test SCENARIO=qemu-4vm-service-fault-isolation
+          make test SCENARIO=qemu-4vm-smmu-pcie
+          make test SCENARIO=qemu-4vm-smmu-audit-reject
+          make test SCENARIO=qemu-4vm-tdm
+          make test SCENARIO=qemu-4vm-tdm-smp
+          make test SCENARIO=qemu-4vm-tdm-budget
+          make test SCENARIO=qemu-4vm-tdm-deterministic
+          make test SCENARIO=qemu-4vm-full
 
-      - name: Checkout guests
-        uses: actions/checkout@v6
-        with:
-          repository: MurusHV/guests
-          ref: develop
-          path: guests
-
-      - name: Checkout service-vm
-        uses: actions/checkout@v6
-        with:
-          repository: MurusHV/service-vm
-          ref: develop
-          path: service-vm
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: 1.99.1
-          targets: aarch64-unknown-none
-
-      - name: Install M3 build and QEMU dependencies
-        run: |
-          sudo apt-get update
-          out=$(sudo apt-get install -y \
-            qemu-system-arm qemu-system-data \
-            gcc-aarch64-linux-gnu \
-            make bc flex bison libssl-dev libelf-dev \
-            python3 xz-utils cpio e2fsprogs 2>&1) || {
-            printf '%s\n' "$out" | tail -30
-            printf '%s\n' "$out" | grep -E '^E:|^Package|no installation candidate|depends' | tail -8 | while IFS= read -r line; do echo "::error::$line"; done
-            exit 1
-          }
-          printf '%s\n' "$out"
-          qemu-system-aarch64 --version | tee /tmp/qemu-version.txt
-          grep -q "version $QEMU_UPSTREAM_VERSION" /tmp/qemu-version.txt
-
-      - name: Install aarch64 musl toolchain
-        run: |
-          sudo env ALPINE_MUSL_PREFIX=/opt/alpine-musl MUSL_WRAPPER_DIR=/opt/musl/bin \
-            bash guests/scripts/install-musl-toolchain.sh
-          echo "/opt/musl/bin" >> "$GITHUB_PATH"
-
-      - name: Probe guest toolchain
-        working-directory: ${{ github.workspace }}
-        run: |
-          set -euo pipefail
-          export PATH="/opt/musl/bin:$PATH"
-          gcc=$(command -v aarch64-linux-musl-gcc || true)
-          cbq_wrapper=0
-          link_probe=not-run
-          if [ -n "$gcc" ]; then
-            printf '#include <linux/pkt_sched.h>\nint x = TC_CBQ_MAXPRIO;\n' | "$gcc" -E -x c - >/tmp/musl-pkt.h 2>/dev/null || true
-            cbq_wrapper=$(grep -c TC_CBQ_MAXPRIO /tmp/musl-pkt.h 2>/dev/null || true)
-            if link_probe_out=$(printf '#include <setjmp.h>\n#include <stdio.h>\nint main(void) { sigjmp_buf env; return sigsetjmp(env, 0) + (printf("probe") < 0); }\n' | "$gcc" -static -x c - -o /tmp/musl-link-probe 2>&1); then
-              link_probe=ok
-            else
-              link_probe="FAILED: $(printf '%s' "$link_probe_out" | tr '\n' '|')"
-            fi
-          fi
-          echo "::notice title=Guest toolchain::musl gcc=${gcc:-MISSING}; CBQ wrapper=$cbq_wrapper; static link=$link_probe"
-          {
-            echo "### Guest toolchain probe"
-            echo "- guests HEAD: $(git -C guests rev-parse --short HEAD)"
-            echo "- guests script: $(git -C guests show -s --format=%s HEAD)"
-            echo "- service-vm HEAD: $(git -C service-vm rev-parse --short HEAD)"
-            echo "- musl gcc: ${gcc:-MISSING}"
-            echo "- wrapper: $(sed -n '2p' "${gcc:-/dev/null}" 2>/dev/null || true)"
-            echo "- CBQ header: $(grep -c TC_CBQ_MAXPRIO /opt/alpine-musl/usr/include/linux/pkt_sched.h 2>/dev/null || true)"
-            echo "- CBQ via wrapper: $cbq_wrapper"
-          } | tee -a "$GITHUB_STEP_SUMMARY"
-          test -n "$gcc"
-
-      - name: Build guest artifacts (kernel, BusyBox, initramfs, rootfs)
-        working-directory: ${{ github.workspace }}
-        run: |
-          export PATH="/opt/musl/bin:$PATH"
-          echo "guests HEAD: $(git -C guests rev-parse --short HEAD)"
-          echo "musl gcc: $(command -v aarch64-linux-musl-gcc || echo MISSING)"
-          echo "musl CBQ header: $(grep -c TC_CBQ_MAXPRIO /opt/alpine-musl/usr/include/linux/pkt_sched.h 2>/dev/null || true)"
-          out=$(MUSL_BIN=/opt/musl/bin USER_CROSS_COMPILE=aarch64-linux-musl- ./guests/scripts/build-all.sh 2>&1) || {
-            printf '%s\n' "$out" | tail -50
-            echo "::error::$(printf '%s\n' "$out" | grep -m1 'build-all:' || true)"
-            diag=$(printf '%s\n' "$out" | grep -E 'error:|collect2:|cannot find|undefined reference|ld: |Error [0-9]|make: \*\*\*' | tail -30 | tr '\n' '|')
-            echo "::error::guest build failed: ${diag:0:1800}"
-            exit 1
-          }
-          printf '%s\n' "$out"
-
-      - name: Normal M4 SMMU end-to-end
+      - name: Console scenarios, default and non-default escape
         working-directory: ${{ github.workspace }}/murus
-        run: python3 tools/test-m4.py normal
-
-      - name: SA-003 audit-failure injection
-        working-directory: ${{ github.workspace }}/murus
-        run: python3 tools/test-m4.py sa003
-
+        run: |
+          make test SCENARIO=qemu-4vm-console
+          CONSOLE_ESCAPE=0x1d make test SCENARIO=qemu-4vm-console
+          make test SCENARIO=qemu-4vm-single-uart
+          CONSOLE_ESCAPE=0x02 make test SCENARIO=qemu-4vm-single-uart

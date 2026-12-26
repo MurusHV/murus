@@ -69,19 +69,23 @@ Phase 1 新增的 `guests`、`service-vm`、`manifest`、`docs` 在首个发布�
 
 与 CI（[`.github/workflows/ci.yml`](./.github/workflows/ci.yml)）逐项对应：
 
+- **`build-and-test`**（PR、push、手动、nightly）：运行 `make check`、`python3 tools/check-rename.py`、免工件场景 `qemu-4vm-smoke` / `qemu-4vm-stage2-fault` / `qemu-4vm-nested-el2-fault`，随后安装并执行 `cargo deny`、`cargo geiger`（unsafe 门禁与清单集合相等）、REUSE 6.3.0 lint。**不** checkout sibling 仓库、不构建 guest 工件。
+- **`qemu-guest-scenarios`**（仅 push `develop`、nightly、手动）：一次检出 `murus`/`guests`/`service-vm`，一次安装共享工具链（composite action `.github/actions/setup`），只运行一次 `guests/scripts/build-all.sh` 生成 `tarball/m3`（含 `SHA256SUMS`），随后经 `make test` 的 `SCENARIO=<name>` 入口运行全部需工件场景：`qemu-4vm-ipc`、`qemu-4vm-virtio`、`qemu-4vm-service-fault-isolation`、`qemu-4vm-smmu-pcie`、`qemu-4vm-smmu-audit-reject`、`qemu-4vm-tdm`、`qemu-4vm-tdm-smp`、`qemu-4vm-tdm-budget`、`qemu-4vm-tdm-deterministic`、`qemu-4vm-full`，以及 `qemu-4vm-console`/`qemu-4vm-single-uart` 的默认与非默认 escape 用例。新增场景须同步接入此 job 与 `scenarios.json`。
+
+本地等价命令：
+
 ```sh
-make build                    # 交叉编译零警告（missing_docs 由 workspace lints 强制）
-cargo test -p murus-hv-core   # 主机侧单元测试
-cargo test --doc --workspace  # doctest
-cargo clippy --target aarch64-unknown-none --workspace --lib --bins -- -D warnings
-cargo clippy -p murus-hv-core --all-targets -- -D warnings
-tools/fp-audit.sh             # FP/SIMD 门禁（退出码 0）
-make test SCENARIO=qemu-4vm-smoke   # 确定性集成场景：退出码 0 + TEST PASS
-make test SCENARIO=qemu-4vm-stage2-fault  # 故障注入回归：退出码 4 + TEST FAIL（需 aarch64 版 gdb）
-cargo deny check              # 许可证 / advisory 策略
-python3 tools/unsafe_check.py # unsafe 落点清单集合相等
-python3 -m reuse lint         # SPDX / 版权合规
+make check                                 # fmt/clippy/host 单测/doctest/追溯/边界/fp-audit/unsafe/check-rename 等
+make build                                 # 交叉编译零警告
+make test                                  # 主机单元测试（murus-hv-core + murus-config）
+make test SCENARIO=qemu-4vm-smoke           # 确定性免工件场景
+make test SCENARIO=qemu-4vm-stage2-fault    # 故障注入（需 aarch64 gdb），退出码按场景判据
+make test SCENARIO=qemu-4vm-nested-el2-fault
+guests/scripts/build-all.sh                 # 需工件场景前在工作区根执行一次
+make test SCENARIO=qemu-4vm-ipc             # 需工件场景（其他见 doc/user/scenarios.md）
 ```
+
+`make check` 在缺少 `cargo-deny`/`cargo-geiger`/`reuse` 时打印 `SKIP`；PR 前以 CI 结果或安装后本地复跑为准。文档命令由 `tools/check-docs-commands.py` 校验，场景真值/旧名/CI 结构/文档覆盖由 `tools/check-rename.py` 校验，二者都在 `make check` 与 CI 中执行。
 
 ## 发布流程（git-flow）
 

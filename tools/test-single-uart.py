@@ -42,12 +42,17 @@ def assert_freeing_once(log_text, label: str) -> None:
 
 
 def run_pause_resume(link, log_text, escape: int, label: str) -> None:
-    # guest2 runs a background loop so the non-focused tagged log keeps moving
-    # on the shared single UART.
-    link.clear()
-    link.send("while true; do printf 'LOOP_%s\\n' TICK; sleep 1; done &\r")
-    link.expect(cc.PROMPT, 10, "prompt after guest2 background loop")
+    # guest1 runs a foreground loop so the non-focused tagged log keeps moving
+    # on the shared single UART.  guest1 is single-vCPU and not part of the
+    # guest2 TDM schedule, so pause/resume and the single-UART mux are tested
+    # independently of the two-vCPU TDM timer path.
     cc.focus_linux(link, escape, 3, "guest1")
+    link.clear()
+    link.send(
+        "i=0; while [ $i -lt 60 ]; do printf 'LOOP_%s\\n' TICK; "
+        "sleep 1; i=$((i+1)); done\r"
+    )
+    cc.focus_linux(link, escape, 4, "guest2")
     cc.wait_log(
         link,
         log_text,
@@ -84,7 +89,24 @@ def run_pause_resume(link, log_text, escape: int, label: str) -> None:
         if log_text().count("LOOP_TICK") > before:
             break
     else:
-        raise AssertionError(f"{label}: resumed guest UART log did not advance")
+        probe = "guest2 probe not run"
+        try:
+            cc.focus_linux(link, escape, 4, "guest2")
+            cc.run_command(link, "printf 'PROBE_%s\\n' LIVE", "PROBE_LIVE", 8, "guest2 probe")
+            probe = "guest2 shell responsive"
+        except AssertionError as exc:
+            probe = f"guest2 probe failed: {exc}"
+        raise AssertionError(
+            f"{label}: resumed guest UART log did not advance "
+            f"(before={before}, now={log_text().count('LOOP_TICK')}); "
+            f"{probe}; tail={link.history[-3000:]!r}"
+        )
+
+    # Stop the tagged producer before the final pause/poweroff checks.
+    cc.focus(link, escape, 3, "guest1")
+    link.clear()
+    link.send(b"\x03")
+    link.expect(cc.PROMPT, 15, label + " guest1 prompt after loop")
 
     # EL2 kernel logs stay visible on the shared UART while guest logs pause.
     cc.focus_linux(link, escape, 4, "guest2")

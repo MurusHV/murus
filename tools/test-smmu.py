@@ -17,7 +17,6 @@ addresses from the selected scenario config instead of duplicating constants.
 from __future__ import annotations
 
 import argparse
-import socket
 import subprocess
 import sys
 import tempfile
@@ -100,116 +99,6 @@ def _expectations(item: dict) -> dict:
     }
 
 
-def _recv_exact(sock: socket.socket, n: int) -> bytes:
-    buf = b""
-    while len(buf) < n:
-        chunk = sock.recv(n - len(buf))
-        if not chunk:
-            raise EOFError
-        buf += chunk
-    return buf
-
-
-def _checksum(data: bytes) -> int:
-    if len(data) & 1:
-        data += b"\x00"
-    total = sum(int.from_bytes(data[i:i + 2], "big") for i in range(0, len(data), 2))
-    while total >> 16:
-        total = (total & 0xffff) + (total >> 16)
-    return (~total) & 0xffff
-
-
-def _net_peer(port: int, stop: threading.Event) -> None:
-    peer_mac = bytes.fromhex("525400123457")
-    peer_ip = bytes([10, 0, 2, 2])
-    sock = None
-    while not stop.is_set() and sock is None:
-        try:
-            sock = socket.create_connection(("127.0.0.1", port), timeout=0.5)
-            sock.settimeout(0.5)
-        except OSError:
-            time.sleep(0.1)
-    if sock is None:
-        return
-    while not stop.is_set():
-        try:
-            frame = _recv_exact(sock, int.from_bytes(_recv_exact(sock, 4), "big"))
-        except (socket.timeout, OSError, EOFError):
-            continue
-        if len(frame) < 14:
-            continue
-        dst, src, etype = frame[0:6], frame[6:12], int.from_bytes(frame[12:14], "big")
-        payload = frame[14:]
-        out = None
-        if etype == 0x0806 and len(payload) >= 28:
-            op = int.from_bytes(payload[6:8], "big")
-            sha, spa, tpa = payload[8:14], payload[14:18], payload[24:28]
-            if op == 1 and tpa == peer_ip:
-                out = (
-                    src
-                    + peer_mac
-                    + (0x0806).to_bytes(2, "big")
-                    + (1).to_bytes(2, "big")
-                    + (0x0800).to_bytes(2, "big")
-                    + (6).to_bytes(1, "big")
-                    + (4).to_bytes(1, "big")
-                    + (2).to_bytes(2, "big")
-                    + peer_mac
-                    + peer_ip
-                    + sha
-                    + spa
-                )
-        elif etype == 0x0800 and len(payload) >= 20:
-            ihl = (payload[0] & 0xF) * 4
-            if (
-                payload[9] == 1
-                and payload[16:20] == peer_ip
-                and len(payload) >= ihl + 8
-                and payload[ihl] == 8
-            ):
-                ip = bytearray(payload[:ihl])
-                ip[12:16], ip[16:20] = ip[16:20], ip[12:16]
-                ip[10:12] = b"\x00\x00"
-                ip[10:12] = _checksum(bytes(ip)).to_bytes(2, "big")
-                icmp = bytearray(payload[ihl:])
-                icmp[0] = 0
-                icmp[2:4] = b"\x00\x00"
-                icmp[2:4] = _checksum(bytes(icmp)).to_bytes(2, "big")
-                out = src + peer_mac + (0x0800).to_bytes(2, "big") + bytes(ip) + bytes(icmp)
-        if out is not None:
-            try:
-                sock.sendall(len(out).to_bytes(4, "big") + out)
-            except OSError:
-                pass
-
-
-def _serial_peer(path: Path, stop: threading.Event) -> None:
-    sock = None
-    while not stop.is_set() and sock is None:
-        try:
-            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            sock.settimeout(0.5)
-            sock.connect(str(path))
-        except OSError:
-            sock = None
-            time.sleep(0.1)
-    if sock is None:
-        return
-    while not stop.is_set():
-        try:
-            data = sock.recv(4096)
-        except socket.timeout:
-            continue
-        except OSError:
-            break
-        if not data:
-            break
-        try:
-            sock.sendall(data)
-        except OSError:
-            break
-
-
 def run(mode: str, scenario_name) -> int:
     item = tl.scenario(scenario_name)
     name = item["scenario"]
@@ -266,8 +155,8 @@ def run(mode: str, scenario_name) -> int:
         stderr=subprocess.DEVNULL,
     )
     stop = threading.Event()
-    threading.Thread(target=_net_peer, args=(net_port, stop), daemon=True).start()
-    threading.Thread(target=_serial_peer, args=(serial_sock, stop), daemon=True).start()
+    threading.Thread(target=tl.net_peer, args=(net_port, stop), daemon=True).start()
+    threading.Thread(target=tl.serial_peer, args=(serial_sock, stop), daemon=True).start()
     try:
         if mode == "audit-reject":
             tl.wait_for(

@@ -18,6 +18,7 @@
 | 统一 IPC 多端点（重构批次 3，2026-12-26） | 完成 | `make test SCENARIO=qemu-4vm-ipc`、IPC host 单测（多端点 descriptor 编码、pending 合并/清除）；`tools/test-ipc.py` 断言 4 VM 启动、`service` 存活不跑 IPC、6 条通道逐条 send/recv 配对且各出现一次 | 端点表固定于 descriptor `0x100`，容量 `MAX_IPC_CHANNELS`(8)；`HVC #4` 语义、ring 布局与 EL2 不解析 payload 的边界不变；guest2 保持 2 vCPU@TDM；旧单端点 IPC 场景/配置/脚本名仅保留在历史文档与迁移说明中。 |
 | console 双 UART / 单 UART 目标形态（重构批次 4，2026-12-26） | 完成 | `make test SCENARIO=qemu-4vm-console`（默认与 `CONSOLE_ESCAPE=0x1d`）、`make test SCENARIO=qemu-4vm-single-uart`（默认与 `0x1d`）；`tools/test-console.py` 覆盖双 UART 语义、`p`、log-only、双前缀字面量、RX 丢弃、控制提示当前前缀/通用名、两 Linux VM 交互、无 tty 警告、Ctrl-C/作业控制与 QEMU monitor `quit` 冒烟；`tools/test-single-uart.py` 覆盖单通道带标签、焦点、log-only 与有界 TX 丢弃 | 双串口仅是测试夹具，单 UART 目标形态见 ADR-016；`platform-trait-1.2.0` 追加 `console_output_dropped`；escape 默认 Ctrl-A、可经配置/`CONSOLE_ESCAPE` 覆盖，非法值报错并列出范围；`nc` 连接且不再依赖额外串口转发工具；DTB 去掉 `keep_bootcon` 并断言每个 Linux VM 的 `Freeing unused kernel memory` 只出现一次。历史 `m3-console`/`make console` 行保留；本机仅 QEMU 11.1.3，10.2.1 由 CI 固定并待 CI 复跑（详见 `docs/murus-refactor/run/04-report.md`）。 |
 
+| CI/文档/遗留项收口（重构批次 5，2026-12-26） | 完成 | `make check`（含 `tools/check-rename.py`、`check-docs-commands.py`）、`make test SCENARIO=qemu-4vm-full`、CI 两逻辑 job 结构校验；`tarball/m3/SHA256SUMS` 生成；文档拆分（README/`doc/README`/`doc/user/*`/CONTRIBUTING/NOTES/CHANGELOG）；ADR-017 合入与 phase2-preflight INV-1..10 登记 | 旧 `m3-end-to-end`/`m4-end-to-end` 与单测试脚本直调已移除；`qemu-4vm-irq` 等批次 6 场景与批次 7 场景不在本批实现；本机仅 QEMU 11.1.3，CI 10.2.1 结果以 CI 日志为准（详见 `docs/murus-refactor/run/05-report.md`）。 |
 ## 横切门禁（2026-12-20 最终代码）
 
 - `cargo fmt --all --check`、`cargo clippy`（host + bare-metal runtime）、`cargo test --workspace --exclude murus-platform-qemu-virt`、`cargo test --doc --workspace`：通过。
@@ -38,6 +39,12 @@
 
 ## 重构批次 4 补充（2026-12-26）
 
-- 本批实际执行：`make test SCENARIO=qemu-4vm-console` 与 `make test SCENARIO=qemu-4vm-single-uart` 的默认/非默认 escape 用例、QEMU monitor 启动/退出冒烟、主机门禁与 `guests` 工件重建校验结果见 `docs/murus-refactor/run/04-report.md`；批量构建后 `guests/artifacts.lock` 与 `tarball/m3/SHA256SUMS` 已同步。
+- 本批实际执行：`make test SCENARIO=qemu-4vm-console` 与 `make test SCENARIO=qemu-4vm-single-uart` 的默认/非默认 escape 用例、QEMU monitor 启动/退出冒烟、主机门禁与 `guests` 工件重建校验结果见 `docs/murus-refactor/run/04-report.md`；批量构建后 guest 工件与 `tarball/m3/SHA256SUMS` 已同步（锁文件机制已于批次 5 移除）。
 - QEMU 版本：本机 11.1.3 实测通过；10.2.1 在开发机不可用（已检查 PATH、`~/.local/` 与 `QEMU` 环境变量入口），按总纲 §1 第 8 条如实记录并由 CI 固定版本运行。
 - 历史证据链（`test-m4`/`make test-console`/`platform-trait-1.1.0` 等）保留原文，当前口径以 ADR-015 追加更正、ADR-016 与本节为准。
+
+## 重构批次 5 补充（2026-12-26）
+
+- 本批实跑与门禁证据、旧→新映射、未复跑项见 `docs/murus-refactor/run/05-report.md`。
+- 文档门户与用户文档拆分完成：`README.md` → `doc/README.md` → `doc/user/{quickstart,scenarios,console,troubleshooting}.md`；`CONTRIBUTING`/`NOTES`/`CHANGELOG` 同步；历史证据与需求 ID 未改写。
+- guest 工件校验使用 `tarball/m3/SHA256SUMS`，为未提交的构建产物。

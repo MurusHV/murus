@@ -59,7 +59,6 @@ def main() -> int:
         "set confirm off\n"
         "target remote localhost:1234\n"
         f"break *{hex(loop)}\n"
-        "ignore 1 2\n"
         "continue\n"
         "set $x19 = 0x10000000\n"
         "delete breakpoints\n"

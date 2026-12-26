@@ -2719,16 +2719,22 @@ unsafe fn switch_next(core: usize) -> ! {
         // TEST_SWITCHES rounds; the last core to finish ends QEMU.
         #[cfg(feature = "test-run")]
         if sched.should_exit() {
+            // A core that already completed its TEST_SWITCHES rounds must not
+            // keep switching (that made the printed count race between cores
+            // and produced 12..15 under the same configuration). Park here
+            // until every active core reaches the threshold; the last one
+            // prints the verdict, and every core's count is exactly the target.
             TEST_DONE.fetch_or(1u32 << core, Ordering::SeqCst);
             let active = TEST_ACTIVE.load(Ordering::SeqCst);
-            if (TEST_DONE.load(Ordering::SeqCst) & active) == active {
-                log_lock();
-                p.puts("[Murus] TEST PASS (switches = ");
-                put_dec(p, sched.rounds());
-                p.puts(")\n");
-                log_unlock();
-                p.exit(0);
+            while (TEST_DONE.load(Ordering::SeqCst) & active) != active {
+                core::hint::spin_loop();
             }
+            log_lock();
+            p.puts("[Murus] TEST PASS (switches = ");
+            put_dec(p, sched.rounds());
+            p.puts(")\n");
+            log_unlock();
+            p.exit(0);
         }
 
         // Reload the EL2 timer as the last step before ERET. For a TDM slot

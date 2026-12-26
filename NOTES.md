@@ -131,7 +131,7 @@ b.ne not_el2       // 非 EL2 → 打印错误 + 停机
 * **CI 真实失败定位**：run `50803327999`、`50809912101`、`50812757787` 的 `build-and-test` 均在最后一步 REUSE 失败；M3/M4 两个 job 成功，但不等于整个 CI 成功。本机系统 Python 3.9 只能安装 REUSE 5.1.1，其在 clean checkout 与 shallow clone 上通过；CI 的 Python 3.12+ 运行 REUSE 6.3.0，最终在 `NOTES.md` 的正文中把字面的 SPDX 许可证标识当成第二条许可证表达式。已去掉该正文中的冒号字面，并继续在 CI 临时 venv 中显式安装 `reuse==6.3.0`；失败时输出详情。当前 workflow 使用 `actions/checkout@v6`（Node24）、composite rust-toolchain 与 Docker cargo-deny，不含 Node 20 runtime 警告来源。
 * **入口与测试体验**：`make run` 改为 `-serial mon:stdio`，支持 `Ctrl-A x`；`m3-console.toml` + `make console` 提供 UART1 TCP 4444 交互焦点（ADAS=2、service=3）；M3/M4/M5 测试输出阶段化、非静默；语义目标 `test-linux-virtio`/`test-smmu-pcie`/`test-4vm` 等与旧名并存。
 * **交互 console 架构**：UART0 保留 hypervisor 日志，UART1 由 EL2 mux 路由到 UART0 或某 VM 的虚拟 PL011 RX FIFO；`console_escape` 默认 Ctrl-A，`console_shell` 仅测试配置启用；平台 trait 追加四个默认方法并登记为 `platform-trait-1.1.0`（ADR-015）。焦点/暂停不改变调度、绑定或 guest 可见状态。
-* **构建健壮性**：`guest-stub`/`smmu-shim` 的 EL1 入口汇编统一 `clang` 优先、`cc` 回退；README/toolchain 明确 clang 为 Ubuntu 26.04 前置。
+* **构建健壮性**：`guest-stub`/`smmu-shim` 的 EL1 入口汇编要求 clang 兼容的汇编器（`--target aarch64-none-elf`）；`cc` 仅在它本身就是 clang 时被接受，普通 GCC `cc` 会以清晰错误拒绝，因此 **clang 是硬性前置**。
 * **配置关系**：M5 `m5.toml` 是独立 4-VM/TDM 验收夹具，不继承 M4 SMMU/PCIe host 设备；Phase 2 累积参考配置与真板边界见 `doc/phase2-preflight.md`，避免误读为量产组合。
 
 ## 11. 重构批次 4：console 与单 UART（2026-12-26）
@@ -142,3 +142,14 @@ b.ne not_el2       // 非 EL2 → 打印错误 + 停机
 * **交互与日志**：guest init 使用控制终端（`setsid -c`/`cttyhack`），无 `can't access tty` 警告，Ctrl-C/作业控制可用；DTB bootargs 去掉 `keep_bootcon`（保留 `earlycon`），断言每个 Linux VM 的 `Freeing unused kernel memory` 只出现一次。
 * **单 UART 目标形态**：`qemu-4vm-single-uart` 单 chardev、`-monitor none`，EL2 与所有 VM 带标签日志和输入 mux 同通道；焦点 VM 原始流、非焦点带标签行、`log-only` 全部带标签；输出进入静态有界 TX 环并由 EL2 timer 路径非阻塞排空，满时丢弃计数可见。平台 trait 升至 `platform-trait-1.2.0`（追加 `console_output_dropped`），双串口仅是测试夹具（ADR-016）。
 * **验证与限制**：`qemu-4vm-console`/`qemu-4vm-single-uart` 在默认 `0x01` 与 `CONSOLE_ESCAPE=0x1d` 下通过（本机 QEMU 11.1.3）；CI 固定 QEMU 10.2.1 待 CI 复跑；完整命令/证据/工件重建校验见 `docs/murus-refactor/run/04-report.md`。
+
+## 12. 重构批次 5：CI、文档拆分与遗留项收口（2026-12-26）
+
+* **CI 两逻辑 job**：`build-and-test` 在 PR/push/手动/nightly 运行 `make check`（含 `tools/check-rename.py` 与 `check-docs-commands.py`）及免工件场景（`qemu-4vm-smoke`、`qemu-4vm-stage2-fault`、`qemu-4vm-nested-el2-fault`），不检出 sibling、不构建 guest 工件；`qemu-guest-scenarios` 只在 push `develop`/nightly/手动运行，一次检出、一次共享 composite setup、一次 `guests/scripts/build-all.sh`，随后经 `make test` 运行全部需工件场景（含 `qemu-4vm-full` 与 console/single-uart 的默认与非默认 escape）。旧的 `m3-end-to-end`/`m4-end-to-end` 与直接调用 `tools/test-*.py` 的结构已移除。
+* **场景与文档真值**：`tools/check-rename.py` 作为 §6.3 可机判检查覆盖角色名、连接方案、escape、配置真值、场景清单、CI 结构与文档覆盖，并接入 `make check` 与 `build-and-test`。
+* **文档拆分**：门户 `README.md`、`doc/README.md`、`doc/user/{quickstart,scenarios,console,troubleshooting}.md`；`CONTRIBUTING`/`NOTES`/`CHANGELOG` 同步。历史证据与需求 ID 未改写。
+* **遗留项**：guest 工件校验改为 `tarball/m3/SHA256SUMS`（由 `build-all.sh` 生成、是未提交的构建产物；guest RAM 的 `-m` 与工具脚本 continue 共用 `RAM_SIZE_MIB` 单一真值（`tools/ram_mib.sh`）；场景超时由 `scenarios.json` 与公共 `testlib` 等待/退出短路规则统一约束。
+* **产品形态累积参考**：新增 `qemu-4vm-full`（`tools/test-full.py`、`qemu-4vm-full.toml`），在 QEMU 上启用 4-VM + TDM + IPC + virtio + SMMU/PCIe + console，并接入 `qemu-guest-scenarios`；真板累积参考留 Phase 2。
+* **ASIL-D 与更正**：ADR-017 合入 `doc/architecture-decisions.md`；`doc/project-vision.md` 追加 2026-12-24 更正（原 ASIL-B 方案保留为记录，`primacy` 安全目标为 ASIL-D、非认证状态，OS/显示栈选型归集成方）；ADR-009/010 追加只读更正；`doc/phase2-preflight.md` 登记 INV-1..10（INV-7 待批次 6，INV-9/10 待批次 7），拆分 vGIC 与累积配置条目。
+* **验证与限制**：主机门禁、场景与 CI 结构见 `docs/murus-refactor/run/05-report.md`。本机仅 QEMU 11.1.3 实测；CI 固定/断言 10.2.1，其实际结果以 CI 日志为准；批次 6/7 场景不在本批实现或登记。
+* **前批缺陷修复**：`test-run` 多核到达 `TEST_SWITCHES` 后不再继续切换（改为等待其余活动核），消除 `TEST PASS (switches = N)` 的核间竞态（曾出现 14，导致 `qemu-4vm-smoke` 断言失败）；其余批次 1–4 断言未放宽。

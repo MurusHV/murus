@@ -131,3 +131,10 @@ Phase 0/1 的任务提示词见
 3. ADR-010 SMMU 启动方案：优先 B/C，Phase 2 实测定案；
 4. 仪表 OS 选型：Zephyr+LVGL / 自研 Rust 最小栈 / ASIL-B Linux 兜底，Phase 2 视 SoC 厂商安全显示 SDK 定案。
 
+## 2026-12-24 追加更正（ASIL-D 目标）
+
+- 本节保留上述原 ASIL-B 方案与历史记录，不改写原文；当前口径以 ADR-017 为准。
+- 4-VM 参考配置的 `primacy`（原“仪表 VM”）安全目标自 2026-12-24 起为 **ASIL-D**（安全目标，非认证状态）；原表中“仪表 VM ASIL-B”与“ASIL-B Linux 兜底候选”均作为历史方案保留，需在 ASIL-D 目标下由集成方重新评估。
+- 仪表 OS/显示栈选型属于集成方事项，不是 Murus 范围；Murus 提供 ASIL-D 目标所需的虚拟化准入不变量，而不是替集成方选定 OS 或完成认证。
+- 具体不变量与批次登记见 ADR-017 与 [`phase2-preflight.md`](./phase2-preflight.md)。
+

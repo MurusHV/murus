@@ -7,7 +7,7 @@
 ## 已冻结
 
 - **静态分区与配置驱动**：VM/分区/中断/virtio/MMIO/TDM/启动组全部由构建期配置生成；运行时核心无 TOML/DTB 解析器，配置哈希在启动日志打印；非法配置在启动前以稳定错误码拒绝。
-- **SMP 与固定绑定**：pCPU 固定绑定；pCPU0–2 上仪表/ADAS/服务 VM 独占；pCPU3 上 Android 2 vCPU 按静态 TDM 预算轮转；安全 vCPU 不进入 TDM。
+- **SMP 与固定绑定**：pCPU 固定绑定；pCPU0–2 上 primacy/service/guest1 各独占一核；pCPU3 上 guest2 的 2 个 vCPU 按静态 TDM 预算轮转；primacy 不进入 TDM。
 - **vGICv3/vTimer**：`ICH_LR` 虚拟中断注入、维护中断 PPI 25、溢出 `PendingQueue`、`CNTVOFF` 偏移模型与虚拟定时器 PPI 27；guest CPU 接口寄存器模拟。
 - **Linux guest 平台**：host 构建期生成 DTB（const 数据）；GICD/GICR MMIO 模拟；PL011、PSCI、定时器；Linux 6.18.68 占位镜像。
 - **通用 IPC**：`[[ipc]]` 静态单向共享通道（8 KiB）+ `HVC #4` doorbell；EL2 只校验 sender capability/目标状态并合并 pending 虚拟 IRQ，不解析 payload；见 AOU-030、ADR-013、`make test SCENARIO=qemu-4vm-ipc`。
@@ -23,12 +23,12 @@
 - **FP/SIMD**：guest 直通；M4 静态 1:1 绑定直接放行（AOU-019），M5 TDM vCPU 分时由 EL1 helper 保存/恢复 `q0–q31`/`FPCR`/`FPSR`（AOU-029）。`fp-audit` 仍要求 EL2 自身 0 条 FP/SIMD 指令。
 - **virtio 寄存器语义**：owner 读写全部触发 EL2，EL2 只转发原始寄存器写并通过服务 mailbox 通知服务 VM；feature/queue/每队列视图语义由服务 VM 维护（ADR-004 的 M3 实现偏差已消除）。
 - **QEMU TCG 时间**：TDM/中断延迟数字只作指示性测量，见 M5 报告；不作为真板实时性结论。
-- **gdb 测试**：本机 `make test-inject` 受 aarch64 gdb Python 3.14 动态库缺失影响，CI 使用 Linux runner；CI 门禁保留。
-- **里程碑配置不累积**：M4 的 SMMU/PCIe host 设备与 M5 的 4-VM/TDM 是各自验收夹具，`m5.toml` 不继承 M4 设备；Phase 2 再提供累积参考配置与真板边界（见 `phase2-preflight.md`）。
+- **gdb 测试**：本机 gdb 环境如受影响，按 `doc/user/troubleshooting.md` 检查；标准入口为 `make test SCENARIO=qemu-4vm-stage2-fault` 与 `make test SCENARIO=qemu-4vm-nested-el2-fault`，CI 使用 Linux runner 并保留门禁。
+- **里程碑配置不累积**：M4 的 SMMU/PCIe host 设备与 M5 的 4-VM/TDM 是各自验收夹具，`qemu-4vm.toml` 不继承 M4 设备；批次 5 新增 QEMU 产品形态累积参考场景 `qemu-4vm-full.toml`（4-VM + TDM + IPC + virtio + SMMU/PCIe + console）；真板累积参考配置留 Phase 2（见 `phase2-preflight.md`）。
 
 ## 保留至 Phase 2
 
-- RK3588S 真板移植、SMMU 真板攻击面/别名/EL3 通道枚举、真实 Android/ADAS/仪表用户态、GICv4/ITS、性能基准、真实 guest 抖动复核。
+- RK3588S 真板移植、SMMU 真板攻击面/别名/EL3 通道枚举、真实车机用户态集成（primacy/guest1/guest2；原角色口径见 ADR-009/010 的 2026-12-24 更正）、GICv4/ITS、性能基准、真实 guest 抖动复核。
 - SMMU 真板最终裁决与核心所有权回退验证。
 - 真板上的 TDM/中断时延与安全手册、HARA/TARA。
 
@@ -36,7 +36,7 @@
 
 - [requirements.md](./requirements.md) — 需求规范/E1
 - [aou-assumptions.md](./aou-assumptions.md) — 假设及 retired
-- [architecture-decisions.md](./architecture-decisions.md) — ADR-001..016（含 Phase 1 交互 console 与单 UART 目标形态）
+- [architecture-decisions.md](./architecture-decisions.md) — ADR-001..017（含 ASIL-D 仪表准入不变量与 Phase 1 交互 console/单 UART 目标形态）
 - [NOTES.md](../NOTES.md) — Phase 1 实测结论
 - [platform-trait-freeze.md](./platform-trait-freeze.md) — 冻结 trait
 - [m5-tdm-report.md](./m5-tdm-report.md) — 超配测量

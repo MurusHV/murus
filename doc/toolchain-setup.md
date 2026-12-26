@@ -142,16 +142,16 @@ Phase 1 的 M3/M4/M5 验收需要同时构建 `guests` 与 `service-vm`，而上
 | clang | 宿主机 `clang`（Ubuntu 包 `clang`） | 汇编 `guest-stub`/`smmu-shim` 的 EL1 入口（`entry.s`）；因为全部 Rust 侧启用 `forbid(unsafe_code)`，不能用 `global_asm!` |
 | musl 交叉工具链 | `aarch64-linux-musl-gcc`（musl 1.2.5） | 静态 `busybox`、`murus-service`、guest 测试程序；CI 通过 `guests/scripts/install-musl-toolchain.sh` 从 Alpine v3.20 安装 musl 1.2.5 sysroot 并生成 `aarch64-linux-musl-gcc` 包装器 |
 | Linux kernel | 6.18.68 源 tarball；`bc flex bison libssl-dev libelf-dev` | 内核 + `murus-ipc` 模块；tarball 缓存在工作区 `tarball/` |
-| BusyBox | 1.36.1 源 tarball，`defconfig` 在 `guests/config/` | 静态 initramfs/rootfs 用户态；CI 下载固定 tarball |
+| BusyBox | 1.36.1 源 tarball，配置在 `service-vm/busybox/murus-busybox.config` | 静态 initramfs/rootfs 用户态；CI 下载固定 tarball |
 | QEMU | 本地实测 11.1.3；CI 使用 Ubuntu 26.04 apt 包（当前 10.2.1，并在 workflow 中断言上游版本） | **Phase 1 的可复现参考平台**，不是交付目标；`aarch64-softmmu`、`-M virt,virtualization=on,gic-version=3`，M4 需 `iommu=smmuv3`；版本差异以功能验收为准 |
 | 其他工具 | `make`、`python3`、`cpio`、`xz`、`e2fsprogs`（`mke2fs`）、`dtc` | guest 镜像、rootfs、initramfs、构建期 DTB 校验 |
 
 工作区约定：
 
 - 六个仓库（`murus`、`guests`、`service-vm`、`manifest`、`docs`、`review`）按 `manifest/default.xml` 存放在同一工作区；`murus` 是 hypervisor 仓库，guest 与 service 的构建脚本在各自的 sibling 仓库中。
-- `guests/scripts/build-all.sh` 是 guest 工件入口：依次构建 `murus-service`（调用 `../service-vm/scripts/build-service.sh`）、BusyBox、rootfs、initramfs、内核与 `guest-linux.img`，并刷新 `guests/artifacts.lock`。内核与 BusyBox tarball 缓存在工作区根 `tarball/`，产物写入 `tarball/m3/`（均不提交 Git）。
+- `guests/scripts/build-all.sh` 是 guest 工件入口：依次构建 `murus-service`（调用 `../service-vm/scripts/build-service.sh`）、BusyBox、rootfs、initramfs、内核与 `guest-linux.img`，并在 `tarball/m3/SHA256SUMS` 生成校验清单（SHA256SUMS 是构建产物、不提交 Git）。内核与 BusyBox tarball 缓存在工作区根 `tarball/`，产物写入 `tarball/m3/`（均不提交 Git）。
 - `guests/scripts/build-all.sh` 将用户态与内核的交叉编译器分开：用户态（`murus-service`、BusyBox、测试程序）使用 `USER_CROSS_COMPILE`，内核使用 `KERNEL_CROSS_COMPILE`（默认 `aarch64-linux-gnu-`）。脚本会优先探测 `aarch64-linux-musl-gcc`（同时检查 `PATH` 与 `/opt/musl/bin`）作为用户态编译器；也可以在需要时显式覆盖。要得到符合验收要求的静态用户态，必须让 musl 工具链可用。镜像校验由 `guests/scripts/verify-artifacts.py` 完成，内核配置/补丁与模块在 `guests/kernel/` 中维护。
-- M3/M4/M5 的 Makefile 目标依赖 `../tarball/m3/`。在 clean machine 上不要只构建 `murus`：先执行 `guests/scripts/build-all.sh`，或先按 `guests/README.md` 准备固定 tarball 和工具链。`murus/doc/toolchain-setup.md`（本节）、`murus/doc/phase1-audit.md` 与 `manifest/README.md` 共同记录这条链路。
+- 需工件场景的 Makefile 入口依赖 `../tarball/m3/`。在 clean machine 上不要只构建 `murus`：先执行 `guests/scripts/build-all.sh`，或先按 `guests/README.md` 准备固定 tarball 和工具链。`murus/doc/toolchain-setup.md`（本节）、`murus/doc/phase1-audit.md` 与 `manifest/README.md` 共同记录这条链路。
 
 本地 macOS 验证环境曾使用：
 
