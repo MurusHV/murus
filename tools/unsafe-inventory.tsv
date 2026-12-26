@@ -301,3 +301,15 @@ hv-core	boot.rs	inject_sgi_if_needed	unsafe-decl	1	raw-ptr	self # Safety	-
 hv-core	boot.rs	run	unsafe-block	29	call	self # Safety	-
 hv-core	boot.rs	write_ipc_endpoint_table	unsafe-block	1	raw-ptr	self # Safety	-
 hv-core	boot.rs	write_ipc_endpoint_table	unsafe-decl	1	raw-ptr	self # Safety	-
+hv-core	boot.rs	console_status	unsafe-block	1	raw-ptr	self // SAFETY	-
+platform-qemu-virt	uart.rs	try_putc_at_unlocked	unsafe-decl	1	mmio	self # Safety	-
+platform-qemu-virt	uart.rs	try_putc_at_unlocked	unsafe-block	1	mmio	self # Safety	-
+platform-qemu-virt	uart.rs	try_putc_at_unlocked	unsafe-block	2	mmio	self # Safety	-
+platform-qemu-virt	uart.rs	tx_putc_locked	unsafe-decl	1	raw-ptr	self # Safety	-
+platform-qemu-virt	uart.rs	tx_putc_locked	unsafe-block	1	raw-ptr	self # Safety	-
+platform-qemu-virt	uart.rs	tx_puts	unsafe-block	1	raw-ptr	self // SAFETY	-
+platform-qemu-virt	uart.rs	tx_puts	unsafe-block	2	raw-ptr	self // SAFETY	-
+platform-qemu-virt	uart.rs	drain_tx	unsafe-block	1	raw-ptr	self // SAFETY	-
+platform-qemu-virt	uart.rs	tx_dropped	unsafe-block	1	raw-ptr	self // SAFETY	-
+platform-qemu-virt	uart.rs	console_getc	unsafe-block	1	mmio	self // SAFETY	-
+platform-qemu-virt	uart.rs	console_getc	unsafe-block	2	mmio	self // SAFETY	-

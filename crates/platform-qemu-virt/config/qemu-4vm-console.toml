@@ -1,9 +1,10 @@
 # SPDX-FileCopyrightText: 2026 Murus contributors
 # SPDX-License-Identifier: Apache-2.0
 #
-# Four-VM dual-UART console scenario with configurable escape focus and interactive shell (basic entry; full semantics batch 4).
+# Four-VM dual-UART console scenario (ADR-015 fixture): tagged UART0 log channel,
+# focused UART1 raw interactive console, configurable escape prefix and interactive tty.
 [hypervisor]
-name = "m3-console"
+name = "qemu-4vm-console"
 version = 1
 smp = true
 

@@ -94,6 +94,7 @@
     3. 定位：RK3588S 为**开发平台**（验证架构、流程与性能），非车规 SoC——生产形态目标仍为车规平台（i.MX8M 系列、TI AM62x、瑞萨 R-Car 白盒 SDK），后续按采纳者需求追加 platform crate。
 + **后果**：迭代快、可自动化、真板移植成本后置（errata 风险亦后置，Phase 2 预算显式预留）；开发平台与生产平台分离——架构与流程验证不被车规 SoC 获取难度阻塞，但 Phase 2 结论需在车规平台上复核。
 + **备选**：直接真板开发——调试效率低，放弃；先车规平台后开发平台——获取成本与调试门槛高，放弃。
++ **2026-12-26 追加说明（QEMU 产品形态定位）**：QEMU 不是一次性的演示替身，而是与真实产品配对、长期存在的验证/预览产品形态。除 SoC 寄存器/pinmux/时钟/复位、真实外设与 vendor 固件等具体硬件差异隔离在 `platform-*` crate 外，核心逻辑、配置解析与校验、启动/绑定/调度、stage-2、vGIC/vTimer、virtio 转发边界、SMMU program-then-lock、console/输入路由与真实 guest 镜像应尽可能共用同一代码路径；不得为 QEMU 另写简化的“仅 QEMU”产品逻辑。新功能默认需要提供 QEMU 可验证路径；单物理 UART 目标形态与 4-VM 通用基线见 ADR-016。
 
 ## ADR-008：范围纪律——明确不做清单
 + **状态**：已裁决
@@ -318,3 +319,28 @@
 - **后果**：用户可以在 Phase 1 的 Linux guest 中交互调试；额外复杂度仅限 platform 字节接口与 EL2 mux 状态，无动态配置/解析负载。代价是 console 只在带 `console_shell` 的 Linux 配置中有 shell，stub 默认配置仍无 shell；独立 TCP per VM 留作后续扩展而非验收要求。
 - **备选**：每 VM 一个 TCP server（QEMU 仅两条物理串口，会增加平台配置复杂度）；只用 QEMU monitor 发字符（没有 EL2 mux，无法满足串口焦点语义）；把 console 塞进服务 VM 用户态（安全 VM 日志路径依赖服务 VM 存活，违反 Phase 1 约束）。
 - **证据**：`crates/platform-qemu-virt/src/uart.rs`、`crates/hv-core/src/platform.rs`、`crates/hv-core/src/boot.rs`、`crates/platform-qemu-virt/config/m3-console.toml`、`tools/test-console.py`、`make console`/`make test-console`、`doc/platform-trait-freeze.md` 1.1.0。
+- **2026-12-26 追加更正（批次 4，当前口径）**：下文更正替代本文旧配置/目标/连接/退出说明；历史正文保留不改。
+  1. 双 UART 语义：UART0 是完整日志通道（EL2 日志 + 所有 VM 带 `[vmname]` 标签的输出，含焦点 VM 镜像行）；UART1 只输出焦点 VM 原始字节流与 `[murus-console]` 控制消息，非焦点 VM 不向 UART1 输出；`log-only` 时 UART1 只有控制消息、所有 guest 行带标签进 UART0。前缀 + `p` 只暂停/恢复 UART0 日志中的 guest 行，不影响 EL2 日志与焦点 VM 的 UART1 交互流；前缀 + `?` 显示各 VM `rx-dropped` 与 `tx-dropped`；双按前缀向焦点 guest 发送字面前缀字节；前缀 + `0`/`1..n` 对应 log-only 与配置中的通用 VM 名。
+  2. 4-VM 通用基线：console 场景为 `qemu-4vm-console`（`primacy` stub + `service`/`guest1`/`guest2` Linux），所有入口/配置/场景命名以 `scenarios.json` 为单一真值；不再保留 `m3-console.toml`、`make console`、`make test-console`。焦点列表、帮助与状态输出均从配置读取通用 VM 名。
+  3. escape 前缀可配置：默认 `0x01`（Ctrl-A），通过 `[hypervisor] console_escape` 或构建期 `CONSOLE_ESCAPE` 覆盖（`make run`/`make test` 入口支持，接受 `0x1d`、`Ctrl-]`、`^]` 等）；允许非打印控制字节，拒绝 `0x00`、可打印字节以及 CR/LF/TAB/退格/ESC/Ctrl-C/Ctrl-D/Ctrl-Q/Ctrl-S/Ctrl-Z；非法值在配置生成阶段报错并列出允许范围与示例。`console_help`、`unknown command`、`no such VM`、焦点与状态提示始终显示当前生效前缀名称；`Plan:`/启动日志打印实际前缀字节与按键名。
+  4. QEMU 兼容与退出：`make run SCENARIO=qemu-4vm-console` 使用可移植的 `-monitor stdio`；当前终端是 QEMU monitor，输入 `quit` 回车退出 QEMU，不再使用 `Ctrl-A x`/`Ctrl-C` 退出说法。QEMU mux escape 经 `-echr` 设为与 EL2 前缀不同的字节（默认 `0x1d`，EL2 前缀为 `0x1d` 时改用 `0x02`），EL2 前缀只从 `nc`/TCP console 通道消费，不会被 QEMU monitor 吞掉。CI 固定 QEMU 10.2.1、开发机 11.1.3；本机仅可用 11.1.3 的实测记录见批次 4 报告。
+  5. 连接方式：统一 `nc 127.0.0.1 4444`（`CONSOLE_PORT`/`--console-port` 覆盖端口），不再要求额外串口转发工具；终端行规程/回显问题可用 `stty raw -echo` 后 `nc`、结束再 `stty sane`，不回退安装串口工具。
+  6. 交互 tty 与日志：guest init 的交互 shell 取得控制终端（`setsid -c`/`cttyhack`），消除 `can't access tty; job control turned off` 并验证 Ctrl-C/作业控制；DTB bootargs 移除 `keep_bootcon`（保留 `earlycon`），测试断言每个 Linux VM 的 `Freeing unused kernel memory` 只出现一次（同一 printk 不重复）。
+  7. 测试与演化：`qemu-4vm-console` 与 `qemu-4vm-single-uart` 自动化参数化 escape，覆盖默认 `0x01` 与至少一个非默认值（如 `0x1d`）下的焦点、`p`、`?`、双前缀字面量、log-only 与输入透传；单 UART 目标形态见 ADR-016。`platform-trait-1.2.0` 仅追加带默认实现的 `console_output_dropped`，既有签名/语义不变。
+  8. 追加证据：`tools/test-console.py`、`tools/test-single-uart.py`、`tools/testlib.py`、`scenarios.json`、`crates/platform-qemu-virt/config/qemu-4vm-console.toml`、`crates/platform-qemu-virt/config/qemu-4vm-single-uart.toml`、`make test SCENARIO=qemu-4vm-console`、`make test SCENARIO=qemu-4vm-single-uart`、`docs/murus-refactor/run/04-report.md`。
+
+
+## ADR-016：物理 UART 目标形态与 QEMU 4-VM 通用基线（2026-12-26）
+
+- **状态**：已裁决（重构批次 4）
+- **背景**：QEMU 双 PL011 只是让 hypervisor 日志与 VM 控制台可同时观测的测试夹具，不应固化为架构模型。真板通常只有单物理 UART（甚至不引出），单通道必须同时承载 EL2/VM 带标签日志、输入 escape mux 与有界丢弃计数；同时 QEMU 各场景需要统一为 4-VM 通用基线，但核心与配置校验器不能因此收窄为固定数量/固定名称。
+- **决定**：
+  1. **QEMU 双串口只是夹具**：`qemu-4vm-console` 用 UART0 完整日志 + UART1 焦点控制台验证双通道语义；目标架构支持单物理 UART。
+  2. **单 UART 目标形态在 QEMU 上先验证**：新增 `qemu-4vm-single-uart`（单 chardev，`-monitor none`），EL2 日志与全部 VM 带 `[vmname]` 标签的日志在同一通道输出；输入 escape mux 使用可配置前缀（默认 Ctrl-A）；焦点只影响输入路由与焦点 VM 输出形态，不改变调度/绑定；焦点 VM 输出原始流，非焦点 VM 输出带标签行，控制消息带 `[murus-console]` 前缀，`log-only` 时全部带标签。
+  3. **输出非阻塞与有界**：单 UART 的 guest/控制输出先进入静态有界 TX 环（无堆分配），由 EL2 定时器路径调用平台 `console_read` 时非阻塞排空，不在 timer/调度路径忙等硬件 FIFO；环满丢弃并计数，`?`/状态显示 `tx-dropped`；guest RX 丢弃按 VM 显示 `rx-dropped`。
+  4. **实现边界**：单/双 UART 差异收敛在 `platform-qemu-virt` 接线层，核心 mux/焦点/日志状态机与配置解析保持与串口数量无关；`Platform` trait 仅按 `platform-trait-1.1.0` EVOLUTION 追加带默认实现的 `console_output_dropped`，冻结版本因此升为 `platform-trait-1.2.0`，既有签名/语义不变。
+  5. **QEMU 工作形态统一 4 VM**：所有 QEMU 配置/场景使用 `primacy`/`service`/`guest1`/`guest2` 4-VM 通用基线；但 `murus-hv-core`、`murus-config` 与校验器保留任意 VM 数量的通用能力（不同数量合法/非法夹具继续保留），4 只是 QEMU 夹具而非核心限制。
+  6. **真板生产化留 Phase 2**：每 VM 静态有界环形缓冲与时间戳、溢出丢弃计数、服务 VM 经 vsock/virtio-console 聚合落盘、安全 VM 日志采集不依赖服务 VM 存活、生产配置可禁用交互输入、物理 UART IP/时钟/波特率/pinmux 归 platform crate；本 ADR 只保留方向与约束，不提前实现。
+- **后果**：Phase 1 在 QEMU 上验证单 UART 共享通道、标签、escape、阻塞边界与有界丢弃，降低 Phase 2 真板首次验证风险；QEMU 双串口场景继续作为定位夹具。代价是平台层需维持单/双两种接线和 TX 环状态，测试需同时覆盖两种模式与至少两个 escape 前缀。
+- **备选**：继续只保留双 UART 场景（把单 UART 推迟到真板，风险后置，否决）；用服务 VM 用户态聚合所有日志（安全 VM 日志依赖服务 VM 存活，违反约束，否决）；为单 UART 在核心增加专用路径（破坏核心与串口数量无关原则，否决）。
+- **证据**：`crates/platform-qemu-virt/src/lib.rs`、`crates/platform-qemu-virt/src/uart.rs`、`crates/platform-qemu-virt/config/qemu-4vm-single-uart.toml`、`crates/platform-qemu-virt/config/qemu-4vm-console.toml`、`crates/hv-core/src/platform.rs`、`crates/hv-core/src/boot.rs`、`tools/test-single-uart.py`、`tools/test-console.py`、`tools/testlib.py`、`scenarios.json`、`make test SCENARIO=qemu-4vm-single-uart`、`make test SCENARIO=qemu-4vm-console`。

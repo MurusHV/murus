@@ -7,6 +7,15 @@
 
 ## [Unreleased]
 
+### Added / Changed (2026-12-22 重构批次 4：console 与单 UART)
+
+- 交互 console 统一为 4-VM 通用基线场景 `qemu-4vm-console`：UART0 完整日志（EL2 + 所有 VM 带标签，含焦点镜像），UART1 仅焦点 VM 原始流与 `[murus-console]` 控制消息；补齐 `p` 暂停/恢复、`log-only`、双前缀字面量、`?` 状态（各 VM `rx-dropped` + `tx-dropped`）与伪造标签拒绝的自动化断言。
+- `[hypervisor] console_escape` 正式化并支持构建期 `CONSOLE_ESCAPE` 覆盖（默认 `Ctrl-A`/`0x01`，接受 `0x1d`/`Ctrl-]`/`^]` 等）；允许非打印控制字节，拒绝 NUL/可打印/CR/LF/TAB/退格/ESC/Ctrl-C/Ctrl-D/Ctrl-Q/Ctrl-S/Ctrl-Z；`Plan:`/启动日志打印实际前缀；核心提示/帮助/错误文案使用当前前缀与通用 VM 名。
+- 交互连接统一 `nc 127.0.0.1 4444`（`CONSOLE_PORT` 覆盖），不再要求额外串口转发工具；`make run SCENARIO=qemu-4vm-console` 改用 `-monitor stdio` + `-echr`（与 EL2 前缀不同），当前终端 monitor 输入 `quit` 退出，删除不实的 `Ctrl-A x`/`Ctrl-C` 退出说明，并增加 monitor 启动/退出冒烟。
+- guest 交互 shell 取得控制终端（消除 `can't access tty` 并验证 Ctrl-C/作业控制）；DTB bootargs 移除 `keep_bootcon`（保留 `earlycon`），测试断言同一 printk 只出现一次。
+- 新增单物理 UART 目标形态场景 `qemu-4vm-single-uart`：单 chardev 承载 EL2/VM 带标签日志与输入 escape mux，焦点 VM 原始流、非焦点带标签行、`log-only` 全部带标签；新增静态有界 TX 环与非阻塞排空/丢弃计数；`platform-trait-1.2.0` 追加带默认实现的 `console_output_dropped`。双串口仅测试夹具，单 UART 目标形态见 ADR-016，QEMU 产品形态定位见 ADR-007 追加说明与 ADR-015 更正。
+- 文档/门禁：README、ADR-015/016/007、`architecture-freeze.md`、`platform-trait-freeze.md`、`phase1-audit.md`、`phase2-preflight.md`、`prompt-phase1.md`、NOTES 与需求追踪口径同步；证据与限制见 `docs/murus-refactor/run/04-report.md`。
+
 ### Added (Phase 1 收尾：交互 console 与 handoff 修复)
 
 - 交互式 Linux VM console：EL2 对 UART1 实现焦点/日志暂停 mux，platform trait 追加 `console_read`/`console_write`/`set_log_paused`/`set_console_focus`（`platform-trait-1.1.0`，全默认实现）；新增 `m3-console.toml`、`make console`、`make test-console` 与 guest 侧 shell 模式，`make run` 使用 QEMU 串口 mux 支持 `Ctrl-A x` 退出。见 ADR-015。

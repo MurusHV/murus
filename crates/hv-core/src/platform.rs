@@ -68,6 +68,14 @@ pub trait Platform {
     /// Platforms that do not implement a guest console mux ignore this.
     fn set_console_focus(&self, _focus: u8) {}
 
+    /// Counts bytes dropped from any bounded console output queue.
+    ///
+    /// The QEMU platform overrides this for the single-UART TX ring (ADR-016);
+    /// dual-UART platforms keep the zero default.
+    fn console_output_dropped(&self) -> u64 {
+        0
+    }
+
     /// Initializes the physical interrupt subsystem on CPU0 (GIC distributor,
     /// CPU0 redistributor) and the EL2 physical timer (CNTHP, 1 ms).
     ///

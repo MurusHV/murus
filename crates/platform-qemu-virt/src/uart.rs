@@ -30,6 +30,18 @@ impl SpinLock {
 static UART0_LOCK: SpinLock = SpinLock::new();
 static UART1_LOCK: SpinLock = SpinLock::new();
 
+/// Static bounded TX ring used by single-UART mode (ADR-016).
+///
+/// Guest output is enqueued here (never busy-waits for the hardware TX FIFO in
+/// the guest-MMIO/timer path) and drained opportunistically from the EL2 timer
+/// path. Overflow is counted, not allocated.
+const TX_RING_SIZE: usize = 4096;
+static mut TX_RING: [u8; TX_RING_SIZE] = [0; TX_RING_SIZE];
+static mut TX_HEAD: usize = 0;
+static mut TX_TAIL: usize = 0;
+static mut TX_COUNT: usize = 0;
+static mut TX_DROPPED: u64 = 0;
+
 fn lock_for(base: u64) -> &'static SpinLock {
     if base == UART1_BASE {
         &UART1_LOCK
@@ -179,6 +191,121 @@ pub fn log_unlock() {
 pub unsafe fn log_putc_locked(byte: u8) {
     // SAFETY: caller holds the UART0 lock.
     unsafe { putc_at_unlocked(UART_BASE, byte) };
+}
+
+/// Attempts one non-blocking TX write to `base`; returns false when TXFF is set.
+///
+/// # Safety
+/// `base` must be a valid PL011 MMIO region and the caller must serialize it.
+unsafe fn try_putc_at_unlocked(base: u64, byte: u8) -> bool {
+    let fr = (base as usize + UARTFR) as *const u32;
+    // SAFETY: caller guarantees `base` names a valid PL011 mapping.
+    if unsafe { core::ptr::read_volatile(fr) } & (1 << 5) != 0 {
+        return false;
+    }
+    // SAFETY: same contract; TXFF is clear so the TX FIFO accepts the byte.
+    unsafe { core::ptr::write_volatile((base as usize + UARTDR) as *mut u32, byte as u32) };
+    true
+}
+
+/// Acquires the UART0 transmit-ring lock for a multi-byte enqueue.
+pub fn tx_lock() {
+    UART0_LOCK.lock();
+}
+
+/// Releases the UART0 transmit-ring lock.
+pub fn tx_unlock() {
+    UART0_LOCK.unlock();
+}
+
+/// Enqueues one byte into the bounded TX ring while the caller holds [`tx_lock`].
+///
+/// Returns false (and counts a drop) when the ring is full.
+///
+/// # Safety
+/// The caller must hold [`tx_lock`].
+pub unsafe fn tx_putc_locked(byte: u8) -> bool {
+    unsafe {
+        if TX_COUNT >= TX_RING_SIZE {
+            TX_DROPPED = TX_DROPPED.wrapping_add(1);
+            return false;
+        }
+        let tail = TX_TAIL;
+        TX_RING[tail] = byte;
+        TX_TAIL = (tail + 1) % TX_RING_SIZE;
+        TX_COUNT += 1;
+        true
+    }
+}
+
+/// Enqueues a string into the TX ring, translating `\n` to `\r\n`.
+pub fn tx_puts(s: &str) {
+    UART0_LOCK.lock();
+    for &byte in s.as_bytes() {
+        if byte == b'\n' {
+            // SAFETY: caller holds the ring lock.
+            unsafe {
+                tx_putc_locked(b'\r');
+                tx_putc_locked(byte);
+            }
+        } else {
+            // SAFETY: caller holds the ring lock.
+            unsafe {
+                tx_putc_locked(byte);
+            }
+        }
+    }
+    UART0_LOCK.unlock();
+}
+
+/// Drains queued bytes to UART0 without blocking on the hardware TX FIFO.
+///
+/// Called from the EL2 timer path (via `Platform::console_read`) so guest
+/// output never busy-waits.
+pub fn drain_tx() {
+    UART0_LOCK.lock();
+    // SAFETY: the lock serializes the ring and the UART0 MMIO access.
+    unsafe {
+        while TX_COUNT != 0 {
+            let head = TX_HEAD;
+            if !try_putc_at_unlocked(UART_BASE, TX_RING[head]) {
+                break;
+            }
+            TX_HEAD = (head + 1) % TX_RING_SIZE;
+            TX_COUNT -= 1;
+        }
+    }
+    UART0_LOCK.unlock();
+}
+
+/// Returns the number of bytes dropped from the single-UART TX ring.
+pub fn tx_dropped() -> u64 {
+    UART0_LOCK.lock();
+    // SAFETY: the lock serializes the static counter.
+    let dropped = unsafe { TX_DROPPED };
+    UART0_LOCK.unlock();
+    dropped
+}
+
+/// Non-blocking read of one byte from the console backend.
+///
+/// `single_uart` selects UART0 (the only physical UART) instead of UART1.
+pub fn console_getc(single_uart: bool) -> Option<u8> {
+    let base = if single_uart { UART_BASE } else { UART1_BASE };
+    let lock = lock_for(base);
+    lock.lock();
+    // SAFETY: both bases are fixed PL011 MMIO mappings on QEMU virt.
+    let fr = unsafe { core::ptr::read_volatile((base as usize + UARTFR) as *const u32) };
+    let byte = if fr & (1 << 4) != 0 {
+        None
+    } else {
+        Some(unsafe {
+            // SAFETY: same mapping; UARTFR reported receive data available.
+            core::ptr::read_volatile((base as usize + UARTDR) as *const u32) as u8
+        })
+    };
+    lock.unlock();
+    byte
 }
 
 /// Blocks until the transmit FIFO of `base` has room, then writes one byte.

@@ -116,12 +116,11 @@ def cmd_precheck(args: argparse.Namespace) -> int:
 
 def _run_hypervisor(item: dict, action: str, debug: bool = False) -> int:
     kernel = tl.build_hypervisor(item, item.get("build_features", []))
-    data = tl.metadata()
     log_dir = tl.REPO / "target"
     log_dir.mkdir(parents=True, exist_ok=True)
     hv_uart_log = log_dir / "murus-hv-uart.log"
     vm_uart_log = log_dir / "murus-vm-uart.log"
-    port = data["console_port"]
+    port = tl.console_port()
     args = [
         tl.qemu(),
         "-M",
@@ -137,11 +136,9 @@ def _run_hypervisor(item: dict, action: str, debug: bool = False) -> int:
         "-display",
         "none",
     ]
-    if item["qemu_special_args"]:
-        for arg in item["qemu_special_args"]:
-            args.append(
-                arg.format(hv_uart_log=hv_uart_log, console_port=port, vm_uart_log=vm_uart_log)
-            )
+    special = tl.qemu_special_args(item, hv_uart_log, vm_uart_log, port)
+    if special:
+        args += special
     elif item.get("console") == "single":
         args += ["-monitor", "none", "-serial", "mon:stdio"]
     else:
@@ -151,9 +148,44 @@ def _run_hypervisor(item: dict, action: str, debug: bool = False) -> int:
     print(f"Plan action={action} scenario={item['scenario']}", flush=True)
     print("  exec:", " ".join(args), flush=True)
     if action == "run":
+        escape, escape_name, escape_source = tl.console_escape(item)
         print(
-            "Interactive QEMU: Ctrl-A x quits. VM UART output goes to "
-            f"{vm_uart_log}; guest console port is 127.0.0.1:{port}.",
+            f"Interactive console: connect with `nc 127.0.0.1 {port}` "
+            f"(override port with CONSOLE_PORT or --console-port).",
+            flush=True,
+        )
+        print(
+            f"EL2 console prefix: {escape_name} (0x{escape:02x}); source: "
+            f"{escape_source}",
+            flush=True,
+        )
+        if escape_source == "CONSOLE_ESCAPE":
+            print(
+                "  CONSOLE_ESCAPE is compiled into the hypervisor; this run "
+                "rebuilds it with the configured prefix.",
+                flush=True,
+            )
+        if item.get("console") == "dual":
+            print(
+                "QEMU monitor is attached to this terminal's stdin/stdout and is "
+                "a different channel from the guest console: type `quit` in the "
+                "monitor to exit QEMU. QEMU's mux escape is disabled/diverted "
+                f"with -echr {tl.qemu_echr(escape)} so it cannot equal the EL2 "
+                f"prefix {escape_name}; the EL2 prefix is consumed from the "
+                "nc/TCP console, not from the monitor.",
+                flush=True,
+            )
+        else:
+            print(
+                "QEMU monitor is disabled (-monitor none); the single UART "
+                "carries EL2 logs, tagged VM logs and the console mux.",
+                flush=True,
+            )
+        print(
+            f"Hypervisor/VM log output: {hv_uart_log}"
+            + (f"; shared single-UART console is also on nc 127.0.0.1 {port}."
+               if item.get("console") == "single" else
+               f"; focused VM raw output: nc 127.0.0.1 {port}."),
             flush=True,
         )
     try:
@@ -223,12 +255,20 @@ def main() -> int:
         p.add_argument("name", nargs="?")
         if name == "plan":
             p.add_argument("--action", default="test", choices=["run", "test", "debug"])
+        if name == "plan":
+            p.add_argument("--console-port", type=int)
         p.set_defaults(func=func)
     for name, func in (("run", cmd_run), ("test", cmd_test), ("debug", cmd_debug)):
         p = sub.add_parser(name)
         p.add_argument("name", nargs="?")
+        p.add_argument("--console-port", type=int)
         p.set_defaults(func=func)
     args = parser.parse_args()
+    port = getattr(args, "console_port", None)
+    if port is not None:
+        if not 1 <= port <= 65535:
+            parser.error("--console-port must be in 1..=65535")
+        os.environ["CONSOLE_PORT"] = str(port)
     return args.func(args)
 
 

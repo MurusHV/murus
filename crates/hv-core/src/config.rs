@@ -361,6 +361,52 @@ pub struct BootGroup {
     pub members: &'static [u8],
 }
 
+/// Default serial-console mux escape prefix byte (Ctrl-A).
+pub const CONSOLE_ESCAPE_DEFAULT: u8 = 0x01;
+
+/// Returns the human-readable key name of a console escape prefix byte.
+///
+/// `hv-core` uses this for console prompts so user-facing text always reflects
+/// the configured prefix instead of a hard-coded key name.
+pub const fn console_escape_name(byte: u8) -> &'static str {
+    match byte {
+        0x01 => "Ctrl-A",
+        0x02 => "Ctrl-B",
+        0x03 => "Ctrl-C",
+        0x04 => "Ctrl-D",
+        0x05 => "Ctrl-E",
+        0x06 => "Ctrl-F",
+        0x07 => "Ctrl-G",
+        0x08 => "Ctrl-H",
+        0x09 => "Ctrl-I",
+        0x0a => "Ctrl-J",
+        0x0b => "Ctrl-K",
+        0x0c => "Ctrl-L",
+        0x0d => "Ctrl-M",
+        0x0e => "Ctrl-N",
+        0x0f => "Ctrl-O",
+        0x10 => "Ctrl-P",
+        0x11 => "Ctrl-Q",
+        0x12 => "Ctrl-R",
+        0x13 => "Ctrl-S",
+        0x14 => "Ctrl-T",
+        0x15 => "Ctrl-U",
+        0x16 => "Ctrl-V",
+        0x17 => "Ctrl-W",
+        0x18 => "Ctrl-X",
+        0x19 => "Ctrl-Y",
+        0x1a => "Ctrl-Z",
+        0x1b => "ESC",
+        0x1c => "Ctrl-\\",
+        0x1d => "Ctrl-]",
+        0x1e => "Ctrl-^",
+        0x1f => "Ctrl-_",
+        0x00 => "NUL",
+        0x7f => "DEL",
+        _ => "Ctrl-?",
+    }
+}
+
 /// Complete generated configuration.
 #[derive(Debug, Clone, Copy)]
 pub struct Config {
@@ -393,6 +439,10 @@ pub struct Config {
     /// the QEMU UART1 mux (`murus.console=shell`). Production configs leave
     /// this false; it does not change the test output format.
     pub console_shell: bool,
+    /// When true, the hypervisor uses a single physical UART backend for both
+    /// EL2 logs and the interactive console mux (the ADR-016 target shape).
+    /// Dual-UART boards keep this false.
+    pub single_uart: bool,
     /// VMs.
     pub vms: &'static [VmConfig],
     /// Interrupt routes.
@@ -1416,6 +1466,7 @@ mod tests {
             tdm_measure: false,
             console_escape: 0x01,
             console_shell: false,
+            single_uart: false,
             vms: &[],
             irq_routes: &[],
             virtio: &[],

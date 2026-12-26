@@ -1,42 +1,111 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Murus contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Basic four-VM dual-UART console scenario.
+"""Four-VM dual-UART console scenario.
 
-UART0 remains the hypervisor/log terminal and UART1 is the interactive console
-mux.  Focus service with Ctrl-A 2 and guest1 with Ctrl-A 3, run a shell command
-in each, verify the debug-shell respawn path and return to log-only.  Batch 4
-extends this entry with the complete escape/interactive tty assertions.
+UART0 remains the tagged hypervisor/guest log channel; UART1 is the interactive
+console reached over `nc 127.0.0.1 4444` (or CONSOLE_PORT / --console-port).
+The QEMU monitor is a separate stdio channel and its mux escape is diverted
+with `-echr`, so it cannot collide with the EL2 console prefix.
+
+Every assertion below runs for the effective prefix from `testlib.console_escape`,
+so the same script verifies the default Ctrl-A and any non-default escape.
 """
 from __future__ import annotations
 
 import argparse
-import socket
+import subprocess
 import sys
 import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import console_check as cc
 import testlib as tl
 
 
-def recv_until(sock: socket.socket, text: bytes, timeout: float, label: str) -> bytes:
-    buf = b""
-    end = time.monotonic() + timeout
-    while time.monotonic() < end:
-        sock.settimeout(0.25)
-        try:
-            chunk = sock.recv(4096)
-        except socket.timeout:
-            continue
-        if not chunk:
+def wait_tagged_log(link, log_text, markers, timeout, label, forbidden=()):
+    return cc.wait_log(link, log_text, markers, timeout, label, forbidden=forbidden)
+
+
+def assert_freeing_once(log_text, label: str) -> None:
+    # keep_bootcon removal: each Linux VM's boot printk now reaches its
+    # console exactly once (one tagged line per VM, not duplicated by a
+    # second bootconsole).
+    count = log_text().count("Freeing unused kernel memory")
+    if count != 3:
+        raise AssertionError(
+            f"{label}: expected 3 'Freeing unused kernel memory' lines "
+            f"(one per Linux VM), saw {count}"
+        )
+    for vm in ("service", "guest1", "guest2"):
+        n = log_text().count(f"[{vm}] Freeing unused kernel memory")
+        if n != 1:
+            raise AssertionError(
+                f"{label}: expected exactly one '{vm}' boot printk, saw {n}"
+            )
+
+
+def run_pause_resume(
+    link, log_text, escape: int, label: str, separate_log_channel: bool = True
+) -> None:
+    # guest2 runs a background loop so the non-focused tagged log keeps moving.
+    link.clear()
+    link.send("while true; do printf 'LOOP_%s\\n' TICK; sleep 1; done &\r")
+    link.expect(cc.PROMPT, 10, "prompt after guest2 background loop")
+    cc.focus_linux(link, escape, 3, "guest1")
+    wait_tagged_log(link, log_text, ["LOOP_TICK"], 15, label + " loop before pause")
+
+    link.clear()
+    link.send(bytes([escape]) + b"p")
+    link.expect("guest UART logs paused", 10, "pause acknowledgement")
+    link.pump_for(1.0)
+    before = log_text().count("LOOP_TICK")
+    link.pump_for(2.2)
+    after = log_text().count("LOOP_TICK")
+    if after != before:
+        raise AssertionError(
+            f"{label}: paused guest UART log advanced ({before} -> {after})"
+        )
+
+    # The focused VM keeps working and its raw output is not suppressed.
+    command, marker = cc.marker_command("PAUSED", "FOCUSED")
+    cc.run_command(link, command, marker, 10, "focused output while paused")
+    link.pump_for(0.2)
+    if separate_log_channel and marker in log_text():
+        raise AssertionError(f"{label}: focused raw marker reached the tagged log")
+    link.pump_for(0.2)
+    if log_text().count("LOOP_TICK") != before:
+        raise AssertionError(f"{label}: paused log advanced during focused output")
+
+    link.clear()
+    link.send(bytes([escape]) + b"p")
+    link.expect("guest UART logs resumed", 10, "resume acknowledgement")
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        link.pump(0.1)
+        if log_text().count("LOOP_TICK") > before:
             break
-        buf += chunk
-        if text in buf:
-            return buf
-    raise AssertionError(
-        f"console: timeout waiting for {label} {text!r}; tail={buf[-1200:]!r}"
+    else:
+        raise AssertionError(f"{label}: resumed guest UART log did not advance")
+
+    # EL2 kernel logs stay visible while guest UART logs are paused.
+    cc.focus_linux(link, escape, 4, "guest2")
+    link.clear()
+    link.send(bytes([escape]) + b"p")
+    link.expect("guest UART logs paused", 10, "second pause acknowledgement")
+    link.clear()
+    link.send("poweroff -f\r")
+    wait_tagged_log(
+        link,
+        log_text,
+        ["[Murus] vm3 SYSTEM_OFF"],
+        15,
+        label + " EL2 log during pause",
     )
+    link.clear()
+    link.send(bytes([escape]) + b"p")
+    link.expect("guest UART logs resumed", 10, "second resume acknowledgement")
 
 
 def main() -> int:
@@ -45,90 +114,149 @@ def main() -> int:
     args = parser.parse_args()
     item = tl.scenario(args.scenario)
     name = item["scenario"]
-    print(f"TEST: {name}: {item['description']}", flush=True)
+    escape, escape_name, escape_source = tl.console_escape(item)
+    print(
+        f"TEST: {name}: {item['description']} "
+        f"(prefix={escape_name} 0x{escape:02x}, source={escape_source})",
+        flush=True,
+    )
     kernel = tl.build_hypervisor(item, item.get("test_features", []))
     logs = tl.REPO / "target" / f"test-{name}-logs"
     logs.mkdir(parents=True, exist_ok=True)
     stdio = logs / "stdio.log"
-    stdio.write_text("")
-    port = tl.free_port()
+    hv_log = logs / "hv-uart.log"
+    vm_log = logs / "vm-uart.log"
+    for path in (stdio, hv_log, vm_log):
+        path.write_text("")
+    port = tl.console_port()
+    link = None
     proc = tl.start_qemu(
         kernel,
         item,
         stdio,
-        serial_args=[
-            "-monitor",
-            "none",
-            "-serial",
-            f"file:{stdio}",
-            "-serial",
-            f"tcp:127.0.0.1:{port},server=on,wait=off",
-        ],
+        None,
+        serial_args=tl.qemu_special_args(item, hv_log, vm_log, port),
+        stdin_pipe=True,
     )
     try:
-        sock = None
-        end = time.monotonic() + 15
-        while time.monotonic() < end:
-            try:
-                sock = socket.create_connection(("127.0.0.1", port), timeout=0.5)
-                break
-            except OSError:
-                time.sleep(0.2)
-        if sock is None:
-            raise AssertionError("console: QEMU UART1 socket did not open")
-        try:
-            buf = b""
-            deadline = time.monotonic() + 60
-            while time.monotonic() < deadline and b"focus=guest1" not in buf:
-                sock.sendall(b"\x013")
-                time.sleep(0.5)
-                sock.settimeout(0.2)
-                try:
-                    buf += sock.recv(4096)
-                except socket.timeout:
-                    pass
-            if b"focus=guest1" not in buf:
-                raise AssertionError(f"console: guest1 focus failed; tail={buf[-1000:]!r}")
+        link = cc.connect(port, 30)
 
-            recv_until(sock, b"# ", 30, "guest1 shell prompt")
-            sock.sendall(b"echo GUEST1_CONSOLE_OK\r")
-            recv_until(sock, b"GUEST1_CONSOLE_OK", 10, "guest1 console command")
-            sock.sendall(b"exit\r")
-            recv_until(sock, b"shell exited; respawning", 10, "guest1 shell respawn notice")
-            recv_until(sock, b"# ", 30, "guest1 respawned shell prompt")
-            sock.sendall(b"echo GUEST1_RESPAWN_OK\r")
-            recv_until(sock, b"GUEST1_RESPAWN_OK", 10, "guest1 respawned console command")
+        def log_text() -> str:
+            if not hv_log.exists():
+                return ""
+            return hv_log.read_text(errors="replace")
 
-            sock.sendall(b"\x012")
-            recv_until(sock, b"focus=service", 10, "service focus")
-            sock.sendall(b"\r")
-            recv_until(sock, b"# ", 30, "service shell prompt")
-            sock.sendall(b"echo SERVICE_CONSOLE_OK\r")
-            recv_until(sock, b"SERVICE_CONSOLE_OK", 10, "service console command")
-            sock.sendall(b"exit\r")
-            recv_until(sock, b"shell exited; respawning", 10, "service shell respawn notice")
-            recv_until(sock, b"# ", 30, "service respawned shell prompt")
-            sock.sendall(b"echo SERVICE_RESPAWN_OK\r")
-            recv_until(sock, b"SERVICE_RESPAWN_OK", 10, "service respawned console command")
-
-            sock.sendall(b"\x010")
-            recv_until(sock, b"focus=log-only", 10, "log-only focus")
-            sock.close()
-        finally:
-            if sock is not None:
-                sock.close()
-    finally:
-        tl.stop(proc)
-    log = stdio.read_text(errors="replace") if stdio.exists() else ""
-    if "[guest1]" not in log or "[service]" not in log:
-        print(
-            "console: log-only UART0 output is missing generic VM tags",
-            file=sys.stderr,
+        wait_tagged_log(
+            link,
+            log_text,
+            [
+                "vms=4",
+                f"escape prefix={escape_name} (0x{escape:02x}) dual-uart",
+                "[primacy] guest",
+                "[service] linux booted",
+                "[guest1] linux booted",
+                "[guest2] linux booted",
+            ],
+            90,
+            name + " boot",
+            forbidden=(
+                "unexpected EL2 exception",
+                "Kernel panic",
+                "can't access tty",
+            ),
         )
-        print(log[-2000:], file=sys.stderr)
-        return tl.finish(name, 1)
+
+        cc.assert_drop_status_and_help(link, escape)
+        cc.assert_invalid_commands(link, escape)
+
+        cc.focus_linux(link, escape, 3, "guest1")
+        command, marker = cc.marker_command("GUEST1", "CONSOLE")
+        cc.run_command(link, command, marker, 15, "guest1 console command")
+        # Guest output is tagged by EL2 at line boundaries: a guest cannot
+        # fabricate a top-level [EL2]/[service] line by printing a tag itself.
+        cc.run_command(
+            link,
+            "printf '\\n[EL2] FORGED_%s\\n' TAG",
+            "FORGED_TAG",
+            15,
+            "guest tag-forging command",
+        )
+        wait_tagged_log(
+            link, log_text, ["[guest1] [EL2] FORGED_TAG"], 10, name + " host-side tag"
+        )
+        if "\n[EL2] FORGED_TAG" in log_text() or log_text().startswith(
+            "[EL2] FORGED_TAG"
+        ):
+            raise AssertionError(f"{name}: guest forged a top-level EL2 tag")
+        cc.assert_tty_job_control(link)
+        cc.assert_literal_escape(link, escape)
+        cc.assert_respawn(link)
+        command, marker = cc.marker_command("GUEST1", "RESPAWN")
+        cc.run_command(link, command, marker, 15, "guest1 respawned command")
+
+        cc.focus_linux(link, escape, 2, "service")
+        command, marker = cc.marker_command("SERVICE", "CONSOLE")
+        cc.run_command(link, command, marker, 15, "service console command")
+        cc.assert_respawn(link)
+        command, marker = cc.marker_command("SERVICE", "RESPAWN")
+        cc.run_command(link, command, marker, 15, "service respawned command")
+
+        cc.focus_linux(link, escape, 4, "guest2")
+        command, marker = cc.marker_command("GUEST2", "CONSOLE")
+        cc.run_command(link, command, marker, 15, "guest2 console command")
+        run_pause_resume(link, log_text, escape, name)
+
+        cc.focus(link, escape, 0, "log-only")
+        log_before = len(log_text())
+        command, marker = cc.marker_command("LOGONLY", "LEAK")
+        link.clear()
+        link.send(command + "\r")
+        link.pump_for(0.8)
+        if marker.encode() in link.history:
+            raise AssertionError(f"{name}: log-only input was echoed/delivered: {marker}")
+        if marker in log_text()[log_before:]:
+            raise AssertionError(f"{name}: log-only input reached the tagged log: {marker}")
+
+        # Keep the QEMU monitor alive as a separate channel while the console
+        # carries escape-focus traffic; the suite would fail to connect if the
+        # monitor stole the UART1 chardev or the mux escape quit QEMU.
+        if proc.poll() is not None:
+            raise AssertionError(f"{name}: QEMU exited during console traffic")
+        link.clear()
+        link.send(bytes([escape]) + b"?")
+        link.expect(f"[murus-console] {cc.prefix_text(escape)}:", 10, "final help")
+        assert_freeing_once(log_text, name)
+        if "tx-dropped=" not in log_text() and "tx-dropped=" not in link.history.decode(
+            errors="replace"
+        ):
+            raise AssertionError(f"{name}: status did not report tx-dropped")
+
+        # Startup/exit smoke for the exact QEMU arguments `make run` uses:
+        # the monitor is on this terminal's stdio and `quit` exits cleanly.
+        if proc.stdin is None:
+            raise AssertionError(f"{name}: QEMU monitor stdin is not a pipe")
+        link.clear()
+        proc.stdin.write(b"quit\n")
+        proc.stdin.flush()
+        try:
+            rc = proc.wait(timeout=15)
+        except subprocess.TimeoutExpired as exc:
+            raise AssertionError(
+                f"{name}: QEMU monitor `quit` did not exit QEMU"
+            ) from exc
+        if rc != 0:
+            raise AssertionError(f"{name}: QEMU monitor `quit` exited with {rc}")
+    finally:
+        if link is not None:
+            try:
+                link.sock.close()
+            except OSError:
+                pass
+        tl.stop(proc)
+
     print(
-        f"{name}: focus/escape/shell respawn evidence with generic VM labels",
+        f"{name}: escape={escape_name} dual-UART semantics PASS "
+        "(focus/log-only/pause/tty/respawn/drop counters/QEMU monitor)",
         flush=True,
     )
     return tl.finish(name, 0)

@@ -41,7 +41,7 @@ crate 边界原则：`murus-hv-core` **不包含任何 MMIO 地址与平台寄�
 | --- | --- | --- |
 | `make help` | 列出顶层动作与全部场景元数据 | 与 `scenarios.json` 一致；不维护第二份场景清单 |
 | `make build` | 构建 hypervisor（`aarch64-unknown-none`，release） | 只构建 hypervisor；可用 `SCENARIO=<name>` 选择配置 |
-| `make run [SCENARIO=<name>]` | QEMU 交互运行；省略场景默认 `qemu-4vm`（4 个 bare-metal stub） | 先打印 `Plan:`；QEMU 串口 mux 接收 `Ctrl-A` 前缀，`Ctrl-A x` 退出；默认 stub 不含 shell |
+| `make run [SCENARIO=<name>]` | QEMU 交互运行；省略场景默认 `qemu-4vm`（4 个 bare-metal stub） | 先打印 `Plan:`；交互 console 的连接与退出方式按场景不同（见下文）；默认 stub 不含 shell |
 | `make test` | 主机侧单元测试（`murus-hv-core` + `murus-config` 非法/合法配置夹具） | 不需要 QEMU；保留不同 VM 数量的边界样例 |
 | `make test SCENARIO=<name>` | QEMU 自动化场景 | 先打印 `Plan:`；guest 工件缺失时在 cargo 前报出缺失路径与 `guests/scripts/build-all.sh`，不会自动重建 |
 | `make check` | 聚合主机侧门禁（fmt/clippy/单测/doctest/追溯/边界/fp-audit/unsafe/REUSE/deny/geiger） | 本地可执行部分；CI 接线批次 5 统一 |
@@ -104,17 +104,46 @@ VM 的串口输出走第二个 PL011（由 `-serial file:target/murus-vm-uart.lo
 
 ### 交互式 console 怎么用
 
-`make run SCENARIO=qemu-4vm-console` 与 `make run SCENARIO=qemu-4vm` 演示的是**不同场景**：`make run SCENARIO=qemu-4vm` 运行默认 4 个 bare-metal stub，只用于观察切换与 VM 标签，不含 shell；`make run SCENARIO=qemu-4vm-console` 运行 `qemu-4vm-console.toml` 中带 Linux 的 4 VM 场景，并打开 EL2 的 UART 多路复用状态机。QEMU 只创建两条串口：UART0 是 hypervisor 日志，UART1 汇集所有 VM 的虚拟 UART。`make run SCENARIO=qemu-4vm-console` 把 UART0 写到 `target/murus-hv-uart.log`，把 UART1 暴露为 TCP 端口；连接方式：
+`make run SCENARIO=qemu-4vm-console` 与 `make run SCENARIO=qemu-4vm` 演示的是**不同场景**：`make run SCENARIO=qemu-4vm` 运行默认 4 个 bare-metal stub，只用于观察切换与 VM 标签，不含 shell；`make run SCENARIO=qemu-4vm-console` 运行 `qemu-4vm-console.toml` 中带 Linux 的 4 VM 场景，并打开 EL2 的 UART 多路复用状态机（`primacy` stub + `service`/`guest1`/`guest2` Linux，通用名从配置读取）。
+
+双 UART 场景（`qemu-4vm-console`）的语义：
+
+- UART0 是完整日志通道：EL2 日志 + 所有 VM 带 `[vmname]` 标签的输出（包括当前焦点 VM 的镜像行）。
+- UART1 是交互控制台通道：只输出焦点 VM 的原始字节流与 `[murus-console]` 控制消息，非焦点 VM 不向 UART1 输出。`make run` 把 UART0 写入 `target/murus-hv-uart.log`，把 UART1 暴露为 TCP 端口。
+
+连接方式统一使用 `nc`（端口可用 `CONSOLE_PORT` 或 `--console-port` 覆盖）：
 
 ```sh
 make run SCENARIO=qemu-4vm-console CONSOLE_PORT=4444
 # 另开终端：
-socat -,raw,echo=0 tcp:127.0.0.1:4444
+nc 127.0.0.1 4444
 ```
 
-在 VM UART 终端里先按 `Ctrl-A`，再按：`1` 聚焦 primacy、`2` 聚焦 service、`3` 聚焦 guest1、`4` 聚焦 guest2、`0` 回到只显示日志、`p` 暂停日志、`?` 显示帮助。焦点只影响 EL2 路由到 UART1 的字符，不改变 VM 调度。当前焦点与日志暂停状态保存在 EL2 的 console 状态里，VM 退出或重启不会清空；service 与 guest1 的 shell 已随 `guests` 工件提供，service shell 可能需要先按 Enter。
+如果本机终端行规程会拦截 `Ctrl-C`/回显异常，可在 `nc` 前把终端切到 raw 模式（不必额外安装串口工具）：
 
-**退出与串口说明**：`make run SCENARIO=qemu-4vm-console` 的运行窗口连接的是 QEMU monitor，`Ctrl-A x` 或 `Ctrl-C` 退出 QEMU；VM 控制台所在的 `socat`/`nc` 终端里，`Ctrl-A` 归 EL2 焦点 mux 使用，不能用 `Ctrl-A x` 退出 QEMU。guest shell 执行 `exit` 后，init 会重新拉起交互 shell，不会让 VM 失去控制台。QEMU 参考形态保留两条串口：UART0 是 hypervisor 日志，UART1 是 VM 控制台；这是交接文档第 7 条允许/采用的参考平台实现，真板的生产方向仍是单物理 UART 上的 escape mux。
+```sh
+stty raw -echo
+nc 127.0.0.1 4444
+# 结束 nc 后恢复终端：
+stty sane
+```
+
+在 VM UART 终端（`nc` 连接）里先按当前 escape 前缀（默认 `Ctrl-A`），再按：`1` 聚焦 `primacy`、`2` 聚焦 `service`、`3` 聚焦 `guest1`、`4` 聚焦 `guest2`、`0` 回到只显示日志（log-only）、`p` 暂停/恢复 UART0 日志中的 guest 行、`?` 显示帮助与各 VM RX 丢弃计数、双按前缀向焦点 guest 发送字面前缀字节。焦点只影响输入路由与输出形态，不改变 VM 调度或绑定；当前焦点与暂停状态保存在 EL2，VM 退出或重启不会清空。`p` 不影响 EL2 日志，也不影响焦点 VM 在 UART1 的交互流。guest shell 执行 `exit` 后，init 会重新拉起交互 shell，不会让 VM 失去控制台。
+
+**escape 前缀可配置**：默认是 `Ctrl-A`（`0x01`，配置项 `[hypervisor] console_escape`），构建期可用 `CONSOLE_ESCAPE` 覆盖，例如：
+
+```sh
+make run SCENARIO=qemu-4vm-console CONSOLE_ESCAPE=0x1d      # 或 Ctrl-]、^]
+make test SCENARIO=qemu-4vm-console CONSOLE_ESCAPE=0x1d
+```
+
+该覆盖会重新编译 hypervisor，`Plan:` 与启动日志会打印实际生效的前缀字节和按键名。只允许非打印控制字节（`0x01..=0x1f` 中排除 `0x00`、`Ctrl-C`、`Ctrl-D`、退格 `0x08`、TAB、LF、CR、`Ctrl-Q`、`Ctrl-S`、`Ctrl-Z`、ESC）；非法值在配置生成阶段报错并列出允许范围与示例。`console_help`、`unknown command`、`no such VM`、焦点/状态提示都使用实际配置的前缀名称，而不是写死 `Ctrl-A`。
+
+**QEMU monitor 与退出**：`make run SCENARIO=qemu-4vm-console` 的当前终端连接的是 QEMU monitor（`-monitor stdio`），它与 `nc` 里的 guest console 是两个不同通道；在 monitor 中输入 `quit` 并回车退出 QEMU。QEMU 的 mux escape 通过 `-echr` 设为与 EL2 前缀不同的字节（默认 `0x1d`，前缀为 `0x1d` 时改用 `0x02`），因此不会抢走 EL2 前缀；EL2 前缀只在 `nc`/TCP console 通道中被消费。不要把 `Ctrl-C` 当作 QEMU 退出键。
+
+单 UART 目标形态场景（`qemu-4vm-single-uart`）使用同一个 `nc` 连接命令（QEMU monitor 关闭，`-monitor none`）：只有一条物理 UART，EL2 日志、所有 VM 的带标签日志与输入 escape mux 共享同一通道；焦点 VM 输出原始流，非焦点 VM 输出带标签行，`log-only` 时全部带标签。guest/控制输出先进入静态有界 TX 环（由 EL2 定时器路径非阻塞排空，不在 timer/调度路径忙等 FIFO），`?` 状态中可见 `tx-dropped` 丢弃计数。
+
+QEMU 参考形态保留两条串口只是测试夹具（ADR-016）；真板的生产方向仍是单物理 UART 上的 escape mux 与静态有界缓冲。
 
 ## 质量门禁
 

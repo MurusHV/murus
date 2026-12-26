@@ -156,7 +156,7 @@ static mut CONSOLE_FOCUS: u8 = 0;
 /// Escape-prefix state: 0 idle, 1 prefix seen.
 static mut CONSOLE_ESCAPE_STATE: u8 = 0;
 static mut CONSOLE_PAUSED: bool = false;
-static mut CONSOLE_DROPPED: u64 = 0;
+static mut CONSOLE_DROPPED: [u64; MAX_VMS] = [0; MAX_VMS];
 static CONSOLE_LOCK: AtomicBool = AtomicBool::new(false);
 
 fn console_lock() {
@@ -174,7 +174,7 @@ fn console_unlock() {
 unsafe fn console_rx_push_locked(vm: usize, byte: u8) {
     unsafe {
         if CONSOLE_RX_COUNT[vm] >= CONSOLE_RX_SIZE {
-            CONSOLE_DROPPED = CONSOLE_DROPPED.wrapping_add(1);
+            CONSOLE_DROPPED[vm] = CONSOLE_DROPPED[vm].wrapping_add(1);
             return;
         }
         let tail = CONSOLE_RX_TAIL[vm];
@@ -182,6 +182,57 @@ unsafe fn console_rx_push_locked(vm: usize, byte: u8) {
         CONSOLE_RX_TAIL[vm] = (tail + 1) % CONSOLE_RX_SIZE;
         CONSOLE_RX_COUNT[vm] += 1;
     }
+}
+
+/// Writes a decimal number to the interactive console without allocating.
+fn console_write_dec(p: &dyn Platform, mut value: u64) {
+    const DIGITS: [&str; 10] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
+    if value == 0 {
+        p.console_write("0");
+        return;
+    }
+    let mut buf = [0u8; 20];
+    let mut i = buf.len();
+    while value > 0 {
+        i -= 1;
+        buf[i] = (value % 10) as u8;
+        value /= 10;
+    }
+    while i < buf.len() {
+        p.console_write(DIGITS[buf[i] as usize]);
+        i += 1;
+    }
+}
+
+/// Writes a two-digit lowercase hex byte to the interactive console.
+fn console_write_byte_hex(p: &dyn Platform, byte: u8) {
+    const HEX: [&str; 16] = [
+        "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f",
+    ];
+    p.console_write(HEX[(byte >> 4) as usize]);
+    p.console_write(HEX[(byte & 0x0f) as usize]);
+}
+
+/// Writes `prefix=<key name> (0x<byte>)` to the boot/log UART.
+fn log_console_prefix(p: &dyn Platform) {
+    const HEX: [u8; 16] = *b"0123456789abcdef";
+    let escape = p.config().console_escape;
+    p.puts("prefix=");
+    p.puts(crate::config::console_escape_name(escape));
+    p.puts(" (0x");
+    p.putc(HEX[(escape >> 4) as usize]);
+    p.putc(HEX[(escape & 0x0f) as usize]);
+    p.puts(")");
+}
+
+/// Writes `prefix=<key name> (0x<byte>)` for the currently configured prefix.
+fn console_write_prefix(p: &dyn Platform) {
+    let escape = p.config().console_escape;
+    p.console_write("prefix=");
+    p.console_write(crate::config::console_escape_name(escape));
+    p.console_write(" (0x");
+    console_write_byte_hex(p, escape);
+    p.console_write(")");
 }
 
 fn console_focus_message(p: &dyn Platform, focus: u8) {
@@ -193,11 +244,40 @@ fn console_focus_message(p: &dyn Platform, focus: u8) {
     } else {
         p.console_write("invalid");
     }
+    p.console_write(" ");
+    console_write_prefix(p);
+    p.console_write("\n");
+}
+
+/// Prints per-VM RX drop counters and the single-UART TX ring drop counter.
+fn console_status(p: &dyn Platform) {
+    for (index, vm) in p.config().vms.iter().enumerate() {
+        p.console_write("[murus-console] rx-dropped ");
+        p.console_write(vm.name);
+        p.console_write("=");
+        // SAFETY: config validation bounds `vms.len()` to MAX_VMS, the array
+        // length, and this function runs on the boot CPU.
+        console_write_dec(p, unsafe { CONSOLE_DROPPED[index] });
+        p.console_write("\n");
+    }
+    p.console_write("[murus-console] tx-dropped=");
+    console_write_dec(p, p.console_output_dropped());
     p.console_write("\n");
 }
 
 fn console_help(p: &dyn Platform) {
-    p.console_write("[murus-console] Ctrl-A 0=log-only  1..n=focus VM  p=pause guest UART logs  ?=help  Ctrl-A Ctrl-A=literal prefix\n");
+    let escape = p.config().console_escape;
+    let name = crate::config::console_escape_name(escape);
+    p.console_write("[murus-console] ");
+    console_write_prefix(p);
+    p.console_write(": ");
+    p.console_write(name);
+    p.console_write(" 0=log-only  1..n=focus VM  p=pause guest UART logs  ?=help  ");
+    p.console_write(name);
+    p.console_write(" ");
+    p.console_write(name);
+    p.console_write("=literal prefix\n");
+    console_status(p);
 }
 
 /// Route one byte from the host console. Caller holds `CONSOLE_LOCK`.
@@ -206,6 +286,7 @@ fn console_help(p: &dyn Platform) {
 unsafe fn console_feed_locked(p: &dyn Platform, byte: u8) {
     unsafe {
         let escape = p.config().console_escape;
+        let name = crate::config::console_escape_name(escape);
         let vm_count = p.config().vms.len() as u8;
         if CONSOLE_ESCAPE_STATE != 0 {
             CONSOLE_ESCAPE_STATE = 0;
@@ -224,7 +305,9 @@ unsafe fn console_feed_locked(p: &dyn Platform, byte: u8) {
                     p.set_console_focus(CONSOLE_FOCUS);
                     console_focus_message(p, CONSOLE_FOCUS);
                 } else {
-                    p.console_write("[murus-console] no such VM; press Ctrl-A ?\n");
+                    p.console_write("[murus-console] no such VM; press ");
+                    p.console_write(name);
+                    p.console_write(" ?\n");
                 }
             } else if byte == b'p' {
                 CONSOLE_PAUSED = !CONSOLE_PAUSED;
@@ -237,7 +320,9 @@ unsafe fn console_feed_locked(p: &dyn Platform, byte: u8) {
             } else if byte == b'?' {
                 console_help(p);
             } else {
-                p.console_write("[murus-console] unknown command; press Ctrl-A ?\n");
+                p.console_write("[murus-console] unknown command; press ");
+                p.console_write(name);
+                p.console_write(" ?\n");
             }
             return;
         }
@@ -657,6 +742,15 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
     platform.puts(" smp=");
     platform.putc(if config.smp { b'1' } else { b'0' });
     platform.putc(b'\n');
+    if config.console_shell || config.single_uart {
+        platform.puts("[murus-console] escape ");
+        log_console_prefix(platform);
+        platform.puts(if config.single_uart {
+            " single-uart\n"
+        } else {
+            " dual-uart\n"
+        });
+    }
 
     // Initialize the global state field-by-field with volatile writes. A
     // `[None; MAX_VMS]` local makes LLVM lower the zeroing to NEON stores,

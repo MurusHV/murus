@@ -213,6 +213,108 @@ fn req_u64(t: &toml::Table, key: &str, ctx: &str) -> Result<u64, Error> {
     u64_of(v, &format!("{}.{}", ctx, key))
 }
 
+/// Returns whether `byte` is a permitted serial-console mux escape prefix.
+///
+/// Only non-printable control bytes that do not collide with terminal/line
+/// discipline/signal keys are accepted.
+pub fn is_allowed_console_escape(byte: u8) -> bool {
+    matches!(
+        byte,
+        0x01 | 0x02
+            | 0x05
+            | 0x06
+            | 0x07
+            | 0x0b
+            | 0x0c
+            | 0x0e
+            | 0x0f
+            | 0x10
+            | 0x12
+            | 0x14
+            | 0x15
+            | 0x16
+            | 0x17
+            | 0x18
+            | 0x19
+            | 0x1c
+            | 0x1d
+            | 0x1e
+            | 0x1f
+    )
+}
+
+const CONSOLE_ESCAPE_ALLOWED: &str = "allowed: non-printable control bytes 0x01..=0x1f except 0x00 (NUL), 0x03 (Ctrl-C), 0x04 (Ctrl-D), 0x08 (backspace), 0x09 (TAB), 0x0a (LF), 0x0d (CR), 0x11 (Ctrl-Q), 0x13 (Ctrl-S), 0x1a (Ctrl-Z), 0x1b (ESC); examples: 0x01 (Ctrl-A), 0x02 (Ctrl-B), 0x1d (Ctrl-])";
+
+/// Validates one escape-prefix byte and returns it, or an actionable error.
+pub fn validate_console_escape(byte: u64) -> Result<u8, Error> {
+    if byte > 0xff {
+        return Err(Error::parse(format!(
+            "console_escape value 0x{:x} is out of range; {}",
+            byte, CONSOLE_ESCAPE_ALLOWED
+        )));
+    }
+    let byte = byte as u8;
+    if !is_allowed_console_escape(byte) {
+        return Err(Error::parse(format!(
+            "console_escape 0x{:02x} ({}) is not a usable prefix byte; {}",
+            byte,
+            murus_hv_core::config::console_escape_name(byte),
+            CONSOLE_ESCAPE_ALLOWED
+        )));
+    }
+    Ok(byte)
+}
+
+/// Parses a user-facing escape specification: hex (`0x1d`), decimal, `Ctrl-X`
+/// or caret (`^]`) notation. Validation happens in [`validate_console_escape`].
+pub fn parse_console_escape_spec(spec: &str) -> Result<u8, Error> {
+    let text = spec.trim();
+    if text.is_empty() {
+        return Err(Error::parse(format!(
+            "console_escape override is empty; {}",
+            CONSOLE_ESCAPE_ALLOWED
+        )));
+    }
+    let lower = text.to_ascii_lowercase();
+    let raw: Option<u64> = if let Some(hex) = lower.strip_prefix("0x") {
+        u64::from_str_radix(hex, 16).ok()
+    } else if lower.starts_with("ctrl-") || lower.starts_with("ctrl+") {
+        let key = &text[5..];
+        key_char_byte(key).map(u64::from)
+    } else if let Some(rest) = text.strip_prefix('^') {
+        key_char_byte(rest).map(u64::from)
+    } else {
+        text.parse::<u64>().ok()
+    };
+    let raw = raw.ok_or_else(|| {
+        Error::parse(format!(
+            "console_escape override {:?} is not understood; {}",
+            spec, CONSOLE_ESCAPE_ALLOWED
+        ))
+    })?;
+    validate_console_escape(raw)
+}
+
+fn key_char_byte(key: &str) -> Option<u8> {
+    let mut chars = key.chars();
+    let ch = chars.next()?;
+    if chars.next().is_some() {
+        return None;
+    }
+    let upper = ch.to_ascii_uppercase();
+    match upper {
+        'A'..='Z' => Some(upper as u8 - b'A' + 1),
+        '[' => Some(0x1b),
+        '\\' => Some(0x1c),
+        ']' => Some(0x1d),
+        '^' => Some(0x1e),
+        '_' => Some(0x1f),
+        '@' => Some(0x00),
+        '?' => Some(0x7f),
+        _ => None,
+    }
+}
+
 fn opt_u64(t: &toml::Table, key: &str, ctx: &str, default: u64) -> Result<u64, Error> {
     match t.get(key) {
         Some(v) => u64_of(v, &format!("{}.{}", ctx, key)),
@@ -376,11 +478,14 @@ pub fn load_with_shim(
     let ipc_test = opt_bool(hyper, "ipc_test", false)?;
     let tdm_measure = opt_bool(hyper, "tdm_measure", false)?;
     let console_escape_u64 = opt_u64(hyper, "console_escape", "hypervisor", 1)?;
-    if !(1..=255).contains(&console_escape_u64) {
-        return Err(Error::parse("console_escape must be in 1..=255"));
-    }
-    let console_escape = console_escape_u64 as u8;
+    let console_escape = validate_console_escape(console_escape_u64)
+        .map_err(|e| Error::parse(format!("[hypervisor] console_escape: {}", e.message)))?;
+    let console_escape = match std::env::var("CONSOLE_ESCAPE") {
+        Ok(spec) => parse_console_escape_spec(&spec)?,
+        Err(_) => console_escape,
+    };
     let console_shell = opt_bool(hyper, "console_shell", false)?;
+    let single_uart = opt_bool(hyper, "single_uart", false)?;
 
     let mem = root
         .get("memory")
@@ -812,6 +917,7 @@ pub fn load_with_shim(
         tdm_measure,
         console_escape,
         console_shell,
+        single_uart,
         vms: vm_static,
         irq_routes: irq_static,
         virtio: virtio_static,
@@ -1137,7 +1243,7 @@ pub fn generate_code(config: &Config, image_files: &[PathBuf]) -> String {
         m4_fields = "    pcie: None,\n    smmu: None,\n    shim: None,\n".to_string();
     }
     s.push_str(&format!(
-"pub static MURUS_CONFIG: murus_hv_core::config::Config = murus_hv_core::config::Config {{\n    name: {:?},\n    version: {},\n    hash: {:#x},\n    ram_base: {:#x},\n    ram_size: {:#x},\n    smp: {},\n    sa004_test: {},\n    ipc_test: {},\n    tdm_measure: {},\n    console_escape: {},\n    console_shell: {},\n    vms: &MURUS_VMS,\n    irq_routes: &MURUS_IRQ_ROUTES,\n    virtio: &MURUS_VIRTIO,\n    ipc: &MURUS_IPC,\n    mmio: &MURUS_MMIO,\n    tdm: &MURUS_TDM,\n    boot_groups: &MURUS_BOOT_GROUPS,\n{}",
+"pub static MURUS_CONFIG: murus_hv_core::config::Config = murus_hv_core::config::Config {{\n    name: {:?},\n    version: {},\n    hash: {:#x},\n    ram_base: {:#x},\n    ram_size: {:#x},\n    smp: {},\n    sa004_test: {},\n    ipc_test: {},\n    tdm_measure: {},\n    console_escape: {},\n    console_shell: {},\n    single_uart: {},\n    vms: &MURUS_VMS,\n    irq_routes: &MURUS_IRQ_ROUTES,\n    virtio: &MURUS_VIRTIO,\n    ipc: &MURUS_IPC,\n    mmio: &MURUS_MMIO,\n    tdm: &MURUS_TDM,\n    boot_groups: &MURUS_BOOT_GROUPS,\n{}",
         config.name,
         config.version,
         config.hash,
@@ -1149,6 +1255,7 @@ pub fn generate_code(config: &Config, image_files: &[PathBuf]) -> String {
         config.tdm_measure,
         config.console_escape,
         config.console_shell,
+        config.single_uart,
         m4_fields
     ));
     s.push_str("};\n");

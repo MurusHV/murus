@@ -271,3 +271,12 @@ GICv4 直接注入与 ITS/MSI 直通；guest 侧 virtio-pci 前端/设备接口�
 6. 文档增量：aou-assumptions.md（retired/新增）、ADR 增量（定时器虚拟化/vGIC/TDM/virtio 清单/SMMU 原型结论）、requirements.md E1 表更新、NOTES.md Phase 1 实测结论、架构定型声明；
 7. 简短的 Phase 2 前置清单：真板核对项（SMMU 攻击面、DC 多平面核验、bus master 清单）与「Phase 1 发现的需要在 Phase 2 处理的架构问题」。
 
+## 2026-12-26 重构批次 4 更正与补充（不修改上文历史正文）
+
++ 交互 console 已统一为 4-VM 通用基线场景 `qemu-4vm-console`（`primacy` stub + `service`/`guest1`/`guest2` Linux）；旧 `m3-console.toml`/`make console`/`make test-console`/`test-console` 仅作历史记录，当前入口为 `make run/test SCENARIO=qemu-4vm-console`。
++ 双 UART 语义已按总纲 §3.1 明确：UART0 完整日志（含焦点 VM 镜像行），UART1 仅焦点 VM 原始流与 `[murus-console]` 控制消息；`p` 只暂停 UART0 guest 行；`?` 显示各 VM `rx-dropped` 与 `tx-dropped`；双按前缀发送字面字节；`0`/`1..n` 使用配置中的通用 VM 名。
++ escape 前缀默认 Ctrl-A（`0x01`），经 `[hypervisor] console_escape` 或构建期 `CONSOLE_ESCAPE` 覆盖；允许非打印控制字节，拒绝 NUL/可打印/CR/LF/TAB/退格/ESC/Ctrl-C/Ctrl-D/Ctrl-Q/Ctrl-S/Ctrl-Z；所有核心提示/帮助/错误文案随生效前缀显示。
++ 连接统一 `nc 127.0.0.1 4444`（`CONSOLE_PORT` 覆盖），不依赖额外串口转发工具；QEMU `make run` 当前终端是 monitor，输入 `quit` 退出，`-echr` 与 EL2 前缀不同，EL2 前缀只在 `nc` 通道消费。
++ 交互 shell 通过 guest init 取得控制终端（`setsid -c`/`cttyhack`），消除 `can't access tty`；DTB 移除 `keep_bootcon` 并断言同一 printk 只出现一次。
++ 新增单物理 UART 目标形态场景 `qemu-4vm-single-uart`（EL2 与所有 VM 带标签日志、输入 mux、静态有界 TX 环与丢弃计数同通道）；双串口仅测试夹具，见 ADR-016；`platform-trait-1.2.0` 追加 `console_output_dropped`。
++ 证据与限制：QEMU 11.1.3 本机实测；CI 固定 10.2.1 待 CI 复跑；详见 `docs/murus-refactor/run/04-report.md`。

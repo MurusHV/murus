@@ -49,6 +49,23 @@ static mut VM_LINE_LEN: [usize; murus_hv_core::config::MAX_VMS] =
 static LOG_PAUSED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 static CONSOLE_FOCUS: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
 
+/// Emits a `[vmname] tagged\r\n` line through `emit`.
+#[cfg(target_arch = "aarch64")]
+fn emit_tagged<F: FnMut(u8)>(vm: usize, line: &[u8], mut emit: F) {
+    emit(b'[');
+    for b in generated::MURUS_CONFIG.vms[vm].name.bytes() {
+        emit(b);
+    }
+    emit(b']');
+    emit(b' ');
+    for &b in line {
+        if b == b'\n' {
+            emit(b'\r');
+        }
+        emit(b);
+    }
+}
+
 /// QEMU `virt` platform implementation (a zero-sized marker struct).
 pub struct QemuVirt;
 
@@ -76,24 +93,55 @@ impl Platform for QemuVirt {
     }
 
     fn vm_uart_putc(&self, vm_index: usize, byte: u8) {
-        if self.config().console_shell
-            && CONSOLE_FOCUS.load(core::sync::atomic::Ordering::Relaxed) == (vm_index + 1) as u8
-        {
-            // Focused interactive shell: preserve prompt/echo bytes without
-            // per-VM line prefixes so the tty shows a usable terminal.
-            #[cfg(target_arch = "aarch64")]
-            uart::vm_putc(byte);
-            return;
-        }
-        if LOG_PAUSED.load(core::sync::atomic::Ordering::Relaxed) {
-            return;
-        }
         #[cfg(target_arch = "aarch64")]
         {
-            // SAFETY: each VM owns its line buffer; UART1 is serialized by the
-            // platform UART lock only while flushing a complete line.
+            let config = &generated::MURUS_CONFIG;
+            let idx = vm_index.min(murus_hv_core::config::MAX_VMS - 1);
+            let focused = config.console_shell
+                && CONSOLE_FOCUS.load(core::sync::atomic::Ordering::Relaxed) == (idx + 1) as u8;
+            // SAFETY: each VM owns its line buffer; the physical UART/ring is
+            // serialized by the platform UART lock only while flushing.
             unsafe {
-                let idx = vm_index.min(murus_hv_core::config::MAX_VMS - 1);
+                if config.single_uart {
+                    // ADR-016 single physical UART: EL2 logs, guest tagged
+                    // lines, and the focused raw stream share UART0. Guest
+                    // output only enqueues into a static bounded ring, so this
+                    // path never busy-waits on the hardware TX FIFO.
+                    if focused {
+                        uart::tx_lock();
+                        uart::tx_putc_locked(byte);
+                        uart::tx_unlock();
+                        return;
+                    }
+                    if LOG_PAUSED.load(core::sync::atomic::Ordering::Relaxed) {
+                        return;
+                    }
+                    let len = VM_LINE_LEN[idx];
+                    if len < VM_LINE_MAX {
+                        VM_LINE[idx][len] = byte;
+                        VM_LINE_LEN[idx] = len + 1;
+                    }
+                    let len = VM_LINE_LEN[idx];
+                    if byte == b'\n' || len >= VM_LINE_MAX {
+                        uart::tx_lock();
+                        emit_tagged(idx, &VM_LINE[idx][..len], |b| {
+                            let _ = uart::tx_putc_locked(b);
+                        });
+                        uart::tx_unlock();
+                        VM_LINE_LEN[idx] = 0;
+                    }
+                    return;
+                }
+
+                // Dual-UART fixture (ADR-015).
+                if focused {
+                    // Focused interactive shell: raw bytes to UART1, and the
+                    // same stream is mirrored to UART0 below as a tagged line.
+                    uart::vm_putc(byte);
+                }
+                if LOG_PAUSED.load(core::sync::atomic::Ordering::Relaxed) {
+                    return;
+                }
                 let len = VM_LINE_LEN[idx];
                 if len < VM_LINE_MAX {
                     VM_LINE[idx][len] = byte;
@@ -101,40 +149,21 @@ impl Platform for QemuVirt {
                 }
                 let len = VM_LINE_LEN[idx];
                 if byte == b'\n' || len >= VM_LINE_MAX {
-                    if generated::MURUS_CONFIG.console_shell {
-                        // Non-focused guests remain visible in the hypervisor
-                        // log terminal (UART0), tagged, while only the focused
-                        // VM owns the interactive UART1 stream.
+                    if config.console_shell {
+                        // UART0 is the complete log channel: every VM
+                        // (including the focused one) emits tagged lines.
                         uart::log_lock();
-                        let emit = |b: u8| uart::log_putc_locked(b);
-                        emit(b'[');
-                        for b in generated::MURUS_CONFIG.vms[idx].name.bytes() {
-                            emit(b);
-                        }
-                        emit(b']');
-                        emit(b' ');
-                        for &b in &VM_LINE[idx][..len] {
-                            if b == b'\n' {
-                                emit(b'\r');
-                            }
-                            emit(b);
-                        }
+                        emit_tagged(idx, &VM_LINE[idx][..len], |b| {
+                            uart::log_putc_locked(b);
+                        });
                         uart::log_unlock();
                     } else {
+                        // Non-console scenarios keep the legacy VM-output
+                        // channel on UART1 for existing test fixtures.
                         uart::vm_lock();
-                        let emit = |b: u8| uart::vm_putc_locked(b);
-                        emit(b'[');
-                        for b in generated::MURUS_CONFIG.vms[idx].name.bytes() {
-                            emit(b);
-                        }
-                        emit(b']');
-                        emit(b' ');
-                        for &b in &VM_LINE[idx][..len] {
-                            if b == b'\n' {
-                                emit(b'\r');
-                            }
-                            emit(b);
-                        }
+                        emit_tagged(idx, &VM_LINE[idx][..len], |b| {
+                            uart::vm_putc_locked(b);
+                        });
                         uart::vm_unlock();
                     }
                     VM_LINE_LEN[idx] = 0;
@@ -148,11 +177,40 @@ impl Platform for QemuVirt {
     }
 
     fn console_read(&self) -> Option<u8> {
-        uart::vm_getc()
+        #[cfg(target_arch = "aarch64")]
+        {
+            // Drain queued single-UART output on every timer tick (the core
+            // polls this from the EL2 timer path).
+            if generated::MURUS_CONFIG.single_uart {
+                uart::drain_tx();
+            }
+            uart::console_getc(generated::MURUS_CONFIG.single_uart)
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            None
+        }
     }
 
     fn console_write(&self, s: &str) {
-        uart::vm_puts(s);
+        #[cfg(target_arch = "aarch64")]
+        {
+            if generated::MURUS_CONFIG.single_uart {
+                // Same-channel control output: enqueue so timer-path console
+                // handling does not block on the TX FIFO.
+                uart::tx_puts(s);
+            } else {
+                uart::vm_puts(s);
+            }
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            let _ = s;
+        }
+    }
+
+    fn console_output_dropped(&self) -> u64 {
+        uart::tx_dropped()
     }
 
     fn set_log_paused(&self, paused: bool) {
@@ -172,7 +230,14 @@ impl Platform for QemuVirt {
         // SAFETY: `hv-core::boot::run` calls this exactly once, at EL2, before
         // any guest executes.
         unsafe {
-            uart::vm_init();
+            // Single-UART scenarios wire only one QEMU PL011 (UART0). The
+            // `virt` machine does not instantiate the second PL011 without a
+            // second `-serial` backend, so touching UART1 here would take an
+            // EL2 external abort. ADR-016 keeps the single-uart backend on
+            // UART0 only.
+            if !generated::MURUS_CONFIG.single_uart {
+                uart::vm_init();
+            }
             gic::init();
             // Route configured SPIs (M4 host PCIe INTx lines 35..38) to the
             // owning VM's pCPU. Only INTID >= 32 are SPIs; SGIs/PPIs are

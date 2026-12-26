@@ -11,11 +11,11 @@
 - **vGICv3/vTimer**：`ICH_LR` 虚拟中断注入、维护中断 PPI 25、溢出 `PendingQueue`、`CNTVOFF` 偏移模型与虚拟定时器 PPI 27；guest CPU 接口寄存器模拟。
 - **Linux guest 平台**：host 构建期生成 DTB（const 数据）；GICD/GICR MMIO 模拟；PL011、PSCI、定时器；Linux 6.18.68 占位镜像。
 - **通用 IPC**：`[[ipc]]` 静态单向共享通道（8 KiB）+ `HVC #4` doorbell；EL2 只校验 sender capability/目标状态并合并 pending 虚拟 IRQ，不解析 payload；见 AOU-030、ADR-013、`make test SCENARIO=qemu-4vm-ipc`。
-- **交互式 console**：Phase 1 延伸的平台级可选能力，UART0 保留 hypervisor 日志、UART1 由 EL2 mux 路由，`Ctrl-A` 焦点/日志暂停由 platform 接口实现；`m3-console.toml` 启用，纯测试/CI 仍走 raw stdio。见 ADR-015。
+- **交互式 console**：Phase 1 延伸的平台级可选能力，EL2 mux 负责焦点/日志暂停/可配置 escape 前缀；QEMU `qemu-4vm-console` 使用双串口（UART0 完整日志、UART1 焦点控制台），`qemu-4vm-single-uart` 验证单物理 UART 目标形态（EL2 日志与带标签 VM 日志共享单通道、静态有界 TX 环）。默认前缀 `Ctrl-A`，可经 `[hypervisor] console_escape` 或 `CONSOLE_ESCAPE` 覆盖；4-VM 通用名从配置读取。见 ADR-015、ADR-016。
 - **virtio-mmio 转发边界**：核心只做寄存器页写陷阱转发、原始写应用与服务 mailbox 通知，不解析 feature/queue 语义；virtqueue 共享内存直通；blk/net/vsock 设备子集；共享页 owner 只读、服务 VM 可写 canonical、alias 只读；越权/停机 drop 语义经 SA-004 验证。
 - **SMMU program-then-lock（Phase 1 QEMU 级）**：五步在 QEMU SMMUv3 模型上执行，服务 VM 两阶段（无中断 EL1 shim → 核心审计/锁定 → Linux）；不声称真板攻击面结论。
 - **TDM**：M1 最小格式与 M5 测量共用；静态预算、`CNTPCT_EL0` 记录、报告脚本；M5 报告见 [m5-tdm-report.md](./m5-tdm-report.md)。
-- **platform trait**：`platform-trait-1.1.0`，签名/语义/版本见 [platform-trait-freeze.md](./platform-trait-freeze.md)，反向依赖检查 CI 化。1.1.0 的交互 console 方法均为默认实现，旧平台无需迁移。
+- **platform trait**：`platform-trait-1.2.0`，签名/语义/版本见 [platform-trait-freeze.md](./platform-trait-freeze.md)，反向依赖检查 CI 化。1.1.0 的交互 console 方法与 1.2.0 的 `console_output_dropped` 均为默认实现，旧平台无需迁移。
 - **安全/需求证据链**：E1 覆盖表、unsafe 落点清单、fp-audit 零命中、AOU/ADR/NOTES/CHANGELOG、需求追踪报告。
 
 ## 已知偏差（已在 AOU/ADR 记录）
@@ -36,7 +36,7 @@
 
 - [requirements.md](./requirements.md) — 需求规范/E1
 - [aou-assumptions.md](./aou-assumptions.md) — 假设及 retired
-- [architecture-decisions.md](./architecture-decisions.md) — ADR-001..015（含 Phase 1 交互 console）
+- [architecture-decisions.md](./architecture-decisions.md) — ADR-001..016（含 Phase 1 交互 console 与单 UART 目标形态）
 - [NOTES.md](../NOTES.md) — Phase 1 实测结论
 - [platform-trait-freeze.md](./platform-trait-freeze.md) — 冻结 trait
 - [m5-tdm-report.md](./m5-tdm-report.md) — 超配测量

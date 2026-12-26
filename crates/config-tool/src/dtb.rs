@@ -346,7 +346,7 @@ pub fn build_linux_dtb(config: &Config, index: usize, buf: &mut [u8]) -> Option<
     if !append_bytes(
         args,
         &mut args_len,
-        b"console=ttyAMA0,115200 earlycon keep_bootcon rdinit=/init",
+        b"console=ttyAMA0,115200 earlycon rdinit=/init",
     ) {
         return None;
     }
@@ -799,6 +799,7 @@ mod tests {
             tdm_measure: false,
             console_escape: 1,
             console_shell: false,
+            single_uart: false,
             vms,
             irq_routes: &[],
             virtio: &[],

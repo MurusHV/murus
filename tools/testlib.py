@@ -29,6 +29,55 @@ ARTIFACTS = WORKSPACE / "tarball" / "m3"
 CONSOLE_PORT = 4444
 
 
+# Mirrors `murus_hv_core::config::console_escape_name`; tests and Plan output
+# must use the effective prefix rather than hard-coding Ctrl-A.
+_CONSOLE_ESCAPE_NAMES = {
+    0x01: "Ctrl-A",
+    0x02: "Ctrl-B",
+    0x03: "Ctrl-C",
+    0x04: "Ctrl-D",
+    0x05: "Ctrl-E",
+    0x06: "Ctrl-F",
+    0x07: "Ctrl-G",
+    0x08: "Ctrl-H",
+    0x09: "Ctrl-I",
+    0x0A: "Ctrl-J",
+    0x0B: "Ctrl-K",
+    0x0C: "Ctrl-L",
+    0x0D: "Ctrl-M",
+    0x0E: "Ctrl-N",
+    0x0F: "Ctrl-O",
+    0x10: "Ctrl-P",
+    0x11: "Ctrl-Q",
+    0x12: "Ctrl-R",
+    0x13: "Ctrl-S",
+    0x14: "Ctrl-T",
+    0x15: "Ctrl-U",
+    0x16: "Ctrl-V",
+    0x17: "Ctrl-W",
+    0x18: "Ctrl-X",
+    0x19: "Ctrl-Y",
+    0x1A: "Ctrl-Z",
+    0x1B: "ESC",
+    0x1C: "Ctrl-\\",
+    0x1D: "Ctrl-]",
+    0x1E: "Ctrl-^",
+    0x1F: "Ctrl-_",
+}
+
+# Mirrors `murus_config_tool::is_allowed_console_escape`.
+_ALLOWED_ESCAPES = {
+    0x01, 0x02, 0x05, 0x06, 0x07, 0x0B, 0x0C, 0x0E, 0x0F, 0x10, 0x12,
+    0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1C, 0x1D, 0x1E, 0x1F,
+}
+ESCAPE_ALLOWED_TEXT = (
+    "allowed: non-printable control bytes 0x01..=0x1f except 0x00 (NUL), "
+    "0x03 (Ctrl-C), 0x04 (Ctrl-D), 0x08 (backspace), 0x09 (TAB), 0x0a (LF), "
+    "0x0d (CR), 0x11 (Ctrl-Q), 0x13 (Ctrl-S), 0x1a (Ctrl-Z), 0x1b (ESC); "
+    "examples: 0x01 (Ctrl-A), 0x02 (Ctrl-B), 0x1d (Ctrl-])"
+)
+
+
 class TestTimeout(RuntimeError):
     pass
 
@@ -161,6 +210,138 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
+def console_port() -> int:
+    """Port for the guest console TCP chardev (CONSOLE_PORT overrides)."""
+    env = os.environ.get("CONSOLE_PORT")
+    if env:
+        try:
+            port = int(env, 0)
+        except ValueError as exc:
+            raise PrecheckError(f"CONSOLE_PORT={env!r} is not a port number") from exc
+        if not 1 <= port <= 65535:
+            raise PrecheckError(f"CONSOLE_PORT={port} is outside 1..=65535")
+        return port
+    return int(metadata().get("console_port", CONSOLE_PORT))
+
+
+def console_escape_name(byte: int) -> str:
+    return _CONSOLE_ESCAPE_NAMES.get(byte, f"0x{byte:02x}")
+
+
+def validate_console_escape(byte: int) -> int:
+    if byte not in _ALLOWED_ESCAPES:
+        raise PrecheckError(
+            f"console_escape 0x{byte:02x} ({console_escape_name(byte)}) is not "
+            f"usable; {ESCAPE_ALLOWED_TEXT}"
+        )
+    return byte
+
+
+def parse_console_escape_spec(spec: str) -> int:
+    """Parses hex/decimal/Ctrl-X/^X notation just like the Rust config tool."""
+    text = spec.strip()
+    if not text:
+        raise PrecheckError(f"console_escape override is empty; {ESCAPE_ALLOWED_TEXT}")
+    lower = text.lower()
+    raw: Optional[int] = None
+    if lower.startswith("0x"):
+        try:
+            raw = int(lower[2:], 16)
+        except ValueError:
+            raw = None
+    elif lower.startswith(("ctrl-", "ctrl+")):
+        key = text[5:]
+        if len(key) == 1:
+            ch = key.upper()
+            if "A" <= ch <= "Z":
+                raw = ord(ch) - ord("A") + 1
+            elif ch in "[\\]^_":
+                raw = {"[": 0x1B, "\\": 0x1C, "]": 0x1D, "^": 0x1E, "_": 0x1F}[ch]
+    elif text.startswith("^") and len(text) == 2:
+        key = text[1]
+        if "A" <= key.upper() <= "Z":
+            raw = ord(key.upper()) - ord("A") + 1
+        elif key in "[\\]^_":
+            raw = {"[": 0x1B, "\\": 0x1C, "]": 0x1D, "^": 0x1E, "_": 0x1F}[key]
+    else:
+        try:
+            raw = int(text, 10)
+        except ValueError:
+            raw = None
+    if raw is None:
+        raise PrecheckError(
+            f"console_escape override {spec!r} is not understood; {ESCAPE_ALLOWED_TEXT}"
+        )
+    if not 0 <= raw <= 0xFF:
+        raise PrecheckError(
+            f"console_escape value 0x{raw:x} is out of range; {ESCAPE_ALLOWED_TEXT}"
+        )
+    return validate_console_escape(raw)
+
+
+def config_console_escape(config: str) -> int:
+    """Reads the numeric [hypervisor] console_escape value from a config file."""
+    path = REPO / config
+    text = path.read_text()
+    try:
+        section = text.split("[hypervisor]", 1)[1].split("\n[", 1)[0]
+    except IndexError:
+        return 0x01
+    match = re.search(r"^\s*console_escape\s*=\s*([^\s#]+)", section, re.M)
+    if not match:
+        return 0x01
+    value = match.group(1).replace("_", "")
+    try:
+        raw = int(value, 0)
+    except ValueError:
+        raw = parse_console_escape_spec(value)
+    if not 0 <= raw <= 0xFF:
+        raise PrecheckError(
+            f"{config}: console_escape value 0x{raw:x} is out of range; "
+            f"{ESCAPE_ALLOWED_TEXT}"
+        )
+    return validate_console_escape(raw)
+
+
+def console_escape(item: Optional[dict] = None) -> tuple:
+    """Returns (effective byte, human name, source) for a scenario.
+
+    `CONSOLE_ESCAPE` is the build-time override; otherwise the scenario's
+    `[hypervisor] console_escape` applies.
+    """
+    env = os.environ.get("CONSOLE_ESCAPE")
+    if env is not None:
+        byte = parse_console_escape_spec(env)
+        return byte, console_escape_name(byte), "CONSOLE_ESCAPE"
+    if item is None:
+        item = scenario(None)
+    byte = config_console_escape(item["config"])
+    return byte, console_escape_name(byte), item["config"]
+
+
+def qemu_echr(escape: int) -> int:
+    """QEMU mux escape byte that never equals the EL2 console prefix."""
+    return 0x1D if escape != 0x1D else 0x02
+
+
+def qemu_special_args(
+    item: dict,
+    hv_uart_log: Union[str, Path],
+    vm_uart_log: Union[str, Path],
+    port: Optional[int] = None,
+) -> List[str]:
+    """Formats the scenario's QEMU console wiring exactly as `make run` does."""
+    port = console_port() if port is None else port
+    escape, _, _ = console_escape(item)
+    fields = {
+        "hv_uart_log": str(hv_uart_log),
+        "vm_uart_log": str(vm_uart_log),
+        "console_port": str(port),
+        "qemu_echr": str(qemu_echr(escape)),
+    }
+    return [arg.format(**fields) for arg in item.get("qemu_special_args", [])]
+
+
 def hypervisor_build_command(item: dict, features: Optional[Iterable[str]] = None) -> List[str]:
     features = list(features if features is not None else item.get("build_features", []))
     cmd = [cargo(), "build", "--release", "--target", TARGET, "-p", "murus-platform-qemu-virt"]
@@ -210,6 +391,23 @@ def print_plan(item: dict, action: str, script_args: Sequence[str] = ()) -> None
     else:
         print("  guest artifacts: not required", flush=True)
     print(f"  qemu: {item['qemu_machine']} (QEMU {item['qemu_version']})", flush=True)
+    escape, escape_name, escape_source = console_escape(item)
+    print(
+        f"  console escape: {escape_name} (0x{escape:02x}); source: {escape_source}",
+        flush=True,
+    )
+    if escape_source == "CONSOLE_ESCAPE":
+        print(
+            "  note: CONSOLE_ESCAPE overrides [hypervisor] console_escape at build "
+            "time; the hypervisor is rebuilt with this prefix",
+            flush=True,
+        )
+    if item.get("console") in ("dual", "single"):
+        print(
+            f"  guest console connection: nc 127.0.0.1 {console_port()} "
+            "(CONSOLE_PORT or --console-port overrides the port)",
+            flush=True,
+        )
     pending_gdb = "not required"
     if item["needs_gdb"]:
         pending_gdb = gdb() or "MISSING (would fail preflight)"
@@ -309,6 +507,7 @@ def start_qemu(
     paused: bool = False,
     serial_args: Optional[Sequence[str]] = None,
     extra_args: Optional[Sequence[str]] = None,
+    stdin_pipe: bool = False,
 ) -> subprocess.Popen:
     args = [
         qemu(),
@@ -339,6 +538,7 @@ def start_qemu(
         args += list(extra_args)
     return subprocess.Popen(
         args,
+        stdin=subprocess.PIPE if stdin_pipe else None,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )

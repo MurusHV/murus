@@ -133,3 +133,12 @@ b.ne not_el2       // 非 EL2 → 打印错误 + 停机
 * **交互 console 架构**：UART0 保留 hypervisor 日志，UART1 由 EL2 mux 路由到 UART0 或某 VM 的虚拟 PL011 RX FIFO；`console_escape` 默认 Ctrl-A，`console_shell` 仅测试配置启用；平台 trait 追加四个默认方法并登记为 `platform-trait-1.1.0`（ADR-015）。焦点/暂停不改变调度、绑定或 guest 可见状态。
 * **构建健壮性**：`guest-stub`/`smmu-shim` 的 EL1 入口汇编统一 `clang` 优先、`cc` 回退；README/toolchain 明确 clang 为 Ubuntu 26.04 前置。
 * **配置关系**：M5 `m5.toml` 是独立 4-VM/TDM 验收夹具，不继承 M4 SMMU/PCIe host 设备；Phase 2 累积参考配置与真板边界见 `doc/phase2-preflight.md`，避免误读为量产组合。
+
+## 11. 重构批次 4：console 与单 UART（2026-12-26）
+
+* **双 UART 语义（`qemu-4vm-console`）**：UART0 是完整日志通道（EL2 + 所有 VM 带 `[vmname]` 行，含焦点镜像），UART1 只输出焦点 VM 原始流与 `[murus-console]` 控制消息；`log-only` 时所有 guest 行带标签进 UART0；前缀 + `p` 只暂停/恢复 guest 行，前缀 + `?` 显示各 VM `rx-dropped` 与 `tx-dropped`；双按前缀发送字面字节；`0`/`1..n` 焦点提示使用配置中的通用 VM 名与当前前缀。
+* **escape 可配置**：默认 `Ctrl-A`（`0x01`）；`[hypervisor] console_escape` 或构建期 `CONSOLE_ESCAPE` 覆盖（`make run`/`make test` 可用，接受 `0x1d`、`Ctrl-]`、`^]` 等）；允许非打印控制字节，拒绝 NUL/可打印/CR/LF/TAB/退格/ESC/Ctrl-C/Ctrl-D/Ctrl-Q/Ctrl-S/Ctrl-Z，非法值配置生成阶段报错并列出允许范围与示例；`Plan:`/启动日志打印实际前缀字节与按键名；核心/平台提示不写死 Ctrl-A。
+* **连接与 QEMU monitor**：统一 `nc 127.0.0.1 4444`（`CONSOLE_PORT`/`--console-port` 覆盖），不再需要额外串口转发工具；`make run` 当前终端为 QEMU monitor（`-monitor stdio`），输入 `quit` 回车退出；`-echr` 与 EL2 前缀不同（默认 `0x1d`，前缀 `0x1d` 时 `0x02`），EL2 前缀只从 nc/TCP console 通道消费。旧“`Ctrl-A x`/`Ctrl-C` 退出”说明仅保留为历史。
+* **交互与日志**：guest init 使用控制终端（`setsid -c`/`cttyhack`），无 `can't access tty` 警告，Ctrl-C/作业控制可用；DTB bootargs 去掉 `keep_bootcon`（保留 `earlycon`），断言每个 Linux VM 的 `Freeing unused kernel memory` 只出现一次。
+* **单 UART 目标形态**：`qemu-4vm-single-uart` 单 chardev、`-monitor none`，EL2 与所有 VM 带标签日志和输入 mux 同通道；焦点 VM 原始流、非焦点带标签行、`log-only` 全部带标签；输出进入静态有界 TX 环并由 EL2 timer 路径非阻塞排空，满时丢弃计数可见。平台 trait 升至 `platform-trait-1.2.0`（追加 `console_output_dropped`），双串口仅是测试夹具（ADR-016）。
+* **验证与限制**：`qemu-4vm-console`/`qemu-4vm-single-uart` 在默认 `0x01` 与 `CONSOLE_ESCAPE=0x1d` 下通过（本机 QEMU 11.1.3）；CI 固定 QEMU 10.2.1 待 CI 复跑；完整命令/证据/工件重建校验见 `docs/murus-refactor/run/04-report.md`。

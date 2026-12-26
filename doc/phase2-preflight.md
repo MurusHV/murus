@@ -35,3 +35,12 @@
 - [ ] 安全手册、HARA/TARA（Phase 2）。
 - [ ] 需求 ID 变更的 release 记录与 E1 对账自动化的持续维护。
 - [ ] 真板实测结论回填 NOTES 与 AOU/ADR。
+
+## 2026-12-26 重构批次 4 口径补充（console/单 UART）
+
+- [x] QEMU 单物理 UART 目标形态机制已在批次 4 验证：`make test SCENARIO=qemu-4vm-single-uart`（单 chardev，EL2/VM 带标签日志 + 输入 escape mux 同通道，静态有界 TX 环/丢弃计数，`-monitor none`）；双串口（`qemu-4vm-console`）只是测试夹具，架构结论见 ADR-016。
+- [x] 交互 console 入口/配置：4-VM 通用基线 `qemu-4vm-console`；连接用 `nc 127.0.0.1 4444`（`CONSOLE_PORT` 覆盖），不再依赖额外串口转发工具；escape 默认 Ctrl-A（`console_escape`/`CONSOLE_ESCAPE` 可覆盖，默认 `0x01`，支持 `0x1d`/`Ctrl-]`/`^]` 等）；QEMU monitor 用 `quit` 退出，`-echr` 与 EL2 前缀不同。
+- [x] 交互 tty：guest init 交互 shell 使用控制终端（消除 `can't access tty`），Ctrl-C/作业控制可用；DTB bootargs 移除 `keep_bootcon`（保留 `earlycon`），每个 Linux VM 的 `Freeing unused kernel memory` 只出现一次。
+- [x] `platform-trait-1.2.0` 追加带默认实现的 `console_output_dropped`（单 UART 静态 TX 环计数），既有签名/语义不变；单/双 UART 差异收敛在 `platform-qemu-virt`，核心与配置/校验器仍保持任意 VM 数量通用。
+- [ ] 真板生产化仍待 Phase 2：每 VM 静态有界环形缓冲与时间戳、服务 VM 经 vsock/virtio-console 聚合落盘、安全 VM 日志采集不依赖服务 VM 存活、生产配置可禁用交互输入、物理 UART IP/时钟/波特率/pinmux 归 platform crate。
+- 限制：本机仅 QEMU 11.1.3 实测；CI 固定 10.2.1 的对应场景结果以 CI 日志为准（开发机已检查 PATH/`~/.local/`/`QEMU` 覆盖，未找到 10.2.1）。

@@ -1,7 +1,8 @@
 # SPDX-FileCopyrightText: 2026 Murus contributors
 # SPDX-License-Identifier: Apache-2.0
 #
-# Four-VM single-UART scenario skeleton; single-UART semantics and full assertions are implemented in batch 4.
+# Four-VM single-UART target shape (ADR-016): one physical UART backend carries
+# EL2 logs, tagged VM logs, and the escape-driven interactive console mux.
 [hypervisor]
 name = "qemu-4vm-single-uart"
 version = 1
@@ -9,6 +10,7 @@ smp = true
 
 console_escape = 1
 console_shell = true
+single_uart = true
 
 [memory]
 base = 0x40000000
@@ -101,6 +103,52 @@ vcpu = 0
 intid = 39
 vm = "guest2"
 vcpu = 0
+
+[[irq]]
+intid = 48
+vm = "guest1"
+vcpu = 0
+
+[[irq]]
+intid = 49
+vm = "guest1"
+vcpu = 0
+
+[[irq]]
+intid = 50
+vm = "guest1"
+vcpu = 0
+
+[[virtio]]
+vm = "guest1"
+name = "blk"
+reg_base = 0x0b000000
+reg_size = 0x1000
+queue_base = 0x68f00000
+queue_size = 0x10000
+doorbell = 0x0b000050
+irq = 48
+
+[[virtio]]
+vm = "guest1"
+name = "net"
+reg_base = 0x0b001000
+reg_size = 0x1000
+queue_base = 0x68f10000
+queue_size = 0x10000
+doorbell = 0x0b001050
+irq = 49
+mac = "52:54:00:12:34:56"
+
+[[virtio]]
+vm = "guest1"
+name = "vsock"
+reg_base = 0x0b002000
+reg_size = 0x1000
+queue_base = 0x68f20000
+queue_size = 0x10000
+doorbell = 0x0b002050
+irq = 50
 
 [[tdm]]
 pcpu = 3

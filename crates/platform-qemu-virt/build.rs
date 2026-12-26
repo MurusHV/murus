@@ -33,6 +33,7 @@ fn main() {
     }
 
     println!("cargo:rerun-if-env-changed=MURUS_CONFIG");
+    println!("cargo:rerun-if-env-changed=CONSOLE_ESCAPE");
     println!("cargo:rerun-if-changed=linker.ld");
     println!("cargo:rerun-if-changed=../guest-stub/src/main.rs");
     println!("cargo:rerun-if-changed=../guest-stub/src/entry.s");
