@@ -370,6 +370,44 @@ static FAULTED: AtomicBool = AtomicBool::new(false);
 /// Host PCIe INTx SPIs 35..38 whose virtual interrupt has been delivered and
 /// whose physical line is masked until the guest EOIs it. Bit (intid-35).
 static HOST_SPI_PENDING: AtomicU32 = AtomicU32::new(0);
+/// Per-vCPU software SGI pending bits (INTID 0..15), set by trapped guest
+/// `ICC_SGI1R_EL1` writes and drained when that vCPU is entered.
+static SGI_PENDING: [[AtomicU32; config::MAX_VCPUS_PER_VM]; config::MAX_VMS] =
+    [const { [const { AtomicU32::new(0) }; config::MAX_VCPUS_PER_VM] }; config::MAX_VMS];
+
+/// Queues SGI `intid` for one vCPU of `vm`.
+fn sgi_set(vm: usize, vcpu: u8, intid: u32) {
+    if vm < config::MAX_VMS && (vcpu as usize) < config::MAX_VCPUS_PER_VM && intid < 16 {
+        SGI_PENDING[vm][vcpu as usize].fetch_or(1u32 << intid, Ordering::Release);
+    }
+}
+
+/// Delivers this vCPU's queued SGIs into free LRs; retains bits that could not
+/// be injected yet (LR full or the guest has not enabled the SGI).
+///
+/// # Safety
+/// Must be called at EL2 immediately before entering vCPU `vcpu` of `id`,
+/// after its GIC state has been restored.
+unsafe fn inject_sgi_if_needed(id: VmId, vcpu: u8) {
+    let vm = id.index();
+    if vm >= config::MAX_VMS || (vcpu as usize) >= config::MAX_VCPUS_PER_VM {
+        return;
+    }
+    let bits = SGI_PENDING[vm][vcpu as usize].swap(0, Ordering::AcqRel);
+    let mut keep = 0u32;
+    for intid in 0..16u32 {
+        if bits & (1u32 << intid) != 0
+            && !(guest_irq_enabled_vcpu(id, vcpu, intid)
+                && unsafe { arch::sysregs::vgic_inject_virtual(intid, 0xA0) })
+        {
+            keep |= 1u32 << intid;
+        }
+    }
+    if keep != 0 {
+        SGI_PENDING[vm][vcpu as usize].fetch_or(keep, Ordering::Release);
+    }
+}
+
 /// Per-core EL2 trap nesting depth.
 ///
 /// A depth of 1 means a lower-EL trap handler is active; a deeper value means
@@ -1250,6 +1288,7 @@ unsafe fn enter_guest_raw(core: usize, id: VmId, vcpu: u8) -> ! {
     unsafe {
         arch::context::restore_sysregs(&*ctx);
         arch::context::restore_vgic_state(&*ctx);
+        inject_sgi_if_needed(id, vcpu);
         inject_vtimer_if_needed(id);
         arch::context::restore_and_eret(ctx);
     }
@@ -1422,6 +1461,72 @@ unsafe fn emulate_id_read(ctx: *mut GuestContext, esr: u64) -> bool {
         (*ctx).pc = (*ctx).pc.wrapping_add(4);
         true
     }
+}
+
+/// Emulates a trapped guest write to `ICC_SGI1R_EL1` / `ICC_ASGI1R_EL1` /
+/// `ICC_SGI0R_EL1` by queueing same-VM SGI delivery per target vCPU. This is
+/// the minimum needed for an SMP Linux guest to send its own IPIs; full GIC
+/// priority/preemption and cross-VM SGI semantics remain out of scope.
+///
+/// # Safety
+/// `ctx` must be the saved context of `vm` at EL2; `vm`/`cur_vcpu` must be the
+/// vCPU that took the trap.
+fn emulate_gic_sgi(ctx: *mut GuestContext, esr: u64, vm: VmId, cur_vcpu: u8) -> bool {
+    let op0 = (esr >> 20) & 0x3;
+    let op1 = (esr >> 14) & 0x7;
+    let crn = (esr >> 10) & 0xF;
+    let crm = (esr >> 1) & 0xF;
+    let op2 = (esr >> 17) & 0x7;
+    if op0 != 3 || op1 != 0 || crn != 12 || crm != 11 || !(5..=7).contains(&op2) {
+        return false;
+    }
+    let dir = esr & 1;
+    let rt = ((esr >> 5) & 0x1F) as usize;
+    if dir != 0 {
+        if rt < 31 {
+            unsafe { (*ctx).x[rt] = 0 };
+        }
+        unsafe { (*ctx).pc = (*ctx).pc.wrapping_add(4) };
+        return true;
+    }
+    let value = if rt < 31 { unsafe { (*ctx).x[rt] } } else { 0 };
+    let intid = ((value >> 24) & 0xF) as u32;
+    let irm = (value >> 40) & 1 != 0;
+    let target_list = (value & 0xFFFF) as u32;
+    let aff1 = (value >> 16) & 0xFF;
+    let aff2 = (value >> 32) & 0xFF;
+    let aff3 = (value >> 48) & 0xFF;
+    let vcpus = unsafe { platform() }.config().vms[vm.index()].vcpus as u32;
+    let mut targets = 0u32;
+    if irm {
+        for v in 0..vcpus {
+            if v != cur_vcpu as u32 {
+                targets |= 1 << v;
+            }
+        }
+    } else if aff1 == 0 && aff2 == 0 && aff3 == 0 {
+        for v in 0..vcpus {
+            if target_list & (1 << v) != 0 {
+                targets |= 1 << v;
+            }
+        }
+    }
+    for v in 0..vcpus {
+        if targets & (1 << v) == 0 {
+            continue;
+        }
+        let target = v as u8;
+        if target == cur_vcpu
+            && guest_irq_enabled_vcpu(vm, target, intid)
+            && unsafe { arch::sysregs::vgic_inject_virtual(intid, 0xA0) }
+        {
+            // Delivered directly into this vCPU's LR.
+        } else {
+            sgi_set(vm.index(), target, intid);
+        }
+    }
+    unsafe { (*ctx).pc = (*ctx).pc.wrapping_add(4) };
+    true
 }
 
 /// Returns the normalized PSCI function ID for `id`, or `None` if not PSCI.
@@ -2070,6 +2175,12 @@ pub unsafe extern "C" fn hv_sync_handler(ctx: *mut GuestContext) -> ! {
         }
         let current = sched_ref(core).current();
         if ec == 0x24 && crate::virtio::emulate(ctx, esr, current, platform().config()) {
+            el2_nesting_leave();
+            arch::context::restore_sysregs(&*ctx);
+            arch::context::restore_and_eret(ctx);
+        }
+        let cur_vcpu = sched_ref(core).current_vcpu();
+        if ec == 0x18 && emulate_gic_sgi(ctx, esr, current, cur_vcpu) {
             el2_nesting_leave();
             arch::context::restore_sysregs(&*ctx);
             arch::context::restore_and_eret(ctx);
