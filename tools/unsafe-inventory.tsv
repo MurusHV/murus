@@ -288,3 +288,8 @@ platform-qemu-virt	uart.rs	log_putc_locked	unsafe-block	1	mmio	self // SAFETY	-
 platform-qemu-virt	uart.rs	log_putc_locked	unsafe-decl	1	mmio	self // SAFETY	-
 platform-qemu-virt	uart.rs	vm_getc	unsafe-block	1	mmio	self // SAFETY	-
 platform-qemu-virt	uart.rs	vm_getc	unsafe-block	2	mmio	self // SAFETY	-
+hv-core	arch/context.rs	save_vgic_state	unsafe-decl	1	asm	self # Safety	-
+hv-core	arch/context.rs	restore_vgic_state	unsafe-decl	1	asm	self # Safety	-
+hv-core	boot.rs	run	unsafe-block	29	call	self # Safety	-
+hv-core	boot.rs	write_ipc_endpoint_table	unsafe-block	1	raw-ptr	self # Safety	-
+hv-core	boot.rs	write_ipc_endpoint_table	unsafe-decl	1	raw-ptr	self # Safety	-

@@ -324,12 +324,14 @@
 
 **假设**：通用 IPC 是构建期静态声明的单向共享内存通道。每条 `[[ipc]]` 记录绑定 `from`→`to` 两个 VM、一个 8 KiB 对齐的共享区和一个虚拟 IRQ；验证器要求两端不同、通道数与端点合法、共享区不与其他分区/设备/virtio/通道重叠，且 IRQ 不与 UART、virtio、其它通道冲突。sender 与 receiver 的 stage-2 都映射该共享区为 Normal ReadWrite（其它 VM 不映射）；sender 写 payload 与 write index，然后执行 `HVC #4`（x0=channel index）；EL2 只校验调用者是 `from`、目标是该通道的 receiver 且未 halted，然后设置 per-VM pending bit，并在 receiver 下一次进入 EL2 时合并注入其配置 IRQ。EL2 不解析 payload、队列或业务协议；协议和环形索引布局由 guest 侧定义，布局常量见 `crates/hv-core/src/ipc.rs`。
 
+描述符的多端点约定：`0x00..0x3F` 的旧字段语义保持不变，其中 `0x18`/`0x30`/`0x38` 仍填该 VM 的首个端点（无端点时回退 `partition.ipc_addr()`/0/0）；`0x100` 写端点数量，`0x108` 起按 `{ring_base, channel_and_role, irq}` 每项 3 个 u64 记录本 VM 的全部端点，`channel_and_role` 低 32 位是通道索引、高 32 位为 1(send)/2(recv)，容量为 `MAX_IPC_CHANNELS`(8)。端点表必须落在 descriptor 页内且不覆盖 shim 的 `0x00..0x68` 独立布局；冷启动与 CPU_ON 重新拉起路径都写全端点表。多端点只是 guest 侧描述符的扩展，`HVC #4` 语义、通道上限、8 KiB 环形布局与 EL2 不解析 payload 的边界不变。
+
 **ADR-008 四要素**：capability 是静态 channel index（仅 bound sender 可调用）；调用者是 guest EL1；失败语义为 `IPC_ERR_INVALID`（不存在/非 sender）与 `IPC_ERR_NOT_READY`（receiver halted），成功返回 `IPC_OK`，门铃可合并（coalesce）；证据 ID 为 `EVID-M3-IPC`。
 
-**证据 ID**：`EVID-M3-IPC`（`make test-ipc`：sender 的 `HVC #4` 与 receiver 收到 `ipc recv ping`；host 单测覆盖 pending 合并/清除与配置验证）。**失效后果**：静态配置错误会在构建期/启动校验失败；guest 不遵守索引协议或未及时 EOI 时按协议自行恢复，EL2 不介入 payload。
+**证据 ID**：`EVID-M3-IPC`（`make test SCENARIO=qemu-4vm-ipc`：6 条静态单向通道逐条成对成功；host 单测覆盖多端点 descriptor 编码、pending 合并/清除与配置验证）。**失效后果**：静态配置错误会在构建期/启动校验失败；guest 不遵守索引协议或未及时 EOI 时按协议自行恢复，EL2 不介入 payload。
 
 ## AOU-031 Linux VM 通用 IPC 端点（M3）
 
-**假设**：Linux guest 通过宿主构建期生成的 DTB 发现通用 IPC 端点。每个属于该 VM 的通道在 DTB 中生成一个 `murus,ipc` 平台节点，携带 8 KiB `reg`、`murus,channel-id`、`murus,role`（sender/receiver）以及 receiver 的 GIC SPI 中断；EL2 仍只实现 AOU-030 的静态共享区与 `HVC #4` 门铃，不解析环形索引或业务 payload。Linux 侧使用内置 platform 驱动 `drivers/misc/murus-ipc.c`，把共享区映射为 `/dev/murus-ipcN`：sender 写共享区后通过 ioctl 执行 `HVC #4`，receiver 在虚拟 IRQ 后读取并 ACK。驱动必须以 built-in（`CONFIG_MURUS_IPC=y`）随 M3 内核一起构建，rootfs 中放置静态测试程序 `murus-ipc-test`。
+**假设**：Linux guest 通过宿主构建期生成的 DTB 发现通用 IPC 端点。根节点携带 `murus,vm-index`；每个属于该 VM 的通道在 DTB 中生成一个 `ipc@<base>` 平台节点，携带 8 KiB `reg`、`murus,channel-id`、`murus,role`（sender/receiver）、`murus,peer-vm` 以及 receiver 的 GIC SPI 中断；EL2 仍只实现 AOU-030 的静态共享区与 `HVC #4` 门铃，不解析环形索引或业务 payload。Linux 侧使用内置 platform 驱动 `drivers/misc/murus-ipc.c`，把共享区映射为 `/dev/murus-ipcN`：sender 写共享区后通过 ioctl 执行 `HVC #4`，receiver 在虚拟 IRQ 后读取并 ACK。驱动必须以 built-in（`CONFIG_MURUS_IPC=y`）与内核一起构建，rootfs 中放置静态测试程序 `murus-ipc-test`；测试程序枚举本 VM 的全部端点并在单一线程事件循环中并发处理同 VM 的多发多收端点。`murus.ipc_test=1` bootarg 仅对拥有 IPC 端点的 VM 写入，没有端点的 `service` 不运行 IPC 测试。
 
-**为什么选择**：DTB 发现符合 M3「host 生成 DTB、运行时 EL2 不解析 DTB/TOML」的边界；HVC 门铃与 bare-metal IPC 共用同一 capability/失败语义，避免为 Linux 复制 EL2 逻辑。**证据 ID**：`EVID-M3-IPC-LINUX`（`make test-ipc-linux`：ADAS sender 与 service receiver 各自完成 `send PASS`/`recv PASS`；host DTB 单测覆盖 IPC 节点；`murus-ipc-test` 已进入 artifact lock）。**失效后果**：driver/DTB ABI 不匹配时 Linux 设备无法 probe，测试直接失败；驱动或 guest 不遵守环形协议时只影响该通道，EL2 不介入 payload。
+**为什么选择**：DTB 发现符合「host 生成 DTB、运行时 EL2 不解析 DTB/TOML」的边界；HVC 门铃与 bare-metal IPC 共用同一 capability/失败语义，避免为 Linux 复制 EL2 逻辑。**证据 ID**：`EVID-M3-IPC-LINUX`（`make test SCENARIO=qemu-4vm-ipc`：guest1/guest2 按 6 条通道逐条输出配对的 `send PASS channel=<idx> to=<vm>` / `recv PASS channel=<idx> from=<vm>`，`service` 只启动不跑 IPC；host DTB 单测覆盖 IPC 节点与 bootarg 门控；`murus-ipc-test` 已进入 artifact lock）。**失效后果**：driver/DTB ABI 不匹配时 Linux 设备无法 probe，测试直接失败；驱动或 guest 不遵守环形协议时只影响该通道，EL2 不介入 payload。

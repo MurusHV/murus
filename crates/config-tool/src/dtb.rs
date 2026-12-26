@@ -334,6 +334,7 @@ pub fn build_linux_dtb(config: &Config, index: usize, buf: &mut [u8]) -> Option<
     w.property_u32("#size-cells", 2);
     w.property_str("compatible", "murus,virt");
     w.property_str("model", "Murus Virtual Machine");
+    w.property_u32("murus,vm-index", index as u32);
     w.property_u32("interrupt-parent", GIC_PHANDLE);
 
     if !w.begin_node("chosen") {
@@ -352,7 +353,14 @@ pub fn build_linux_dtb(config: &Config, index: usize, buf: &mut [u8]) -> Option<
     if config.sa004_test && !append_bytes(args, &mut args_len, b" murus.sa004_test=halt") {
         return None;
     }
-    if config.ipc_test && !append_bytes(args, &mut args_len, b" murus.ipc_test=1") {
+    let has_ipc_endpoint = config
+        .ipc
+        .iter()
+        .any(|ch| ch.from as usize == index || ch.to as usize == index);
+    if config.ipc_test
+        && has_ipc_endpoint
+        && !append_bytes(args, &mut args_len, b" murus.ipc_test=1")
+    {
         return None;
     }
     if config.console_shell && !append_bytes(args, &mut args_len, b" murus.console=shell") {
@@ -618,6 +626,12 @@ pub fn build_linux_dtb(config: &Config, index: usize, buf: &mut [u8]) -> Option<
         );
         w.property_u32("murus,channel-id", ch_index as u32);
         w.property_str("murus,role", role);
+        let peer = if ch.from as usize == index {
+            ch.to
+        } else {
+            ch.from
+        };
+        w.property_u32("murus,peer-vm", peer as u32);
         if role == "receiver" {
             w.property_cells("interrupts", &[0, ch.irq.saturating_sub(32), 4]);
         }
@@ -852,6 +866,20 @@ mod tests {
         let strings = core::str::from_utf8(&buf[STRINGS_OFF..size]).unwrap();
         assert!(strings.contains("murus,channel-id"));
         assert!(strings.contains("murus,role"));
+        assert!(strings.contains("murus,peer-vm"));
+        assert!(contains(b"murus,vm-index"));
+    }
+
+    #[test]
+    fn omits_ipc_test_bootarg_without_ipc_endpoints() {
+        let mut config = test_config();
+        config.ipc_test = true;
+        let mut buf = [0u8; FDT_MAX_SIZE];
+        let size = build_linux_dtb(&config, 0, &mut buf).unwrap();
+        let all = &buf[..size];
+        let contains = |needle: &[u8]| all.windows(needle.len()).any(|w| w == needle);
+        assert!(contains(b"murus,vm-index"));
+        assert!(!contains(b"murus.ipc_test=1"));
     }
 
     #[test]

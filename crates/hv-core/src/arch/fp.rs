@@ -103,6 +103,15 @@ pub(crate) fn set_pending(core: usize, vm: usize, vcpu: u8, scratch_vm: usize, s
     FP_PENDING[core].store(v, Ordering::Release);
 }
 
+/// Returns whether the current core is executing the EL1 FP/SIMD helper
+/// context (an FP/SIMD switch is in flight). Such a helper runs at EL1 with
+/// interrupts masked, but a physical IRQ routed to EL2 can still arrive and
+/// must not switch vCPUs before the helper completes its HVC #5.
+pub(crate) fn pending_active(core: usize) -> bool {
+    let v = FP_PENDING[core].load(Ordering::Acquire);
+    v != INVALID && (v & (1 << 31)) != 0
+}
+
 pub(crate) fn take_pending(core: usize) -> Option<(usize, u8, usize, bool)> {
     let v = FP_PENDING[core].swap(INVALID, Ordering::AcqRel);
     if v == INVALID || (v & (1 << 31)) == 0 {

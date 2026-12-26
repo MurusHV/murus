@@ -8,21 +8,27 @@
  *        0x00 magic           u64
  *        0x08 vm_index        u64
  *        0x10 counter_addr    u64 (guest IPA of the partition counter)
- *        0x18 ipc_addr        u64
+ *        0x18 ipc_addr        u64 (first endpoint address, legacy)
  *        0x20 uart_base       u64 (guest virtual PL011 base for this VM)
  *        0x28 stack_addr      u64
- *        0x30 ipc_channel     u64 (low 32: channel index, high 32: 1=send, 2=recv)
- *        0x38 ipc_irq         u64 (virtual INTID for the receiver)
+ *        0x30 ipc_channel     u64 (first endpoint: channel | role<<32)
+ *        0x38 ipc_irq         u64 (first endpoint's virtual INTID)
+ *        0x100 endpoint_count u64 (number of static IPC endpoints)
+ *        0x108 endpoint_table: endpoint_count entries of
+ *               { ring_base u64, channel_and_role u64, irq u64 }
+ *        role 1 = sender, role 2 = receiver; channel is the low 32 bits.
  *
- * If ipc_channel is nonzero the stub initializes the shared IPC ring (for the
- * sender), rings the doorbell with HVC #4, and/or handles its virtual IPC IRQ
- * and prints the received payload. This keeps the protocol test entirely in
- * the bare-metal guest while the hypervisor owns validation and injection.
+ * The stub sends on every sender endpoint (formatting payload
+ * "m<vm>-c<channel>"), waits for each receiver ACK while keeping IRQs
+ * unmasked, and handles every receiver endpoint by matching the acknowledged
+ * INTID against the table. The HVC #4 doorbell and vGIC injection stay in EL2;
+ * the stub never parses EL2 state.
  *
  * The stub prints "guest" through its virtual PL011, probes PSCI VERSION over
- * both HVC and trapped SMC, arms the virtual timer and waits for the injected
- * virtual timer interrupt. The EL2 hypervisor turns the timer expiry into a
- * virtual Group 1 IRQ through ICH_LR; the EL1 IRQ handler prints "vtimer".
+ * both HVC and trapped SMC, arms the virtual timer when it has no IPC endpoints
+ * and waits for the injected virtual timer interrupt. The EL2 hypervisor turns
+ * the timer expiry into a virtual Group 1 IRQ through ICH_LR; the EL1 IRQ
+ * handler prints "vtimer".
  *
  * `x19` is intentionally kept as the counter address at `guest_loop`:
  * tools/test-stage2-fault.py corrupts it there to exercise the EL2 data-abort
@@ -42,9 +48,6 @@ _start:
     mov     sp, x1
     ldr     x19, [x0, #0x10]     /* counter address (kept in x19 for inject) */
     ldr     x24, [x0, #0x20]     /* this VM's virtual PL011 base */
-    ldr     x22, [x21, #0x18]    /* IPC channel base */
-    ldr     x27, [x21, #0x30]    /* IPC channel word (channel | role<<32) */
-    ldr     x23, [x21, #0x38]    /* IPC IRQ */
 
     adr     x1, guest_vectors
     msr     vbar_el1, x1
@@ -76,10 +79,9 @@ _start:
     adr     x25, smc_message
     bl      stub_print
 2:
-    /* IPC-role test stubs do not arm the guest timer, so their IPC output is
-       not interleaved with vtimer messages. EL2 preemption still schedules
-       them. */
-    lsr     x1, x27, #32
+    /* IPC stubs do not arm the guest timer, so their IPC output is not
+       interleaved with vtimer messages. EL2 preemption still schedules them. */
+    ldr     x1, [x21, #0x100]
     cbnz    x1, ipc_timer_done
     /* Arm the virtual timer for roughly 2 ms (QEMU counter is 62.5 MHz). */
     mov     x1, #0x20000
@@ -89,45 +91,94 @@ _start:
     isb
 ipc_timer_done:
 
-    /* Optional IPC sender: initialize the ring, write "ping", ring HVC #4. */
-    lsr     x1, x27, #32
-    cbz     x1, ipc_done
-    cmp     x1, #1
-    b.ne    ipc_done
+    /* Enable IRQs before sending: waiting for a receiver ACK must let this
+       VM's own receiver endpoints make progress. */
+    msr     daifclr, #2
+
+    /* Walk the endpoint table and send on every sender endpoint. */
+    add     x29, x21, #0x108     /* endpoint table base */
+    ldr     x28, [x21, #0x100]   /* remaining endpoints */
+    mov     x27, x29             /* current endpoint */
+    cbz     x28, ipc_send_done
+ipc_send_loop:
+    ldr     x23, [x27, #8]       /* channel | role<<32 */
+    lsr     x10, x23, #32
+    cmp     x10, #1
+    b.ne    ipc_send_next
+    ldr     x22, [x27, #0]       /* ring base */
+
     str     wzr, [x22, #0]       /* read index */
     str     wzr, [x22, #4]       /* write index */
-    mov     w1, #0x6970          /* "pi" */
-    strh    w1, [x22, #8]
-    mov     w1, #0x676e          /* "ng" */
-    strh    w1, [x22, #10]
-    strb    wzr, [x22, #12]      /* NUL terminator */
-    mov     w1, #5
-    str     w1, [x22, #4]
+    add     x9, x22, #8
+    mov     w10, #'m'
+    strb    w10, [x9, #0]
+    ldr     w10, [x21, #8]       /* vm_index */
+    add     w10, w10, #'0'
+    strb    w10, [x9, #1]
+    mov     w10, #'-'
+    strb    w10, [x9, #2]
+    mov     w10, #'c'
+    strb    w10, [x9, #3]
+    and     w10, w23, #0xff      /* channel index */
+    add     w10, w10, #'0'
+    strb    w10, [x9, #4]
+    strb    wzr, [x9, #5]        /* NUL terminator */
+    mov     w10, #6              /* 5 characters + NUL */
+    str     w10, [x22, #4]
     dmb     ish
-    mov     w0, w27              /* static channel capability */
+
+ipc_send_doorbell:
+    mov     w0, w23              /* static channel capability */
     hvc     #4
-    cbnz    x0, ipc_error
+    cmp     x0, #0
+    b.eq    ipc_send_wait
+    cmn     x0, #2               /* IPC_ERR_NOT_READY == -2 */
+    b.eq    ipc_send_retry
+    b       ipc_error
+ipc_send_retry:
+    mov     x20, #0x10000
+ipc_send_delay:
+    subs    x20, x20, #1
+    b.ne    ipc_send_delay
+    b       ipc_send_doorbell
+
+ipc_send_wait:
+    /* Wait for the receiver to advance the read index (the ACK). */
+    dmb     ish
+    ldr     w11, [x22, #0]
+    cmp     w11, #6
+    b.lo    ipc_send_wait
     adr     x25, ipc_sent_message
     bl      stub_print
-    b       ipc_done
+    and     w26, w23, #0xff
+    add     w26, w26, #'0'
+    str     w26, [x24]
+    mov     w26, #10
+    str     w26, [x24]
+
+ipc_send_next:
+    add     x27, x27, #24
+    subs    x28, x28, #1
+    b.ne    ipc_send_loop
+    b       ipc_send_done
 ipc_error:
     adr     x25, ipc_error_message
     bl      stub_print
-ipc_done:
+    adr     x25, ipc_fail_message
+    bl      stub_print
+ipc_send_done:
     adr     x25, stub_message
     bl      stub_print
-
-    msr     daifclr, #2          /* unmask IRQ */
     b       guest_loop
 
 /* Prints the NUL-terminated string at x25 to the PL011 at x24. */
 stub_print:
     msr     daifset, #2          /* keep this line atomic against EL1 IRQs */
     ldrb    w26, [x25], #1
-    cbz     w26, 3f
+    cbz     w26, stub_print_done
     str     w26, [x24]
     b       stub_print
-3:
+stub_print_done:
     msr     daifclr, #2
     ret
 
@@ -171,14 +222,17 @@ guest_vectors:
 
     .type el1_irq, %function
 el1_irq:
-    sub     sp, sp, #112
+    sub     sp, sp, #160
     stp     x0, x1, [sp, #0]
     stp     x2, x3, [sp, #16]
     stp     x4, x5, [sp, #32]
     stp     x8, x9, [sp, #48]
     stp     x19, x20, [sp, #64]
-    stp     x24, x25, [sp, #80]
-    stp     x30, xzr, [sp, #96]   /* x30 + padding: reserve 112 bytes */
+    stp     x21, x22, [sp, #80]
+    stp     x23, x24, [sp, #96]
+    stp     x25, x26, [sp, #112]
+    stp     x27, x28, [sp, #128]
+    stp     x29, x30, [sp, #144]
     mrs     x8, icc_iar1_el1
     mov     x9, #27
     cmp     x8, x9
@@ -191,41 +245,64 @@ el1_irq:
     isb
     adr     x25, vtimer_message
     bl      stub_print
-    b       5f
+    b       el1_irq_done
 ipc_irq_check:
-    lsr     x9, x27, #32
-    cmp     x9, #2
-    b.ne    5f
-    cmp     x8, x23
-    b.ne    5f
+    add     x27, x21, #0x108     /* endpoint table base */
+    ldr     x29, [x21, #0x100]   /* endpoint count */
+    cbz     x29, el1_irq_done
+    mov     x28, x27             /* current endpoint */
+ipc_irq_loop:
+    ldr     x9, [x28, #16]       /* endpoint IRQ */
+    cmp     x9, x8
+    b.ne    ipc_irq_next
+    ldr     x9, [x28, #8]
+    lsr     x10, x9, #32
+    cmp     x10, #2              /* receiver endpoint */
+    b.ne    ipc_irq_next
+    b       ipc_irq_match
+ipc_irq_next:
+    add     x28, x28, #24
+    subs    x29, x29, #1
+    b.ne    ipc_irq_loop
+    b       el1_irq_done
+ipc_irq_match:
     msr     icc_eoir1_el1, x8
+    ldr     x22, [x28, #0]       /* ring base */
     dmb     ish
     ldr     w0, [x22, #0]        /* read index */
     ldr     w1, [x22, #4]        /* write index */
     cmp     w0, w1
-    b.eq    5f
-    str     w1, [x22, #0]        /* consume the message */
+    b.eq    el1_irq_done
+    str     w1, [x22, #0]        /* consume the message (ACK) */
     adr     x25, ipc_recv_message
     bl      stub_print
+    ldr     x9, [x28, #8]
+    and     w10, w9, #0xff
+    add     w26, w10, #'0'
+    str     w26, [x24]
+    mov     w26, #32
+    str     w26, [x24]
     add     x2, x22, #8
-    add     x2, x2, x0
-6:
+ipc_recv_payload:
     ldrb    w3, [x2], #1
-    cbz     w3, 7f
+    cbz     w3, ipc_recv_done
     str     w3, [x24]
-    b       6b
-7:
+    b       ipc_recv_payload
+ipc_recv_done:
     mov     w3, #10
     str     w3, [x24]
-5:
-    ldp     x30, xzr, [sp, #96]
-    ldp     x24, x25, [sp, #80]
+el1_irq_done:
+    ldp     x29, x30, [sp, #144]
+    ldp     x27, x28, [sp, #128]
+    ldp     x25, x26, [sp, #112]
+    ldp     x23, x24, [sp, #96]
+    ldp     x21, x22, [sp, #80]
     ldp     x19, x20, [sp, #64]
     ldp     x8, x9, [sp, #48]
     ldp     x4, x5, [sp, #32]
     ldp     x2, x3, [sp, #16]
     ldp     x0, x1, [sp, #0]
-    add     sp, sp, #112
+    add     sp, sp, #160
     eret
     .size el1_irq, . - el1_irq
 
@@ -239,8 +316,10 @@ smc_message:
 vtimer_message:
     .asciz  "vtimer\n"
 ipc_sent_message:
-    .asciz  "ipc sent\n"
+    .asciz  "ipc sent c"
 ipc_recv_message:
-    .asciz  "ipc recv "
+    .asciz  "ipc recv c"
 ipc_error_message:
     .asciz  "ipc error\n"
+ipc_fail_message:
+    .asciz  "ipc FAIL\n"

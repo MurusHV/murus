@@ -381,7 +381,7 @@ pub const VGIC_VTIMER_INTID: u32 = 27;
 /// No runnable example (AArch64 inline assembly, host-incompatible); exercised
 /// by `make test-run` under QEMU.
 pub unsafe fn configure_vgic() {
-    let vmcr: u64 = (0xFFu64 << 24) | (1u64 << 1);
+    let vmcr: u64 = crate::vm::VGIC_DEFAULT_VMCR;
     let hcr: u64 = 1u64 | (1u64 << 7);
     unsafe {
         core::arch::asm!(

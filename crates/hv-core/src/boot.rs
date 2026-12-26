@@ -25,8 +25,10 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 /// Magic written at the start of every guest boot descriptor.
 pub const BOOT_INFO_MAGIC: u64 = 0x4D55_5255_535F_5631;
-/// Size of the descriptor page reserved by the configuration validator.
-pub const BOOT_INFO_SIZE: u64 = 64;
+/// Number of bytes EL2 writes in the guest boot descriptor (the legacy
+/// fields plus the static IPC endpoint table). The configuration validator
+/// still reserves a whole page.
+pub const BOOT_INFO_SIZE: u64 = crate::ipc::IPC_DESCRIPTOR_BYTES as u64;
 /// Offset of the VM index field in the descriptor.
 pub const BOOT_INFO_VM_INDEX: u64 = 8;
 /// Offset of the counter address field in the descriptor.
@@ -368,7 +370,6 @@ static FAULTED: AtomicBool = AtomicBool::new(false);
 /// Host PCIe INTx SPIs 35..38 whose virtual interrupt has been delivered and
 /// whose physical line is masked until the guest EOIs it. Bit (intid-35).
 static HOST_SPI_PENDING: AtomicU32 = AtomicU32::new(0);
-
 /// Per-core EL2 trap nesting depth.
 ///
 /// A depth of 1 means a lower-EL trap handler is active; a deeper value means
@@ -448,25 +449,46 @@ unsafe fn vm_ref(index: usize) -> &'static Vm {
     unsafe { &*vm_ptr(index) }
 }
 
-/// Resolve the IPC descriptor fields for a bare-metal VM.
+/// Resolve the legacy IPC descriptor fields for a bare-metal VM.
 ///
-/// Without a channel the legacy per-VM IPC page is advertised and the channel
-/// word is zero (role 0). With a channel, the shared region becomes `ipc` and
-/// the channel word carries the channel index and the VM's role.
+/// They advertise the VM's first endpoint, or the legacy per-VM IPC page with
+/// a zero channel word (role 0) when the VM has no configured endpoint.
 fn ipc_descriptor_fields(
     config: &crate::config::Config,
     index: usize,
     partition: &crate::partition::Partition,
 ) -> (u64, u64, u64) {
-    for (ch_index, ch) in config.ipc.iter().enumerate() {
-        if ch.from as usize == index {
-            return (ch.base, (ch_index as u64) | (1u64 << 32), ch.irq as u64);
-        }
-        if ch.to as usize == index {
-            return (ch.base, (ch_index as u64) | (2u64 << 32), ch.irq as u64);
+    crate::ipc::first_endpoint_fields(config.ipc, index, partition.ipc_addr())
+}
+
+/// Write the static endpoint table into the VM's descriptor page.
+///
+/// `descriptor_base == 0` means the VM has no descriptor page (Linux VMs
+/// normally use the device tree instead) and is a no-op.
+///
+/// # Safety
+/// Called at EL2 when `vm_cfg.descriptor_base` addresses this VM's reserved
+/// descriptor page.
+unsafe fn write_ipc_endpoint_table(config: &crate::config::Config, index: usize) {
+    let vm_cfg = &config.vms[index];
+    if vm_cfg.descriptor_base == 0 {
+        return;
+    }
+    let desc = vm_cfg.descriptor_base as *mut u64;
+    let (endpoints, count) = crate::ipc::endpoint_table(config.ipc, index);
+    unsafe {
+        core::ptr::write_volatile(
+            desc.add(crate::ipc::IPC_ENDPOINT_COUNT_OFFSET / 8),
+            count as u64,
+        );
+        for (slot, endpoint) in endpoints.iter().take(count).enumerate() {
+            let word =
+                (crate::ipc::IPC_ENDPOINT_TABLE_OFFSET + slot * crate::ipc::IPC_ENDPOINT_BYTES) / 8;
+            core::ptr::write_volatile(desc.add(word), endpoint.ring_base);
+            core::ptr::write_volatile(desc.add(word + 1), endpoint.channel_and_role);
+            core::ptr::write_volatile(desc.add(word + 2), endpoint.irq);
         }
     }
-    (partition.ipc_addr(), 0, 0)
 }
 
 /// Returns whether VM `index` has halted via PSCI CPU_OFF/SYSTEM_OFF.
@@ -761,6 +783,11 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
                 }
             }
         }
+
+        // Publish the static IPC endpoint table for every VM that has a
+        // descriptor page (bare-metal guests, or a descriptor-backed Linux
+        // image such as the SMMU shim).
+        unsafe { write_ipc_endpoint_table(config, index) };
 
         // Build this VM's stage-2 table: RAM, trapped 2 MiB UART window,
         // passthrough MMIO, and trapped virtio register windows.
@@ -1222,6 +1249,7 @@ unsafe fn enter_guest_raw(core: usize, id: VmId, vcpu: u8) -> ! {
     }
     unsafe {
         arch::context::restore_sysregs(&*ctx);
+        arch::context::restore_vgic_state(&*ctx);
         inject_vtimer_if_needed(id);
         arch::context::restore_and_eret(ctx);
     }
@@ -1469,7 +1497,8 @@ unsafe fn handle_psci(ctx: *mut GuestContext, id: u64) -> u64 {
             let core = arch::sysregs::current_core();
             let current = sched_ref(core).current();
             let vm = &mut *vm_ptr(current.index());
-            let cfg = &platform().config().vms[current.index()];
+            let config = platform().config();
+            let cfg = &config.vms[current.index()];
             let target = arg1;
             if target >= cfg.vcpus as u64 {
                 (-2i64) as u64
@@ -1477,6 +1506,9 @@ unsafe fn handle_psci(ctx: *mut GuestContext, id: u64) -> u64 {
                 (-4i64) as u64
             } else {
                 vm.contexts[target as usize] = GuestContext::new_entry(arg2, arg3, 0);
+                // Re-publish the static endpoint table on the second bring-up
+                // path as well as at cold boot.
+                write_ipc_endpoint_table(config, current.index());
                 // Publish the new context before clearing the halted bit so
                 // the target pCPU cannot observe a live-but-stale context.
                 arch::sysregs::publish_writes();
@@ -1572,6 +1604,9 @@ unsafe fn reset_vm(index: usize) {
             core::ptr::write_volatile(desc.add(6), ipc_channel);
             core::ptr::write_volatile(desc.add(7), ipc_irq);
         }
+        // Rewrite the endpoint table on reset so a reset VM never observes
+        // stale endpoints, matching the cold-boot descriptor population.
+        write_ipc_endpoint_table(config, index);
         let entry = partition.base + vm_cfg.entry_offset;
         let x0 = if linux {
             dtb_addr
@@ -2187,11 +2222,24 @@ pub unsafe extern "C" fn hv_irq_handler(ctx: *mut GuestContext) -> ! {
         arch::context::save_sysregs(&mut *ctx);
         let p = platform();
         let core = arch::sysregs::current_core();
+        let fp_helper = arch::fp::pending_active(core);
         match p.on_el2_irq() {
             El2Irq::Timer => {
                 // Drain host console input on every 1 ms tick; focus routing is
                 // global and the per-VM RX FIFOs are consumed by guests later.
                 console_poll(p);
+                if fp_helper {
+                    // The EL1 FP/SIMD helper is mid-switch. Never switch vCPUs
+                    // from under it: its target is already recorded as the
+                    // scheduler's current vCPU, so a switch here would save
+                    // the wrong vGIC and overwrite the helper's pending state.
+                    // Re-arm the timer and resume the helper to its HVC #5.
+                    let (before, after) = p.timer_reload();
+                    *last_reload_ptr(core) = (before, after);
+                    el2_nesting_leave();
+                    arch::context::restore_sysregs(&*ctx);
+                    arch::context::restore_and_eret(ctx);
+                }
                 // M4: the shim window (map SMMU MMIO -> program -> audit ->
                 // lock) is non-preemptible. Until the shim signals completion
                 // and EL2 locks the SMMU, keep the owner VM's shim running
@@ -2265,7 +2313,7 @@ pub unsafe extern "C" fn hv_irq_handler(ctx: *mut GuestContext) -> ! {
                     p.gic_disable_spi(intid);
                 }
                 if routed {
-                    let injected = arch::sysregs::vgic_inject_virtual(intid, 0xA0);
+                    let injected = !fp_helper && arch::sysregs::vgic_inject_virtual(intid, 0xA0);
                     if (35..=38).contains(&intid) {
                         HOST_SPI_PENDING.fetch_or(1u32 << (intid - 35), Ordering::SeqCst);
                     }
@@ -2280,7 +2328,9 @@ pub unsafe extern "C" fn hv_irq_handler(ctx: *mut GuestContext) -> ! {
         let current = sched_ref(core).current();
         el2_nesting_leave();
         arch::context::restore_sysregs(&*ctx);
-        inject_vtimer_if_needed(current);
+        if !fp_helper {
+            inject_vtimer_if_needed(current);
+        }
         arch::context::restore_and_eret(ctx);
     }
 }
@@ -2493,6 +2543,16 @@ unsafe fn switch_next(core: usize) -> ! {
             p.timer_reload()
         };
         *last_reload_ptr(core) = (before, after);
+
+        // Save the outgoing vCPU's vGIC virtual CPU interface state before
+        // switching. The ICH_VMCR/AP/LR registers are per physical core, so
+        // two vCPUs sharing this core (guest2 2 vCPU TDM) must not inherit
+        // each other's pending/active virtual interrupts.
+        {
+            let from_vm = &mut *vm_ptr(from.index());
+            let from_ctx = &mut from_vm.contexts[from_vcpu as usize];
+            arch::context::save_vgic_state(from_ctx);
+        }
 
         enter_selected(core, to, to_vcpu);
     }

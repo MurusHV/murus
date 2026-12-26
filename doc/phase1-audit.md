@@ -9,12 +9,13 @@
 |---|---|---|---|
 | M1 配置/镜像/FP/UART/关机 | 完成 | `make test-run`、`make test-inject`（CI）、负向配置 fixtures、`make test-m3` 中使用同一配置链 | FP 上下文：M4 静态 1:1 配置采用 AOU-019 的直接放行；M5 TDM vCPU 分时由 EL1 helper 保存/恢复（AOU-029）。本机 gdb 环境限制见 M2 行。 |
 | M2 SMP/vGIC/vTimer | 完成 | `make test-run`（4 核）、PSCI/vTimer/vGIC/维护中断断言、`test-inject-nested` 在 CI 配置 | 本机缺少可用的 aarch64 gdb，标准脚本未复跑；已用 LLDB 等价验证 `test-inject`（退出码 4）与 `test-inject-nested`（退出码 5）；CI 配置 gdb-multiarch 与标准脚本。 |
-| M3 通用 IPC（prompt line 182） | 完成（bare-metal + Linux 端点） | `make test-ipc`（two bare-metal VMs, `HVC #4`, `ipc recv ping`）、`make test-ipc-linux`（DTB 端点 + 内置驱动，ADAS→service `send/recv PASS`）、host DTB/IPC validator/pending tests | 每通道一个 sender、无端到端流控；共享区协议由 guest 约定（AOU-030/031、ADR-013/014）。Linux 驱动随 6.18.68 目标补丁队列构建。 |
+| M3 通用 IPC（prompt line 182） | 完成（bare-metal + Linux 多端点） | `make test SCENARIO=qemu-4vm-ipc`（4-VM：primacy stub + service/guest1/guest2 Linux，6 条单向通道逐条 send/recv 配对，`service` 只启动存活）、host DTB/IPC validator/pending/多端点 descriptor 编码测试 | 每通道一个 sender、无端到端流控；共享区协议由 guest 约定（AOU-030/031、ADR-013/014）；端点表在 descriptor `0x100`，不改变 `HVC #4`/通道上限/ring 布局。Linux 驱动随 6.18.68 目标补丁队列构建。 |
 | M3 Linux guest + virtio + 服务 VM | 完成 | `make test-m3`、`test-m3-sa004`、musl BusyBox/服务 daemon/vsock-test 工件、host 生成 DTB | owner 寄存器页按 prompt 要求以只读映射，写全部触发 EL2 并用服务 mailbox 转发；feature/queue 语义与每队列视图由服务 VM 维护（ADR-004 偏差消除，AOU-020）。 |
 | M4 SMMU program-then-lock + host PCIe | 完成 | `make test-m4`（host blk/net/vsock 数据面）、`test-m4-sa003`、锁定 stage-2 STE、全量流表/寄存器审计、锁定后 SMMU MMIO fault | QEMU 11.1.3 smmuv3 模型为功能子集；Phase 2 真板需重新枚举别名/EL3/power/clock/reset 通道（已在 AOU/ADR 记录）。 |
 | M5 4-VM/TDM/测量/trait 冻结/跟踪矩阵 | 完成 | `make test-m5`（含 TDM 测量）、`tools/traceability.py`、`platform-trait-freeze.md`、`architecture-freeze.md`、`m5-tdm-report.md` | TDM 测量为 QEMU TCG 指示性数据，不代表真板时延；prompt 已允许。M5 夹具不继承 M4 SMMU/PCIe host 设备（独立验收；Phase 2 提供累积参考配置）。 |
 | Phase 1 收尾（handoff 2026-12-21） | 完成 | `make test-m4`/`test-m4-sa003`、`make test-console`、M3/M4/M5 回归、REUSE/unsafe/fp-audit 门禁 | 修复 shim timer 风暴、REUSE 内嵌 SPDX、交互 console（platform 1.1.0）、语义测试名与文档可读性；新增仓库 `main` 分支在首个发布时按 CONTRIBUTING 流程建立。 |
 | 4-VM 重排 SMMU 复核（重构批次 2，2026-12-26） | 完成 | `make test SCENARIO=qemu-4vm-smmu-pcie`、`make test SCENARIO=qemu-4vm-smmu-audit-reject`；`tools/test-smmu.py` 从场景配置推导 service index/入口/far 并断言五步顺序、哈希/ID 快照、PCIe/virtio 与 guest 数据面 | 旧 `test-m4`/`test-m4-sa003` 行保留为历史记录；`service` 现为 index 1/pCPU1，SA-003 拒绝语义与五步不变；QEMU SMMUv3 子集与 Phase 2 真板重枚举要求不变，新命令见 ADR-003/AOU-023..026 的批次 2 追加说明。 |
+| 统一 IPC 多端点（重构批次 3，2026-12-26） | 完成 | `make test SCENARIO=qemu-4vm-ipc`、IPC host 单测（多端点 descriptor 编码、pending 合并/清除）；`tools/test-ipc.py` 断言 4 VM 启动、`service` 存活不跑 IPC、6 条通道逐条 send/recv 配对且各出现一次 | 端点表固定于 descriptor `0x100`，容量 `MAX_IPC_CHANNELS`(8)；`HVC #4` 语义、ring 布局与 EL2 不解析 payload 的边界不变；guest2 保持 2 vCPU@TDM；旧单端点 IPC 场景/配置/脚本名仅保留在历史文档与迁移说明中。 |
 
 ## 横切门禁（2026-12-20 最终代码）
 

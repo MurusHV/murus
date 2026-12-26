@@ -96,8 +96,13 @@ impl VmId {
 ///   written to ELR_EL2/SPSR_EL2 on ERET into the guest.
 /// * `elr_el1` / `spsr_el1` are the guest's own EL1 exception-return state and
 ///   must not be confused with the above (ADR-005).
-/// * OSLAR_EL1 (write-only debug) and the ICC_*/ICH_* vGIC registers are out of
-///   scope for this context (vGIC is Phase 1).
+/// * OSLAR_EL1 (write-only debug) is out of scope for this context.
+/// * The vGIC virtual CPU interface registers (`ICH_VMCR_EL2`, `ICH_LR*_EL2`)
+///   are hardware-banked per physical core and saved/restored per vCPU here.
+///   This is required when two vCPUs share one pCPU under static TDM: without
+///   it, one vCPU's pending/active list registers leak into the other. Full
+///   per-vCPU pending-interrupt queues, priority/preemption and SGI state
+///   remain out of scope (batch 6).
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct GuestContext {
@@ -115,6 +120,13 @@ pub struct GuestContext {
     pub elr_el1: u64,
     /// Guest saved PSTATE (SPSR_EL1). Per-VM, hardware-banked.
     pub spsr_el1: u64,
+    /// Guest exception syndrome ESR_EL1. Per-vCPU: a vCPU that is preempted
+    /// while handling an EL1 exception must see its own syndrome when it
+    /// resumes. Not hardware-banked across vCPUs sharing one pCPU.
+    pub esr_el1: u64,
+    /// Guest fault address FAR_EL1. Per-vCPU for the same reason as
+    /// [`Self::esr_el1`].
+    pub far_el1: u64,
     /// System control register SCTLR_EL1. Per-VM.
     pub sctlr_el1: u64,
     /// Translation control register TCR_EL1. Per-VM.
@@ -145,6 +157,18 @@ pub struct GuestContext {
     pub cntv_tval_el0: u64,
     /// Counter access control CNTKCTL_EL1. Per-VM.
     pub cntkctl_el1: u64,
+    /// vGIC virtual CPU interface control `ICH_VMCR_EL2` (virtual PMR, BPR,
+    /// CTLR and group enables). Per-vCPU; see [`VGIC_DEFAULT_VMCR`].
+    pub vgic_vmcr: u64,
+    /// vGIC list register 0 (`ICH_LR0_EL2`). Per-vCPU; ownership must switch
+    /// with the vCPU on a shared pCPU (TDM).
+    pub vgic_lr0: u64,
+    /// vGIC list register 1 (`ICH_LR1_EL2`).
+    pub vgic_lr1: u64,
+    /// vGIC list register 2 (`ICH_LR2_EL2`).
+    pub vgic_lr2: u64,
+    /// vGIC list register 3 (`ICH_LR3_EL2`).
+    pub vgic_lr3: u64,
 }
 
 /// The initial PSTATE for a guest's first entry into EL1.
@@ -153,6 +177,12 @@ pub struct GuestContext {
 /// I (IRQ) = 0 unmasked — so the CNTHP physical IRQ can trap to EL2 during guest
 /// execution for time-slice preemption.
 pub const GUEST_ENTRY_PSTATE: u64 = 0x345;
+
+/// Reset/initial value of `ICH_VMCR_EL2` for a vCPU that has not programmed
+/// its virtual CPU interface yet: virtual priority mask `0xFF` (bits 31:24)
+/// and virtual Group 1 enable (bit 1). Kept in sync with
+/// `arch::sysregs::configure_vgic`.
+pub const VGIC_DEFAULT_VMCR: u64 = (0xFFu64 << 24) | (1u64 << 1);
 
 impl GuestContext {
     /// Builds a guest's "first entry" context.
@@ -177,6 +207,10 @@ impl GuestContext {
     ///
     /// This function does not panic.
     pub fn new_entry(entry_pc: u64, info_addr: u64, sp_el1: u64) -> Self {
+        // Keep the list-register clear scalar: a constant four-element zero
+        // initializer is vectorized into a NEON store at EL2, which the
+        // FP/SIMD audit forbids.
+        let lr_zero = core::hint::black_box(0u64);
         let mut ctx = GuestContext {
             x: [0; 31],
             pc: entry_pc,
@@ -185,6 +219,8 @@ impl GuestContext {
             sp_el1,
             elr_el1: 0,
             spsr_el1: 0,
+            esr_el1: 0,
+            far_el1: 0,
             sctlr_el1: 0, // MMU off
             tcr_el1: 0,
             ttbr0_el1: 0,
@@ -200,6 +236,11 @@ impl GuestContext {
             cntv_cval_el0: 0,
             cntv_tval_el0: 0,
             cntkctl_el1: 0,
+            vgic_vmcr: VGIC_DEFAULT_VMCR,
+            vgic_lr0: lr_zero,
+            vgic_lr1: lr_zero,
+            vgic_lr2: lr_zero,
+            vgic_lr3: lr_zero,
         };
         ctx.x[0] = info_addr;
         ctx
