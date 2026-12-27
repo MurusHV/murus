@@ -1,5 +1,6 @@
 <!-- SPDX-FileCopyrightText: 2026 Murus contributors -->
 <!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # Phase 1 架构定型声明
 
 本声明记录 Phase 1（M1–M5）末已经冻结的机制、保留到 Phase 2 实测的项目，以及当前已知偏差。详细设计、FMEA/FTA 与完整测试规格按 prompt-phase1 的文档计划在 Phase 2 初完成。

@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Murus contributors -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # Murus
 
 Murus 是面向车载 ARM 平台的 Rust Type-1 Hypervisor 框架：静态分区、声明式配置、

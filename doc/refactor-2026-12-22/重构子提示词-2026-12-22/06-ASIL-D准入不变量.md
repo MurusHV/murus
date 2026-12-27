@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Murus contributors -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # 批次 6：ASIL-D 仪表准入不变量（ADR-017 INV-7 补齐）
 > 总纲：`../开发机重构提示词-2026-12-22.md`（唯一规范真值，冲突时以总纲为准）。  
 依赖：批次 1–5 均完成并确认（4-VM 通用基线/入口/命名、SMMU、IPC、console/单 UART、CI/文档收口与 ADR-017 合入均已完成且验收通过，或已给出如实未复跑依据）。本批是 Phase 1 收尾的独立补项批次，独立于重构主体；后续：批次 7（故障遏制、复位一致性与外部重启接口，ADR-017 INV-9/INV-10 + ADR-018，见 `07-故障遏制与恢复接口.md`）。  

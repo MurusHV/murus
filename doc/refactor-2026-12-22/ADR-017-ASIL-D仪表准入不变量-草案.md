@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Murus contributors -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # ADR-017：ASIL-D 仪表准入的虚拟化不变量（草案）
 > 草案（2026-12-24）：编号取 ADR-017（ADR-016 已被 2026-12-22 重构批次 4「双串口夹具/单 UART 目标形态」占用）。合入 `doc/architecture-decisions.md` 时删去本草案说明行。  
 交接草案：本文件随 2026-12-22 重构交接包保存在 `doc/refactor-2026-12-22/`，合入 ADR-017 后仅作历史记录，不具规范效力（长期规范以 `doc/architecture-decisions.md` 为准）。  

@@ -1,5 +1,6 @@
 <!-- SPDX-FileCopyrightText: 2026 Murus contributors -->
 <!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # 变更记录（CHANGELOG.md）
 
 本文件记录对外可见的变更。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，

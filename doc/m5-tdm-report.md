@@ -1,5 +1,6 @@
 <!-- SPDX-FileCopyrightText: 2026 Murus contributors -->
 <!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # M5 边缘超配测量报告（4 核上 5 vCPU）
 
 本报告记录 M5 固定 4-VM 参考配置的 TDM 边缘超配测量。数字均为 **占位 guest 在 QEMU TCG 下测得**，不代表真板实时性；Phase 2 需用真实 guest 复核。

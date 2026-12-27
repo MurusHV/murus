@@ -1,5 +1,6 @@
 <!-- SPDX-FileCopyrightText: 2026 Murus contributors -->
 <!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # Phase 0 任务提示词（prompt-phase0.md）
 > 使用方式：将本文件内容（不含本行说明）粘贴到新会话中，作为生成 Phase 0 Cargo workspace 骨架的任务说明。项目背景与决策见同目录 [project-vision.md](./project-vision.md) 与 [architecture-decisions.md](./architecture-decisions.md)。
 >

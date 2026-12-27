@@ -1,5 +1,6 @@
 <!-- SPDX-FileCopyrightText: 2026 Murus contributors -->
 <!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # Phase 2 前置清单
 
 本清单来自 Phase 1（M1–M5）末的架构定型与 QEMU 实测；Phase 2 开始前逐项核对。
