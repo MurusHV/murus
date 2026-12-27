@@ -33,6 +33,7 @@ make test SCENARIO=qemu-4vm-smoke        # 免工件确定性场景（首次冒�
 make test SCENARIO=qemu-4vm-stage2-fault # 故障注入回归（需要 aarch64 gdb）
 guests/scripts/build-all.sh     # 首次运行需工件场景前，在工作区根构建 guest 工件
 make test SCENARIO=qemu-4vm-full         # 产品形态累积参考场景
+make test SCENARIO=qemu-4vm-irq          # 中断准入专项（vGIC 优先级/抢占/SPI/SGI，需工件）
 make help                       # 列出顶层动作
 ```
 

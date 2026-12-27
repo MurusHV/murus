@@ -24,6 +24,7 @@ pub(crate) const GICR_FRAME_SIZE: u64 = 0x0002_0000;
 pub(crate) const GIC_REDIST_SIZE: u64 = 0x0008_0000;
 
 use crate::config::MAX_VCPUS_PER_VM;
+use crate::vgic::DEFAULT_PRIORITY;
 
 const IRQS: usize = 1024;
 const WORDS: usize = IRQS / 32;
@@ -89,7 +90,7 @@ impl Redist {
             enable: 0,
             pending: 0,
             active: 0,
-            priority: [0; 256],
+            priority: [DEFAULT_PRIORITY; 256],
             config: [0; 4],
         }
     }
@@ -119,7 +120,7 @@ impl GicState {
             dist_enable: [0; WORDS],
             dist_pending: [0; WORDS],
             dist_active: [0; WORDS],
-            dist_priority: [0; IRQS],
+            dist_priority: [DEFAULT_PRIORITY; IRQS],
             dist_config: [0; 64],
             dist_route: [0; IRQS],
             redist: [Redist::new(); MAX_VCPUS_PER_VM],
@@ -413,6 +414,26 @@ impl GicState {
         self.write_word(aligned, updated);
     }
 
+    /// Returns the priority configured by guest Linux for `intid`.
+    ///
+    /// SGI/PPI priorities live in the target vCPU's redistributor; SPI
+    /// priorities live in the distributor. Reset state and unimplemented
+    /// INTIDs report the architectural default (`0xA0`).
+    #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+    pub(crate) fn priority(&self, vcpu: usize, intid: u32) -> u8 {
+        if intid < 32 {
+            if vcpu < MAX_VCPUS_PER_VM {
+                self.redist[vcpu].priority[intid as usize]
+            } else {
+                DEFAULT_PRIORITY
+            }
+        } else if (intid as usize) < IRQS {
+            self.dist_priority[intid as usize]
+        } else {
+            DEFAULT_PRIORITY
+        }
+    }
+
     /// Returns whether guest Linux has enabled `intid`.
     pub(crate) fn irq_enabled(&self, intid: u32) -> bool {
         if intid < 32 {
@@ -466,5 +487,27 @@ mod tests {
         assert!(g.irq_enabled(33));
         g.write(GIC_DIST_BASE + GICD_IPRIORITYR as u64 + 33, 1, 0x80);
         assert_eq!(g.read(GIC_DIST_BASE + GICD_IPRIORITYR as u64 + 33, 1), 0x80);
+    }
+
+    #[test]
+    fn priorities_default_and_are_per_vcpu() {
+        let mut g = GicState::new();
+        // Reset state reports the documented default priority.
+        assert_eq!(g.priority(0, 8), DEFAULT_PRIORITY);
+        assert_eq!(g.priority(1, 8), DEFAULT_PRIORITY);
+        assert_eq!(g.priority(0, 48), DEFAULT_PRIORITY);
+        // Program SGI 8 priority differently on vCPU 0 and vCPU 1.
+        g.write(GIC_REDIST_BASE + GICR_IPRIORITYR0 as u64 + 8, 1, 0x40);
+        g.write(
+            GIC_REDIST_BASE + GICR_FRAME_SIZE + GICR_IPRIORITYR0 as u64 + 8,
+            1,
+            0xC0,
+        );
+        assert_eq!(g.priority(0, 8), 0x40);
+        assert_eq!(g.priority(1, 8), 0xC0);
+        // SPI priority is distributor-wide.
+        g.write(GIC_DIST_BASE + GICD_IPRIORITYR as u64 + 48, 1, 0x60);
+        assert_eq!(g.priority(0, 48), 0x60);
+        assert_eq!(g.priority(1, 48), 0x60);
     }
 }

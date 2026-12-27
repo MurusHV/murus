@@ -433,6 +433,9 @@ pub struct Config {
     /// serial log so the M5 edge-overcommit report can be generated from
     /// `CNTPCT_EL0` records.
     pub tdm_measure: bool,
+    /// Test-only: run the guest IRQ/SGI acceptance program
+    /// (`murus.irq_test=1`). Production configurations leave this false.
+    pub irq_test: bool,
     /// Serial-console mux escape prefix byte (default Ctrl-A, 0x01).
     pub console_escape: u8,
     /// When true, Linux guests boot an interactive shell on their console for
@@ -1464,6 +1467,7 @@ mod tests {
             sa004_test: false,
             ipc_test: false,
             tdm_measure: false,
+            irq_test: false,
             console_escape: 0x01,
             console_shell: false,
             single_uart: false,

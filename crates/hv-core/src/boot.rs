@@ -107,22 +107,77 @@ static mut SCHEDULERS: [Scheduler; MAX_PCPUS] = [Scheduler::new(0); MAX_PCPUS];
 /// Per-core `(before, after)` samples of the most recent timer reload.
 static mut LAST_RELOAD: [(u64, u64); MAX_PCPUS] = [(0, 0); MAX_PCPUS];
 
-/// Per-VM vGIC software overflow queues (M2). Kept out of `Vm` so the queue
-/// lives in `.bss` zero-initialized by the loader, avoiding NEON zeroing code
-/// at EL2 where FP/SIMD is trapped.
-static mut VGIC_PENDING: [crate::vgic::PendingQueue; MAX_VMS] =
-    [crate::vgic::PendingQueue::new(); MAX_VMS];
+/// Per-vCPU vGIC software overflow queues (ADR-017 INV-7). Kept out of `Vm`
+/// so the queues live in `.bss` zero-initialized by the loader, avoiding NEON
+/// zeroing code at EL2 where FP/SIMD is trapped. Each vCPU owns its own queue
+/// and list-register state; a queued interrupt is never delivered to a
+/// different vCPU of the same VM.
+static mut VGIC_PENDING: [[crate::vgic::PendingQueue; config::MAX_VCPUS_PER_VM]; MAX_VMS] =
+    [[crate::vgic::PendingQueue::new(); config::MAX_VCPUS_PER_VM]; MAX_VMS];
 
-/// Returns the overflow queue of VM `index`.
+/// Returns the overflow queue of `(vm, vcpu)`.
 ///
 /// # Safety
-/// `index < MAX_VMS` and called on the core that owns the VM.
-unsafe fn pending_ptr(index: usize) -> *mut crate::vgic::PendingQueue {
+/// `vm < MAX_VMS`, `vcpu < MAX_VCPUS_PER_VM`, and called on the core that
+/// owns the VM.
+unsafe fn pending_ptr(vm: usize, vcpu: u8) -> *mut crate::vgic::PendingQueue {
     unsafe {
-        core::ptr::addr_of_mut!(VGIC_PENDING)
+        core::ptr::addr_of_mut!(VGIC_PENDING[0][0])
             .cast::<crate::vgic::PendingQueue>()
-            .add(index)
+            .add(vm * config::MAX_VCPUS_PER_VM + vcpu as usize)
     }
+}
+
+/// Returns the vCPU that owns `intid` in VM `id`, falling back to `fallback`
+/// when no route names the interrupt (for example the virtual timer PPI or a
+/// per-vCPU local interrupt).
+fn irq_target_vcpu(id: VmId, intid: u32, fallback: u8) -> u8 {
+    // SAFETY: `platform()` is installed before any trap and leaves for boot.
+    let config = unsafe { platform() }.config();
+    config
+        .irq_routes
+        .iter()
+        .find(|route| route.vm as usize == id.index() && route.intid == intid)
+        .map_or(fallback, |route| route.vcpu)
+}
+
+/// Returns the injection priority for `intid` on `(id, vcpu)`.
+///
+/// Linux guests configure priorities through GICD/GICR; bare-metal guests do
+/// not and keep the architectural default (0xA0). The priority is taken from
+/// the target vCPU's state, never from the currently running vCPU.
+fn irq_priority(id: VmId, vcpu: u8, intid: u32) -> u8 {
+    // SAFETY: `platform()` is installed before any trap and leaves for boot.
+    let config = unsafe { platform() }.config();
+    if config.vms[id.index()].kind != VmKind::Linux {
+        return crate::vgic::DEFAULT_PRIORITY;
+    }
+    // SAFETY: `id` is a valid VM index and its GIC state lives for the VM.
+    unsafe { (*gic_state_ptr(id.index())).priority(vcpu as usize, intid) }
+}
+
+/// Queues `intid` on `(id, vcpu)` with its priority snapshot, counting an
+/// overflow instead of dropping silently. Returns false when the queue is full.
+///
+/// # Safety
+/// Called at EL2 with a valid VM index.
+unsafe fn queue_irq(id: VmId, vcpu: u8, intid: u32) -> bool {
+    let priority = irq_priority(id, vcpu, intid);
+    // SAFETY: `pending_ptr` requires a bounded VM/vCPU pair.
+    let queued = unsafe { (*pending_ptr(id.index(), vcpu)).push(intid, priority) };
+    if !queued {
+        // Never drop silently: the test scenarios assert that this line does
+        // not appear with a non-zero count and that the guest sees
+        // `[irq] overflow count=0`.
+        let count = unsafe { (*pending_ptr(id.index(), vcpu)).overflow_count() };
+        let p = unsafe { platform() };
+        log_lock();
+        p.puts("[irq] overflow count=");
+        put_dec(p, count as u64);
+        p.putc(b'\n');
+        log_unlock();
+    }
+    queued
 }
 
 /// Per-VM emulated GICv3 distributor/redistributor state. Only Linux guests
@@ -440,8 +495,13 @@ unsafe fn console_inject_rx(id: VmId, vcpu: u8) {
             && !CONSOLE_RX_NOTIFIED[index];
         if need {
             let cfg = &platform().config().vms[index];
-            if guest_irq_enabled_vcpu(id, vcpu, cfg.uart_irq)
-                && arch::sysregs::vgic_inject_virtual(cfg.uart_irq, 0xA0)
+            let target = irq_target_vcpu(id, cfg.uart_irq, vcpu);
+            if target == vcpu
+                && guest_irq_enabled_vcpu(id, target, cfg.uart_irq)
+                && arch::sysregs::vgic_inject_virtual(
+                    cfg.uart_irq,
+                    irq_priority(id, target, cfg.uart_irq),
+                )
             {
                 CONSOLE_RX_NOTIFIED[index] = true;
             }
@@ -452,13 +512,62 @@ unsafe fn console_inject_rx(id: VmId, vcpu: u8) {
 
 /// Set once any guest fault is observed; test runs turn this into exit code 4.
 static FAULTED: AtomicBool = AtomicBool::new(false);
-/// Host PCIe INTx SPIs 35..38 whose virtual interrupt has been delivered and
-/// whose physical line is masked until the guest EOIs it. Bit (intid-35).
+/// Routed host SPIs whose virtual interrupt has been delivered and whose
+/// physical line is masked until the guest EOIs it. Bit = route index in
+/// `config.irq_routes` (all routes, preserving the INTx 35..38 behaviour).
 static HOST_SPI_PENDING: AtomicU32 = AtomicU32::new(0);
 /// Per-vCPU software SGI pending bits (INTID 0..15), set by trapped guest
 /// `ICC_SGI1R_EL1` writes and drained when that vCPU is entered.
 static SGI_PENDING: [[AtomicU32; config::MAX_VCPUS_PER_VM]; config::MAX_VMS] =
     [const { [const { AtomicU32::new(0) }; config::MAX_VCPUS_PER_VM] }; config::MAX_VMS];
+/// Per-route delivery counters for the machine-checkable
+/// `[irq] spi route vm=<name> intid=<n> count=<k>` marker. Capacity is the
+/// compile-time host SPI route bound (`MAX_IRQ_ROUTES`), never dynamic.
+static SPI_ROUTE_COUNTS: [AtomicU32; config::MAX_IRQ_ROUTES] =
+    [const { AtomicU32::new(0) }; config::MAX_IRQ_ROUTES];
+
+/// Emits the SPI route marker when the scenario's IRQ test hook is enabled.
+fn log_spi_route(config: &crate::config::Config, route_index: usize, intid: u32) {
+    if !config.irq_test || route_index >= config.irq_routes.len() {
+        return;
+    }
+    let route = &config.irq_routes[route_index];
+    let name = config.vms.get(route.vm as usize).map_or("?", |vm| vm.name);
+    let count = SPI_ROUTE_COUNTS[route_index].fetch_add(1, Ordering::Relaxed) + 1;
+    // SAFETY: `platform()` is installed before any trap and leaves for boot.
+    let p = unsafe { platform() };
+    log_lock();
+    p.puts("[irq] spi route vm=");
+    p.puts(name);
+    p.puts(" intid=");
+    put_dec(p, intid as u64);
+    p.puts(" count=");
+    put_dec(p, count as u64);
+    p.putc(b'\n');
+    log_unlock();
+}
+
+/// Emits the overflow marker with the total dropped-interrupt count of every
+/// vCPU queue in `vm`. Called from the HVC #6 path, which every IRQ test runs.
+///
+/// # Safety
+/// `vm` must be a valid VM index.
+unsafe fn log_irq_overflow(vm: usize) {
+    let config = unsafe { platform() }.config();
+    if !config.irq_test {
+        return;
+    }
+    let mut total = 0u32;
+    for vcpu in 0..config::MAX_VCPUS_PER_VM {
+        total = total.saturating_add(unsafe { (*pending_ptr(vm, vcpu as u8)).overflow_count() });
+    }
+    let p = unsafe { platform() };
+    log_lock();
+    p.puts("[irq] overflow count=");
+    put_dec(p, total as u64);
+    p.putc(b'\n');
+    log_unlock();
+}
 
 /// Queues SGI `intid` for one vCPU of `vm`.
 fn sgi_set(vm: usize, vcpu: u8, intid: u32) {
@@ -481,11 +590,15 @@ unsafe fn inject_sgi_if_needed(id: VmId, vcpu: u8) {
     let bits = SGI_PENDING[vm][vcpu as usize].swap(0, Ordering::AcqRel);
     let mut keep = 0u32;
     for intid in 0..16u32 {
-        if bits & (1u32 << intid) != 0
-            && !(guest_irq_enabled_vcpu(id, vcpu, intid)
-                && unsafe { arch::sysregs::vgic_inject_virtual(intid, 0xA0) })
-        {
-            keep |= 1u32 << intid;
+        if bits & (1u32 << intid) != 0 {
+            let enabled = guest_irq_enabled_vcpu(id, vcpu, intid);
+            let injected = enabled
+                && unsafe {
+                    arch::sysregs::vgic_inject_virtual(intid, irq_priority(id, vcpu, intid))
+                };
+            if !injected {
+                keep |= 1u32 << intid;
+            }
         }
     }
     if keep != 0 {
@@ -623,6 +736,18 @@ pub(crate) fn vm_is_halted(index: usize) -> bool {
     unsafe {
         let vm = vm_ptr(index);
         vm.is_null() || (*vm).halted
+    }
+}
+
+/// Returns whether `(index, vcpu)` is halted or not yet started.
+pub(crate) fn vm_vcpu_is_halted(index: usize, vcpu: u8) -> bool {
+    if index >= MAX_VMS || (vcpu as usize) >= config::MAX_VCPUS_PER_VM {
+        return true;
+    }
+    // SAFETY: `index < MAX_VMS`; `vm_ptr` returns null for an unused slot.
+    unsafe {
+        let vm = vm_ptr(index);
+        vm.is_null() || (*vm).halted || (*vm).vcpu_halted & (1u8 << vcpu) != 0
     }
 }
 
@@ -1370,11 +1495,10 @@ unsafe fn enter_guest_raw(core: usize, id: VmId, vcpu: u8) -> ! {
         arch::sysregs::set_cntvoff(vm.cntvoff);
         arch::sysregs::set_vmpidr(vcpu as u64);
     }
-    for route in p.config().irq_routes {
-        if route.intid >= 35
-            && route.intid <= 38
-            && route.vm == id.index() as u8
-            && HOST_SPI_PENDING.load(Ordering::SeqCst) & (1u32 << (route.intid - 35)) == 0
+    for (route_index, route) in p.config().irq_routes.iter().enumerate() {
+        if route.vm == id.index() as u8
+            && route.vcpu == vcpu
+            && HOST_SPI_PENDING.load(Ordering::SeqCst) & (1u32 << route_index) == 0
         {
             p.gic_enable_spi(route.intid, core);
         }
@@ -1383,7 +1507,7 @@ unsafe fn enter_guest_raw(core: usize, id: VmId, vcpu: u8) -> ! {
         arch::context::restore_sysregs(&*ctx);
         arch::context::restore_vgic_state(&*ctx);
         inject_sgi_if_needed(id, vcpu);
-        inject_vtimer_if_needed(id);
+        inject_vtimer_if_needed(id, vcpu);
         arch::context::restore_and_eret(ctx);
     }
 }
@@ -1515,13 +1639,10 @@ unsafe fn emulate_gic(ctx: *mut GuestContext, esr: u64) -> bool {
     }
 }
 
-/// Whether guest `id` has enabled `intid` in its GIC. Bare-metal guests do not
-/// program the emulated distributor; for them the hypervisor keeps the earlier
-/// M2 behavior of delivering the virtual timer unconditionally.
-fn guest_irq_enabled(id: VmId, intid: u32) -> bool {
-    guest_irq_enabled_vcpu(id, 0, intid)
-}
-
+/// Whether guest `id` has enabled `intid` on `vcpu` in its GIC. Bare-metal
+/// guests do not program the emulated distributor; for them the hypervisor
+/// keeps the earlier M2 behavior of delivering the virtual timer
+/// unconditionally.
 fn guest_irq_enabled_vcpu(id: VmId, vcpu: u8, intid: u32) -> bool {
     // SAFETY: `platform()` is initialized before any trap and lives for boot.
     let config = unsafe { platform() }.config();
@@ -1559,8 +1680,8 @@ unsafe fn emulate_id_read(ctx: *mut GuestContext, esr: u64) -> bool {
 
 /// Emulates a trapped guest write to `ICC_SGI1R_EL1` / `ICC_ASGI1R_EL1` /
 /// `ICC_SGI0R_EL1` by queueing same-VM SGI delivery per target vCPU. This is
-/// the minimum needed for an SMP Linux guest to send its own IPIs; full GIC
-/// priority/preemption and cross-VM SGI semantics remain out of scope.
+/// the minimum needed for an SMP Linux guest to send its own IPIs, using the
+/// target vCPU priority. Cross-VM SGIs are not representable.
 ///
 /// # Safety
 /// `ctx` must be the saved context of `vm` at EL2; `vm`/`cur_vcpu` must be the
@@ -1612,7 +1733,7 @@ fn emulate_gic_sgi(ctx: *mut GuestContext, esr: u64, vm: VmId, cur_vcpu: u8) -> 
         let target = v as u8;
         if target == cur_vcpu
             && guest_irq_enabled_vcpu(vm, target, intid)
-            && unsafe { arch::sysregs::vgic_inject_virtual(intid, 0xA0) }
+            && unsafe { arch::sysregs::vgic_inject_virtual(intid, irq_priority(vm, target, intid)) }
         {
             // Delivered directly into this vCPU's LR.
         } else {
@@ -2127,64 +2248,93 @@ unsafe fn smmu_handle_probe_fault(core: usize, esr: u64) -> bool {
 ///
 /// # Safety
 /// Must be called at EL2 for VM `id` immediately before `eret` into it.
-unsafe fn inject_vtimer_if_needed(id: VmId) {
+unsafe fn inject_vtimer_if_needed(id: VmId, vcpu: u8) {
     let vm = unsafe { &*vm_ptr(id.index()) };
-    let pending = unsafe { &mut *pending_ptr(id.index()) };
-    // Drain interrupts queued while every LR was occupied (M2 overflow queue).
+    let pending = unsafe { &mut *pending_ptr(id.index(), vcpu) };
+    // Drain interrupts queued while every LR was occupied or while the target
+    // vCPU was not scheduled. The queue ordering is priority based.
     while let Some(intid) = pending.peek() {
-        if !guest_irq_enabled(id, intid)
-            || !unsafe { arch::sysregs::vgic_inject_virtual(intid, 0xA0) }
+        let priority = pending
+            .peek_priority()
+            .unwrap_or(crate::vgic::DEFAULT_PRIORITY);
+        if !guest_irq_enabled_vcpu(id, vcpu, intid)
+            || !unsafe { arch::sysregs::vgic_inject_virtual(intid, priority) }
         {
             break;
         }
         let _ = pending.pop();
     }
     // Static IPC doorbells are coalescible: deliver each pending channel's
-    // virtual IRQ when its LR is available and the receiver enabled it.
+    // virtual IRQ on the target vCPU when its LR is available and enabled.
     let ipc_config = unsafe { platform() }.config();
     let ipc_mask = crate::ipc::pending_mask(id.index());
     if ipc_mask != 0 {
         for (ch_index, ch) in ipc_config.ipc.iter().enumerate() {
             let bit = 1u32 << ch_index;
-            if ch.to as usize == id.index()
-                && ipc_mask & bit != 0
-                && guest_irq_enabled(id, ch.irq)
-                && unsafe { arch::sysregs::vgic_inject_virtual(ch.irq, 0xA0) }
+            if ch.to as usize != id.index() || ipc_mask & bit == 0 {
+                continue;
+            }
+            let target = irq_target_vcpu(id, ch.irq, 0);
+            if target != vcpu {
+                continue;
+            }
+            if guest_irq_enabled_vcpu(id, target, ch.irq)
+                && unsafe {
+                    arch::sysregs::vgic_inject_virtual(ch.irq, irq_priority(id, target, ch.irq))
+                }
             {
                 crate::ipc::clear_pending(id.index(), ch_index);
             }
         }
     }
-    // Interactive UART RX: only inject for queued data while RXIM is set.
-    let core = unsafe { arch::sysregs::current_core() };
-    let vcpu = unsafe { sched_ref(core).current_vcpu() };
+    // Interactive UART RX: only inject for queued data while RXIM is set and
+    // the UART's route names this vCPU.
     unsafe { console_inject_rx(id, vcpu) };
-    // A virtio backend event was posted by another core. Inject it into this
-    // VM's LR on its own core; if its GIC has not enabled the SPI yet, queue it
-    // rather than dropping the event.
+    // A virtio backend event was posted by another core. Deliver it to the
+    // route's target vCPU; if that vCPU is not current, leave the event
+    // pending so its next entry takes it (a coalescible virtio interrupt).
     let virtio_intid = crate::virtio::take_pending(id.index());
-    if virtio_intid != 0
-        && (!guest_irq_enabled(id, virtio_intid)
-            || !unsafe { arch::sysregs::vgic_inject_virtual(virtio_intid, 0xA0) })
-        && !pending.push(virtio_intid)
-    {
-        crate::virtio::request_irq(id.index(), virtio_intid);
+    if virtio_intid != 0 {
+        let target = irq_target_vcpu(id, virtio_intid, 0);
+        if target != vcpu {
+            crate::virtio::request_irq(id.index(), virtio_intid);
+        } else {
+            let priority = irq_priority(id, target, virtio_intid);
+            if (!guest_irq_enabled_vcpu(id, target, virtio_intid)
+                || !unsafe { arch::sysregs::vgic_inject_virtual(virtio_intid, priority) })
+                && !unsafe { queue_irq(id, target, virtio_intid) }
+            {
+                crate::virtio::request_irq(id.index(), virtio_intid);
+            }
+            if let Some((route_index, _)) = unsafe { platform() }
+                .config()
+                .irq_routes
+                .iter()
+                .enumerate()
+                .find(|(_, r)| r.intid == virtio_intid && r.vm as usize == id.index())
+            {
+                log_spi_route(unsafe { platform() }.config(), route_index, virtio_intid);
+            }
+        }
     }
-    let core = unsafe { arch::sysregs::current_core() };
-    let vcpu = unsafe { sched_ref(core).current_vcpu() };
     if !guest_irq_enabled_vcpu(id, vcpu, arch::sysregs::VGIC_VTIMER_INTID) {
         return;
     }
-    let vcpu = vcpu as usize;
-    let ctx = &vm.contexts[vcpu];
+    let vcpu_usize = vcpu as usize;
+    let ctx = &vm.contexts[vcpu_usize];
     if ctx.cntv_ctl_el0 & 0x3 != 0x1 {
         return;
     }
     let now = unsafe { platform() }.read_cntpct().wrapping_sub(vm.cntvoff);
     if now >= ctx.cntv_cval_el0
-        && !unsafe { arch::sysregs::vgic_inject_virtual(arch::sysregs::VGIC_VTIMER_INTID, 0xA0) }
+        && !unsafe {
+            arch::sysregs::vgic_inject_virtual(
+                arch::sysregs::VGIC_VTIMER_INTID,
+                irq_priority(id, vcpu, arch::sysregs::VGIC_VTIMER_INTID),
+            )
+        }
     {
-        let _ = pending.push(arch::sysregs::VGIC_VTIMER_INTID);
+        let _ = unsafe { queue_irq(id, vcpu, arch::sysregs::VGIC_VTIMER_INTID) };
     }
 }
 
@@ -2373,6 +2523,42 @@ pub unsafe extern "C" fn hv_sync_handler(ctx: *mut GuestContext) -> ! {
                     arch::context::restore_sysregs(&*ctx);
                     arch::context::restore_and_eret(ctx);
                 }
+                // hvc #6 = same-VM SGI injection (ADR-017 INV-7):
+                // x0 = target vCPU index within the caller VM, x1 = SGI INTID
+                // (0..=15). Returns SGI_OK / SGI_INVALID / SGI_NOT_READY.
+                // There is no VM selector; the target is always in the caller.
+                6 => {
+                    let p = platform();
+                    let config = p.config();
+                    let vm_index = current.index();
+                    let target = (*ctx).x[0];
+                    let intid = (*ctx).x[1];
+                    let cur_vcpu = sched_ref(core).current_vcpu();
+                    let cfg = &config.vms[vm_index];
+                    let status = if target >= cfg.vcpus as u64 || intid > 15 {
+                        crate::vgic::SGI_INVALID
+                    } else if vm_vcpu_is_halted(vm_index, target as u8) {
+                        crate::vgic::SGI_NOT_READY
+                    } else {
+                        sgi_set(vm_index, target as u8, intid as u32);
+                        if target as u8 == cur_vcpu
+                            && guest_irq_enabled_vcpu(current, target as u8, intid as u32)
+                            && arch::sysregs::vgic_inject_virtual(
+                                intid as u32,
+                                irq_priority(current, target as u8, intid as u32),
+                            )
+                        {
+                            SGI_PENDING[vm_index][target as usize]
+                                .fetch_and(!(1u32 << intid), Ordering::Release);
+                        }
+                        crate::vgic::SGI_OK
+                    };
+                    log_irq_overflow(vm_index);
+                    (*ctx).x[0] = status;
+                    el2_nesting_leave();
+                    arch::context::restore_sysregs(&*ctx);
+                    arch::context::restore_and_eret(ctx);
+                }
                 _ => {
                     let p = platform();
                     p.puts("[Murus] unknown hypercall imm=");
@@ -2475,17 +2661,17 @@ pub unsafe extern "C" fn hv_irq_handler(ctx: *mut GuestContext) -> ! {
                 let completed = arch::sysregs::vgic_completed_intids();
                 arch::sysregs::vgic_handle_maintenance();
                 let current = sched_ref(core).current();
+                let current_vcpu = sched_ref(core).current_vcpu();
                 for id in completed {
-                    if (35..=38).contains(&id) {
-                        HOST_SPI_PENDING.fetch_and(!(1u32 << (id - 35)), Ordering::SeqCst);
-                        let mut owner = false;
-                        for route in p.config().irq_routes {
-                            if route.intid == id && route.vm as usize == current.index() {
-                                owner = true;
+                    for (route_index, route) in p.config().irq_routes.iter().enumerate() {
+                        if route.intid == id
+                            && route.vm == current.index() as u8
+                            && route.vcpu == current_vcpu
+                        {
+                            let bit = 1u32 << route_index;
+                            if HOST_SPI_PENDING.fetch_and(!bit, Ordering::SeqCst) & bit != 0 {
+                                p.gic_enable_spi(id, core);
                             }
-                        }
-                        if owner {
-                            p.gic_enable_spi(id, core);
                         }
                     }
                 }
@@ -2503,38 +2689,52 @@ pub unsafe extern "C" fn hv_irq_handler(ctx: *mut GuestContext) -> ! {
                 }
             }
             El2Irq::Spi(intid) => {
-                // M4: forward a routed SPI (host PCIe legacy INTx) to the VM
-                // that owns it as a virtual Group 1 IRQ.
+                // Forward a routed SPI to the vCPU named by its route as a
+                // virtual Group 1 IRQ, using that vCPU's priority and GIC
+                // enable view. All routed SPIs get the same physical
+                // mask/pending bookkeeping (previously only INTx 35..38).
                 let current = sched_ref(core).current();
+                let current_vcpu = sched_ref(core).current_vcpu();
                 let config = p.config();
-                let mut routed = false;
-                for route in config.irq_routes {
-                    if route.intid == intid && route.vm as usize == current.index() {
-                        routed = true;
-                        break;
-                    }
-                }
-                if (35..=38).contains(&intid) {
+                if let Some((route_index, route)) = config
+                    .irq_routes
+                    .iter()
+                    .enumerate()
+                    .find(|(_, r)| r.intid == intid)
+                {
                     p.gic_disable_spi(intid);
-                }
-                if routed {
-                    let injected = !fp_helper && arch::sysregs::vgic_inject_virtual(intid, 0xA0);
-                    if (35..=38).contains(&intid) {
-                        HOST_SPI_PENDING.fetch_or(1u32 << (intid - 35), Ordering::SeqCst);
-                    }
-                    if !injected {
-                        let pending = &mut *pending_ptr(current.index());
-                        let _ = pending.push(intid);
+                    if route.vm as usize == current.index() {
+                        log_spi_route(config, route_index, intid);
+                        let target = route.vcpu;
+                        let bit = 1u32 << route_index;
+                        HOST_SPI_PENDING.fetch_or(bit, Ordering::SeqCst);
+                        let mut injected = false;
+                        if !fp_helper
+                            && target == current_vcpu
+                            && guest_irq_enabled_vcpu(current, target, intid)
+                        {
+                            injected = arch::sysregs::vgic_inject_virtual(
+                                intid,
+                                irq_priority(current, target, intid),
+                            );
+                        }
+                        if !injected && !queue_irq(current, target, intid) {
+                            // The queue counts the overflow; release the line
+                            // so a later delivery attempt is not lost.
+                            HOST_SPI_PENDING.fetch_and(!bit, Ordering::SeqCst);
+                            p.gic_enable_spi(intid, core);
+                        }
                     }
                 }
             }
             El2Irq::Spurious => {}
         }
         let current = sched_ref(core).current();
+        let current_vcpu = sched_ref(core).current_vcpu();
         el2_nesting_leave();
         arch::context::restore_sysregs(&*ctx);
         if !fp_helper {
-            inject_vtimer_if_needed(current);
+            inject_vtimer_if_needed(current, current_vcpu);
         }
         arch::context::restore_and_eret(ctx);
     }
@@ -2635,6 +2835,7 @@ unsafe fn switch_next(core: usize) -> ! {
 
         let from = sched.current();
         let from_vcpu = sched.current_vcpu();
+
         let from_counter =
             core::ptr::read_volatile(vm_ref(from.index()).partition.counter_addr() as *const u64);
         let cntpct = p.read_cntpct();

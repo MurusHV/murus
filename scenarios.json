@@ -12,6 +12,7 @@
     "rootfs.ext2",
     "vsock-test",
     "murus-ipc-test",
+    "murus-irq-test",
     "SHA256SUMS"
   ],
   "artifact_build_command": "guests/scripts/build-all.sh",
@@ -272,6 +273,29 @@
       "estimated_duration_s": 120,
       "artifact_build_command": "guests/scripts/build-all.sh",
       "test_features": []
+    },
+    {
+      "scenario": "qemu-4vm-irq",
+      "description": "4-VM ASIL-D virtual interrupt admission: vGIC priority/preemption/EOI, generic SPI routing, same-VM SGI injection over HVC #6",
+      "config": "crates/platform-qemu-virt/config/qemu-4vm-irq.toml",
+      "kind": "auto",
+      "build_hypervisor": true,
+      "needs_artifacts": true,
+      "needs_gdb": false,
+      "qemu_machine": "virt,virtualization=on,gic-version=3",
+      "qemu_version": "10.2.1 (CI) / 11.1.3 (local)",
+      "qemu_special_args": [],
+      "script": "tools/test-irq.py",
+      "script_args": [],
+      "timeout_s": 180,
+      "estimated_duration_s": 180,
+      "success": "Linux placeholder boot (4 VMs); vGIC priority order/preemption/EOI; HVC #6 INVALID/NOT_READY negatives; guest2 bidirectional SGI exactly once; routed SPIs 48/49 delivered only to guest2/primacy; RESULT: PASS; no overflow",
+      "layout": "4 VMs: primacy Linux @pCPU0 (virtio-net SPI 49); service Linux @pCPU1; guest1 Linux @pCPU2; guest2 Linux 2 vCPU @pCPU3 (virtio-blk SPI 48)",
+      "build_features": [],
+      "test_features": [],
+      "ci_job": "qemu-guest-scenarios",
+      "batch": 6,
+      "complete_batch": 6
     },
     {
       "scenario": "qemu-4vm-service-fault-isolation",

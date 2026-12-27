@@ -227,8 +227,23 @@ def check_configs() -> None:
             ):
                 errors.append(f"{path.name}: boot_group must start with primacy and contain all four VMs")
         for item in cfg.get("virtio", []):
-            if item.get("vm") != "guest1":
+            if path.name == "qemu-4vm-irq.toml":
+                if item.get("vm") not in ("primacy", "guest2"):
+                    errors.append(f"{path.name}: virtio {item.get('name')} bound to {item.get('vm')}")
+            elif item.get("vm") != "guest1":
                 errors.append(f"{path.name}: virtio {item.get('name')} bound to {item.get('vm')}")
+        if path.name == "qemu-4vm-irq.toml":
+            owners = {item.get("vm") for item in cfg.get("virtio", [])}
+            if "primacy" not in owners or "guest2" not in owners:
+                errors.append(f"{path.name}: route A requires virtio on primacy and guest2")
+            for key in ("shim", "pcie", "smmu"):
+                if cfg.get(key):
+                    errors.append(f"{path.name}: route A must not enable {key}")
+        if hyp_irq_test := cfg.get("hypervisor", {}).get("irq_test"):
+            if path.name != "qemu-4vm-irq.toml":
+                errors.append(f"{path.name}: irq_test enabled outside its scenario")
+        elif path.name == "qemu-4vm-irq.toml":
+            errors.append(f"{path.name}: irq_test must be enabled")
         for item in cfg.get("ipc", []):
             if item.get("from") not in VM_ORDER or item.get("to") not in VM_ORDER or item.get("from") == item.get("to"):
                 errors.append(f"{path.name}: invalid IPC endpoint {item}")

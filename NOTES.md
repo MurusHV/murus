@@ -120,7 +120,7 @@ b.ne not_el2       // 非 EL2 → 打印错误 + 停机
 * **测量**：`m5-measure.toml` 打开 `tdm_measure`；本次 QEMU TCG 运行 2460 个样本（vCPU0 1363 / vCPU1 1097）。预算 1000us 下 vCPU0 均值 6.66ms、p50 6.65ms、p99 16.49ms；vCPU1 均值 6.57ms、p50 7.00ms、p99 13.76ms。QEMU 11.1.3 / Darwin x86_64 TCG 环境，详细统计与限制见 `doc/m5-tdm-report.md`；数字标注「占位 guest 测得」，不作为真板实时性结论。
 * **确定性退出与测试**：`make test-m5`（`tools/test-m5.py`）依次运行 boot（4 VM、Android 2 CPU、ADAS net/vsock PASS）、tdm（vCPU0/1 均有样本）、test-run（`TEST PASS`，4 VM）。test-run 需 QEMU `-semihosting-config enable=on,target=native`；`TEST PASS` 到 QEMU 退出实测约 15ms。
 * **platform trait 冻结**：`platform-trait-1.0.0` 记录于 `doc/platform-trait-freeze.md`；`tools/check-platform-boundary.py` 静态检查平台只引用 `Platform`/`El2Irq`/`config`/`boot`；CI 化。
-* **需求追踪**：`tools/traceability.py` 扫描带 `# Examples` 的公开项，生成 `doc/traceability-report.md` 并在 CI 执行 `--check`；当前 89 个需求条目全部有 doctest 或书面豁免（25 doctest + 64 书面豁免）。
+* **需求追踪**：`tools/traceability.py` 扫描带 `# Examples` 的公开项，生成 `doc/traceability-report.md` 并在 CI 执行 `--check`；当前 90 个需求条目全部有 doctest 或书面豁免（25 doctest + 65 书面豁免）。
 * **宿主/依赖**：本机 QEMU 11.1.3（Darwin x86_64），交叉 Rust 1.99.1；Linux guest 工件来自 `tarball/m3`，M5 不重新构建 guest 侧。
 * **门禁**：主机测试 55（hv-core）+ 8（config-tool 单元）+ 2（集成）、doctest 25、交叉/主机 clippy、`fp-audit`、`unsafe_check`（287 处集合相等）、REUSE（118/118）、`make build`、`make test-run`、`make test-m3`、`make test-m4`、`make test-m5` 通过；`test-inject` 受本机 gdb Python 3.14 动态库缺失影响未复跑（历史 M2 通过）。
 * **已知边界**：服务 VM 的后端故障恢复仅覆盖停机丢弃；M4 SMMU 模型为 QEMU 子集（见 §8）；本机 `test-inject` 受 gdb Python 3.14 动态库缺失影响未复跑（历史 M2 通过，CI 有 Linux 配置）。M5 TDM 测量为 QEMU TCG 占位数据，真板时延留 Phase 2。
@@ -153,3 +153,13 @@ b.ne not_el2       // 非 EL2 → 打印错误 + 停机
 * **ASIL-D 与更正**：ADR-017 合入 `doc/architecture-decisions.md`；`doc/project-vision.md` 追加 2026-12-24 更正（原 ASIL-B 方案保留为记录，`primacy` 安全目标为 ASIL-D、非认证状态，OS/显示栈选型归集成方）；ADR-009/010 追加只读更正；`doc/phase2-preflight.md` 登记 INV-1..10（INV-7 待批次 6，INV-9/10 待批次 7），拆分 vGIC 与累积配置条目。
 * **验证与限制**：主机门禁、场景与 CI 结构见 `docs/murus-refactor/run/05-report.md`。本机仅 QEMU 11.1.3 实测；CI 固定/断言 10.2.1，其实际结果以 CI 日志为准；批次 6/7 场景不在本批实现或登记。
 * **前批缺陷修复**：`test-run` 多核到达 `TEST_SWITCHES` 后不再继续切换（改为等待其余活动核），消除 `TEST PASS (switches = N)` 的核间竞态（曾出现 14，导致 `qemu-4vm-smoke` 断言失败）；其余批次 1–4 断言未放宽。
+
+## 重构批次 6 补充（2026-12-27）
+
+- 本批实跑与门禁证据、未复跑项见 `docs/murus-refactor/run/06-report.md`。
+- `qemu-4vm-irq`（路线 A：4 个 Linux 占位 + virtio-mmio，`guest2` 2 vCPU@pCPU3 静态 TDM）验证 vGIC 优先级顺序/抢占/EOI、HVC #6 INVALID/NOT_READY 边界、guest2 两 vCPU 双向 SGI 各处理一次、SPI 48/49 仅投递到 guest2/primacy、pending 溢出为 0。
+- HVC #6 是本批唯一新增 hypercall；`HVC #0`–`#5`、IPC ring 布局、`MAX_IPC_CHANNELS`/`MAX_VMS`、调度/TDM、SMMU 五步、stage-2、FP 策略、virtio 转发语义均未变。
+- guest 交换期间的 `printk` 在本地 IRQ 关闭/TDM 分时下可能延迟到日志缓冲，因此 `sgi send`/`sgi recv` 机判标记由 guest 测试程序在 ioctl 返回后打印（kernel driver 负责严格计数并回传结果），避免依赖内核日志时机。
+- service-vm 后端原先只支持一个 peer RAM 区间；同一后端服务多个不同 VM 的 virtio-mmio 设备（primacy net/vsock 与 guest2 blk）需要按设备记录 peer 区间，本批按此修正，不改变转发语义。
+- guest 交换驱动位于目标补丁队列 `0002-murus-irq.patch`；直接改 `kernel/driver/` 下松散源码不会进入 `build-kernel.sh` 构建的 Image，必须刷新补丁或干净重解内核源码后重建。
+- QEMU 版本：本机 11.1.3 实测通过；10.2.1 由 CI 固定运行，本机不可用。

@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # 场景清单
 
-唯一机器真值是 `scenarios.json`；`make help` 由它生成。下表列出全部 16 个场景。
+唯一机器真值是 `scenarios.json`；`make help` 由它生成。下表列出全部 17 个场景。
 “工件”列“是”表示需先在工作区根运行一次 `guests/scripts/build-all.sh`；
 “否”表示只需 hypervisor 与（故障注入场景所需的）aarch64 gdb。
 
@@ -16,6 +16,7 @@
 | `qemu-4vm-single-uart` | `qemu-4vm-single-uart.toml` | 是 | 自动（默认前缀与 `CONSOLE_ESCAPE=0x02`） | 单物理 UART 共享通道：EL2/VM 带标签日志、焦点原始输出、log-only、可配置 escape、有界 TX 环丢弃计数；`tools/test-single-uart.py` |
 | `qemu-4vm-ipc` | `qemu-4vm-ipc.toml` | 是 | 自动 | 4-VM 启动；6 条单向 IPC 通道逐条 send/recv 配对且各出现一次；`tools/test-ipc.py` |
 | `qemu-4vm-virtio` | `qemu-4vm-virtio.toml` | 是 | 自动 | 通用 guest 标签；net 测试与 vsock 测试均 PASS；无 guest fault；`tools/test-virtio.py` |
+| `qemu-4vm-irq` | `qemu-4vm-irq.toml` | 是 | 自动 | 4-VM Linux 占位；vGIC 优先级/抢占/EOI；HVC #6 越界/INTID>15→INVALID、未 live→NOT_READY；guest2 双 vCPU 双向 SGI 各处理一次；SPI 48/49 分别只投递到 guest2/primacy；零溢出；`tools/test-irq.py` |
 | `qemu-4vm-service-fault-isolation` | `qemu-4vm-service-fault-isolation.toml` | 是 | 自动 | 服务 VM halt 被观测；其他 guest 存活；无越权写成功；`tools/test-service-fault-isolation.py` |
 | `qemu-4vm-smmu-pcie` | `qemu-4vm-smmu-pcie.toml` | 是 | 自动 | SMMU 五步顺序、表/状态哈希与 ID 快照；PCIe/virtio 绑定；guest1 net/vsock PASS；`tools/test-smmu.py` |
 | `qemu-4vm-smmu-audit-reject` | `qemu-4vm-smmu-audit-reject.toml` | 是 | 自动 | 审计失败并拒绝锁定（`audit failed: refusing to lock`），服务 VM Linux 不进入；`tools/test-smmu.py` |
@@ -25,11 +26,12 @@
 | `qemu-4vm-tdm-deterministic` | `qemu-4vm-tdm.toml` | 是 | 自动 | 4-VM/TDM 确定性运行 `TEST PASS`；`tools/test-tdm.py` |
 | `qemu-4vm-full` | `qemu-4vm-full.toml` | 是 | 自动 | 累积产品形态：4 VM + TDM vCPU1、SMMU 审计/锁定/探测/PCIe、virtio blk/net/serial、guest1 net/vsock、6 条 IPC 通道、双 UART console 焦点/暂停/帮助；`tools/test-full.py` |
 
-单功能配置（`qemu-4vm-virtio`、`qemu-4vm-ipc`、`qemu-4vm-smmu-*`、`qemu-4vm-tdm*`、
-`qemu-4vm-console`、`qemu-4vm-single-uart` 等）用于定位与回归分解；**产品形态覆盖以
-`qemu-4vm-full` 累积参考场景为准**，它把 4-VM/TDM、IPC、virtio、SMMU/PCIe 与 console
-同时启用来验证组合不退化。批次 6 的中断准入将使用独立专项配置做不变量验证，
-不要求把其设备组合并入 `qemu-4vm-full`；该场景由批次 6 接入。
+单功能配置（`qemu-4vm-virtio`、`qemu-4vm-ipc`、`qemu-4vm-irq`、`qemu-4vm-smmu-*`、
+`qemu-4vm-tdm*`、`qemu-4vm-console`、`qemu-4vm-single-uart` 等）用于定位与回归分解；
+**产品形态覆盖以 `qemu-4vm-full` 累积参考场景为准**，它把 4-VM/TDM、IPC、virtio、
+SMMU/PCIe 与 console 同时启用来验证组合不退化。批次 6 的中断准入使用独立专项配置
+做 ADR-017 INV-7 不变量验证（route A：Linux 占位 + virtio-mmio），不要求把其设备组合
+并入 `qemu-4vm-full`。
 
 ## 场景选择建议
 

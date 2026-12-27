@@ -477,6 +477,7 @@ pub fn load_with_shim(
     let sa004_test = opt_bool(hyper, "sa004_test", false)?;
     let ipc_test = opt_bool(hyper, "ipc_test", false)?;
     let tdm_measure = opt_bool(hyper, "tdm_measure", false)?;
+    let irq_test = opt_bool(hyper, "irq_test", false)?;
     let console_escape_u64 = opt_u64(hyper, "console_escape", "hypervisor", 1)?;
     let console_escape = validate_console_escape(console_escape_u64)
         .map_err(|e| Error::parse(format!("[hypervisor] console_escape: {}", e.message)))?;
@@ -915,6 +916,7 @@ pub fn load_with_shim(
         sa004_test,
         ipc_test,
         tdm_measure,
+        irq_test,
         console_escape,
         console_shell,
         single_uart,
@@ -1243,7 +1245,7 @@ pub fn generate_code(config: &Config, image_files: &[PathBuf]) -> String {
         m4_fields = "    pcie: None,\n    smmu: None,\n    shim: None,\n".to_string();
     }
     s.push_str(&format!(
-"pub static MURUS_CONFIG: murus_hv_core::config::Config = murus_hv_core::config::Config {{\n    name: {:?},\n    version: {},\n    hash: {:#x},\n    ram_base: {:#x},\n    ram_size: {:#x},\n    smp: {},\n    sa004_test: {},\n    ipc_test: {},\n    tdm_measure: {},\n    console_escape: {},\n    console_shell: {},\n    single_uart: {},\n    vms: &MURUS_VMS,\n    irq_routes: &MURUS_IRQ_ROUTES,\n    virtio: &MURUS_VIRTIO,\n    ipc: &MURUS_IPC,\n    mmio: &MURUS_MMIO,\n    tdm: &MURUS_TDM,\n    boot_groups: &MURUS_BOOT_GROUPS,\n{}",
+"pub static MURUS_CONFIG: murus_hv_core::config::Config = murus_hv_core::config::Config {{\n    name: {:?},\n    version: {},\n    hash: {:#x},\n    ram_base: {:#x},\n    ram_size: {:#x},\n    smp: {},\n    sa004_test: {},\n    ipc_test: {},\n    tdm_measure: {},\n    irq_test: {},\n    console_escape: {},\n    console_shell: {},\n    single_uart: {},\n    vms: &MURUS_VMS,\n    irq_routes: &MURUS_IRQ_ROUTES,\n    virtio: &MURUS_VIRTIO,\n    ipc: &MURUS_IPC,\n    mmio: &MURUS_MMIO,\n    tdm: &MURUS_TDM,\n    boot_groups: &MURUS_BOOT_GROUPS,\n{}",
         config.name,
         config.version,
         config.hash,
@@ -1253,6 +1255,7 @@ pub fn generate_code(config: &Config, image_files: &[PathBuf]) -> String {
         config.sa004_test,
         config.ipc_test,
         config.tdm_measure,
+        config.irq_test,
         config.console_escape,
         config.console_shell,
         config.single_uart,

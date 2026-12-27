@@ -209,6 +209,7 @@ jobs:
         run: |
           make test SCENARIO=qemu-4vm-ipc
           make test SCENARIO=qemu-4vm-virtio
+          make test SCENARIO=qemu-4vm-irq
           make test SCENARIO=qemu-4vm-service-fault-isolation
           make test SCENARIO=qemu-4vm-smmu-pcie
           make test SCENARIO=qemu-4vm-smmu-audit-reject

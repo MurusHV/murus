@@ -335,6 +335,7 @@ pub fn build_linux_dtb(config: &Config, index: usize, buf: &mut [u8]) -> Option<
     w.property_str("compatible", "murus,virt");
     w.property_str("model", "Murus Virtual Machine");
     w.property_u32("murus,vm-index", index as u32);
+    w.property_str("murus,vm-name", vm.name);
     w.property_u32("interrupt-parent", GIC_PHANDLE);
 
     if !w.begin_node("chosen") {
@@ -364,6 +365,9 @@ pub fn build_linux_dtb(config: &Config, index: usize, buf: &mut [u8]) -> Option<
         return None;
     }
     if config.console_shell && !append_bytes(args, &mut args_len, b" murus.console=shell") {
+        return None;
+    }
+    if config.irq_test && !append_bytes(args, &mut args_len, b" murus.irq_test=1") {
         return None;
     }
     if vm.name == "service" {
@@ -797,6 +801,7 @@ mod tests {
             sa004_test: false,
             ipc_test: false,
             tdm_measure: false,
+            irq_test: false,
             console_escape: 1,
             console_shell: false,
             single_uart: false,

@@ -20,7 +20,7 @@
 - [x] FP/SIMD 上下文：M4 静态 1:1 直接放行（AOU-019），M5 TDM 通过 EL1 helper 保存/恢复（AOU-029）；`fp-audit` 保持 0。
 - [x] virtio-mmio 寄存器语义下沉：owner 读写全 trap，feature/queue/每队列视图由服务 VM 维护（ADR-004 偏差已消除）。
 - [ ] 服务 VM 后端故障恢复（除停机 drop 外）、backend 重启/恢复与审计。
-- [ ] vGIC 优先级/抢占、SPI/SGI 注入、虚拟 UART 中断：**批次 6 闭合**（虚拟 UART 中断 RX 注入已有 `console_inject_rx`，本批仅核验，不重做）。
+- [x] vGIC 优先级/抢占、SPI/SGI 注入、虚拟 UART 中断：**批次 6 已闭合**（`make test SCENARIO=qemu-4vm-irq` 实跑；虚拟 UART 中断 RX 注入已有 `console_inject_rx`，本批仅核验接入统一优先级来源，不重做；完整嵌套/异常路径仍见下一项留 Phase 2）。
 - [ ] 完整嵌套/异常路径：保留为 Phase 2 证据门。
 - [ ] M4 QEMU PCIe 宿主设备（NIC/blk/vsock）完整端到端与宿主通信的复核；QEMU SMMU 模型仅功能子集。
 - [ ] 自动化需求追踪报告的覆盖口径扩展（当前仅 `# Examples` 公共项；Phase 2 补模块级需求/单元测试映射）。
@@ -68,9 +68,9 @@
 | INV-4 | DMA 路径受控：安全 VM 不依赖服务 VM virtio 后端，直通 DMA 受 SMMU 约束 | QEMU 级设计已满足（ADR-004/007/009/010） | Phase 2 真板待验 |
 | INV-5 | 启动自包含：primacy 先于 service 且不等待任何 VM 就绪 | 已满足（ADR-010；service-fault-isolation 场景） | Phase 2 真板证据门保留 |
 | INV-6 | 失效出口确定：EL2 失效记录证据后确定性进入安全态；guest 同步故障只遏制故障 VM | 机制已满足；文档口径待批次 7 对齐 | Phase 2 真板证据门保留 |
-| INV-7 | 中断语义可界：vGIC 优先级/抢占、SPI/SGI 注入可机判 | **待批次 6 闭合**（`qemu-4vm-irq` 不在本批） | 批次 6 |
+| INV-7 | 中断语义可界：vGIC 优先级/抢占、SPI/SGI 注入可机判 | 已满足（Phase 1 QEMU 级；批次 6 `qemu-4vm-irq` 实跑） | Phase 2 真板证据门保留 |
 | INV-8 | 产品路径一致：QEMU 产品形态累积配置承载全部定义功能 | 已满足（批次 5 `qemu-4vm-full` 实跑） | 本批 + CI；Phase 2 真板累积配置另列 |
 | INV-9 | 异步故障单 VM 遏制：guest 侧 SError/FIQ 只终止故障 VM | **待批次 7 闭合** | 批次 7 |
 | INV-10 | 复位/重建状态一致：复位路径清零/重建目标 VM 维护状态（含 SMMU owner） | **待批次 7 闭合** | 批次 7 |
 
-- 说明：本表登记不等于 Phase 2 安全认证证据已完成；INV-1–6 的 Phase 2 证据门保留，详见 ADR-017。批次 6/7 只登记待闭合，不在本批实现或宣称通过。
+- 说明：本表登记不等于 Phase 2 安全认证证据已完成；INV-1–6 的 Phase 2 证据门保留，详见 ADR-017。批次 6 的 INV-7 已按批次 6 实跑结果登记为满足（Phase 1 QEMU 级）；INV-9/INV-10 仍待批次 7 闭合。

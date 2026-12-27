@@ -313,3 +313,16 @@ platform-qemu-virt	uart.rs	drain_tx	unsafe-block	1	raw-ptr	self // SAFETY	-
 platform-qemu-virt	uart.rs	tx_dropped	unsafe-block	1	raw-ptr	self // SAFETY	-
 platform-qemu-virt	uart.rs	console_getc	unsafe-block	1	mmio	self // SAFETY	-
 platform-qemu-virt	uart.rs	console_getc	unsafe-block	2	mmio	self // SAFETY	-
+hv-core	boot.rs	irq_priority	unsafe-block	1	call	self // SAFETY	-
+hv-core	boot.rs	irq_priority	unsafe-block	2	raw-ptr	self // SAFETY	-
+hv-core	boot.rs	irq_target_vcpu	unsafe-block	1	call	self // SAFETY	-
+hv-core	boot.rs	log_irq_overflow	unsafe-block	1	call	self # Safety	-
+hv-core	boot.rs	log_irq_overflow	unsafe-block	2	raw-ptr	self # Safety	-
+hv-core	boot.rs	log_irq_overflow	unsafe-block	3	call	self # Safety	-
+hv-core	boot.rs	log_irq_overflow	unsafe-decl	1	raw-ptr	self # Safety	-
+hv-core	boot.rs	log_spi_route	unsafe-block	1	call	self // SAFETY	-
+hv-core	boot.rs	queue_irq	unsafe-block	1	raw-ptr	self // SAFETY	-
+hv-core	boot.rs	queue_irq	unsafe-block	2	raw-ptr	self // SAFETY	-
+hv-core	boot.rs	queue_irq	unsafe-block	3	call	self // SAFETY	-
+hv-core	boot.rs	queue_irq	unsafe-decl	1	raw-ptr	self # Safety	-
+hv-core	boot.rs	vm_vcpu_is_halted	unsafe-block	1	raw-ptr	self // SAFETY	-

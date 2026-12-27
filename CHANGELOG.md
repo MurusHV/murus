@@ -8,6 +8,16 @@
 
 ## [Unreleased]
 
+### Added / Changed (2026-12-22 重构批次 6：ASIL-D 仪表准入不变量 / ADR-017 INV-7)
+
+- vGIC 中断语义补齐：注入优先级改为读取目标 vCPU 的 guest `GICD_IPRIORITYR`/`GICR_IPRIORITYR0`（未实现位默认 `0xA0`），待注入队列按数值优先级出队并保留显式溢出计数（容量仍为编译期 `MAX_PENDING`，不引入动态分配）；per-vCPU 虚拟中断状态使用静态池；新增只读 `vgic::PendingQueue` 优先级单元测试与 GIC 优先级寄存器单测。
+- 通用 SPI 注入：`[[irq]]` 路由按 `vm`/`vcpu` 目标投递并在目标 vCPU 上检查使能，所有配置路由统一记账/掩码/恢复（保留 35..38 INTx 行为）；虚拟 UART 中断使用统一优先级来源（仅核验）。
+- 唯一新增 hypercall `HVC #6`：同 VM 跨 vCPU SGI 注入，`x0`=目标 vCPU 索引、`x1`=SGI INTID 0..=15；返回 `0`/INVALID/`NOT_READY`；越界或 INTID>15 返回 INVALID，目标未 live 返回 NOT_READY 且不修改 pending；`HVC #0`–`#5` 语义与 IPC ring 布局未改，不扩大 `MAX_IPC_CHANNELS`。
+- 新增 `qemu-4vm-irq` 场景（`crates/platform-qemu-virt/config/qemu-4vm-irq.toml`、`tools/test-irq.py`、`scenarios.json`、CI `qemu-guest-scenarios`）：路线 A 的 4 个 Linux 占位 VM，`guest2` 2 vCPU@pCPU3 静态 TDM，primacy 的 virtio-mmio net/vsock 与 guest2 的 virtio-mmio blk 使用独立 SPI 路由；机判 vGIC 优先级顺序/抢占/EOI、HVC #6 边界负例、guest2 双向 SGI 各恰好处理一次、SPI 48/49 不误投、零溢出，演示顺序不依赖 QEMU TCG 墙钟。
+- guest 工件：新增内核 driver `drivers/misc/murus-irq.c`（目标补丁队列 `0002-murus-irq.patch`）与 `murus-irq-test` 测试程序，仅在 `murus.irq_test=1` 时启用；init 在通过 IRQ 断言后触发 virtio-net/virtio-blk I/O 以供宿主观测 SPI 路由；`tarball/m3` 重建并生成 `SHA256SUMS`。
+- service-vm：virtio 后端从单一 peer RAM 改为按设备记录 peer 区间，支持同一服务后端服务不同 VM 拥有的多个 virtio-mmio 设备；不改 virtio 寄存器/队列转发语义。
+- 文档：ADR-017 回填 INV-7 实现说明与攻击面、AOU-032（HVC #6）、`doc/phase2-preflight.md` 将 INV-7 登记为已满足（Phase 1 QEMU 级；INV-9/INV-10 仍待批次 7）、`architecture-freeze.md`/`phase1-audit.md`/需求 E1（90 段）与场景文档同步；证据见 `docs/murus-refactor/run/06-report.md`（本机 QEMU 11.1.3；CI 固定 10.2.1 以 CI 日志为准）。
+
 ### Added / Changed (2026-12-22 重构批次 5：CI、文档拆分与遗留项收口)
 
 - CI 收敛为两个逻辑 job：`build-and-test`（`make check` + 免工件场景，不检出 sibling、不构建 guest 工件）与 `qemu-guest-scenarios`（一次检出、一次共享 setup、一次 `build-all.sh`，经 `make test` 运行全部需工件场景）；新增共享 composite action `.github/actions/setup`。

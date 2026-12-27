@@ -111,25 +111,25 @@ draft ──(PR 合并)──▶ approved ──(需求变更)──▶ retired
 | `murus_hv_core::smmu::fnv1a64` | doctest |
 | `murus_hv_core::smmu::expected_word0` | doctest |
 
-### 6.2 书面降级（64 项）
+### 6.2 书面降级（65 项）
 
 理由分两类，均已在各函数的 doc-comment `# Examples` 段内写明：
 
 **AArch64 内联汇编 / MMIO / EL2 入口与永不返回路径**（40 项）：`arch::sysregs`（13）、`arch::vectors::install`（1）、`arch::context::{save_sysregs, restore_sysregs, restore_and_eret}`（3）、`arch::boot`（2）、`boot::run`（1）、`gic`（6）、`timer`（3）、`uart`（8）、`platform_qemu_virt` 的 `semihosting_exit` 与平台入口/辅助（3）—— 均含 `mrs`/`msr`/`hlt`/MMIO 访问或为 EL2 入口，仅在 AArch64 EL2 有效，由 `make test-run`（QEMU）覆盖。
 
-**配置 / 镜像 / stage-2 / 工具与平台新增项**（24 项）：`hv-core::config`（10）、`image`（5）、`stage2`（2）、`murus-config` 的加载/生成函数（7）—— 以 `# Examples` 内的书面降级说明覆盖（配置/镜像由 host 单测与 CI 负向夹具覆盖，平台生成由 QEMU 集成测试覆盖）；`hv-core::smmu` 的 2 项为 doctest。
+**配置 / 镜像 / stage-2 / 工具与平台新增项**（25 项）：`hv-core::config`（10）、`image`（5）、`stage2`（2）、`murus-config` 的加载/生成函数（7）、`hv-core::vgic` 的 `HVC #6` 状态常量（1，内部 ABI；`qemu-4vm-irq` 覆盖）—— 以 `# Examples` 内的书面降级说明覆盖（配置/镜像由 host 单测与 CI 负向夹具覆盖，平台生成由 QEMU 集成测试覆盖）；`hv-core::smmu` 的 2 项为 doctest。
 
-合计 25（fn doctest）＋64（降级）＝89 个 `# Examples` 段；其中缩进 4 的有 23 个 doctest + 10 个降级，列 0 的有 2 个 doctest + 54 个降级。
+合计 25（fn doctest）＋65（降级）＝90 个 `# Examples` 段；其中缩进 4 的有 23 个 doctest + 10 个降级，列 0 的有 2 个 doctest + 55 个降级。
 
 ### 6.3 对账口径（机器可判）
 
 `# Examples` 段分两种缩进：模块级/自由函数与 `extern "C"` 声明在列 0（`/// # Examples`），`impl` 块内的方法缩进 4 格（`    /// # Examples`）。三条 grep 命令的输出必须与下面的构成逐项相等（`cargo test --doc -- --list` 另行验证 doctest 数为 23）：
 
 ```console
-$ grep -rh '/// # Examples' crates --include='*.rs' | wc -l       # 89
-89
-$ grep -rh '^/// # Examples' crates --include='*.rs' | wc -l      # 56（列 0）
-56
+$ grep -rh '/// # Examples' crates --include='*.rs' | wc -l       # 90
+90
+$ grep -rh '^/// # Examples' crates --include='*.rs' | wc -l      # 57（列 0）
+57
 $ grep -rh '^    /// # Examples' crates --include='*.rs' | wc -l  # 33（缩进 4）
 33
 $ cargo test --doc -- --list | grep -c ': test'                   # 25
@@ -139,9 +139,9 @@ $ cargo test --doc -- --list | grep -c ': test'                   # 25
 构成：
 
 ```text
-89 = 56（列 0：2 个 fn doctest + 54 个书面降级）
+90 = 57（列 0：2 个 fn doctest + 55 个书面降级）
    + 33（缩进 4：23 个 fn doctest + 10 个书面降级）
-   = 25 个 doctest + 64 个降级
+   = 25 个 doctest + 65 个降级
 ```
 
 `cargo test --doc --workspace` 另行验证 25 个 doctest 可运行（25 个 fn）。

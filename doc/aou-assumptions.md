@@ -178,7 +178,7 @@
 
 **假设**：QEMU `cortex-a72` 的 `ICH_VTR_EL2.Num_LRs = 4`；EL2 用 `ICH_HCR_EL2.En` 使能 vGIC，`ICH_VMCR_EL2` 使能 Group 1；注入的 Group 1 LR 同时置 EOI 位（bit 41），以便 guest EOI 时产生维护中断（PPI 25）。vGIC 维护中断是 level 语义：只要已完成 LR 的 EOI 位未清，中断保持；EL2 在维护中断处理中读 `ICH_MISR_EL2/ICH_EISR_EL2` 并把 State=Invalid 且 EOI=1 的 LR 清零。LR 满时每个 VM 有 8 项软件待注入队列（FIFO、去重、满时丢弃），在下次注入机会排空。
 
-**为什么成立**：QEMU vGIC 实现中，不设 LR EOI 位则 guest EOI 不会触发维护中断（M2 调试实测，缺 EOI 位导致维护风暴/无维护交付）；异步清理已完成 LR 是避免 level 维护中断风暴的必要步骤。当前只注入虚拟定时器 INTID 27；SPI/SGI 注入、优先级/抢占与 vCPU 多 vCPU 调度尚未接入。
+**为什么成立**：QEMU vGIC 实现中，不设 LR EOI 位则 guest EOI 不会触发维护中断（M2 调试实测，缺 EOI 位导致维护风暴/无维护交付）；异步清理已完成 LR 是避免 level 维护中断风暴的必要步骤。**2026-12-27 批次 6 追加更正**：上述“只注入虚拟定时器 INTID 27；SPI/SGI 注入、优先级/抢占尚未接入”为 M2 时点状态；批次 6 已实现按 guest GIC 优先级排序的 per-vCPU 静态待注入队列（容量仍为 8、溢出显式计数）、统一优先级来源（未实现位默认 `0xA0`）、按 `[[irq]]` 路由的通用 SPI 注入及 `HVC #6` 同 VM 跨 vCPU SGI 注入，优先级/抢占/EOI 语义以 `qemu-4vm-irq` 实跑为准（见 `docs/murus-refactor/run/06-report.md`）。
 
 **证据 ID**：`EVID-VGIC-MAINT`（M2：`make test-run` 日志出现 `[vgic maint]`，三个 VM 均收到 vtimer，无维护风暴）
 
@@ -334,4 +334,13 @@
 
 **假设**：Linux guest 通过宿主构建期生成的 DTB 发现通用 IPC 端点。根节点携带 `murus,vm-index`；每个属于该 VM 的通道在 DTB 中生成一个 `ipc@<base>` 平台节点，携带 8 KiB `reg`、`murus,channel-id`、`murus,role`（sender/receiver）、`murus,peer-vm` 以及 receiver 的 GIC SPI 中断；EL2 仍只实现 AOU-030 的静态共享区与 `HVC #4` 门铃，不解析环形索引或业务 payload。Linux 侧使用内置 platform 驱动 `drivers/misc/murus-ipc.c`，把共享区映射为 `/dev/murus-ipcN`：sender 写共享区后通过 ioctl 执行 `HVC #4`，receiver 在虚拟 IRQ 后读取并 ACK。驱动必须以 built-in（`CONFIG_MURUS_IPC=y`）与内核一起构建，rootfs 中放置静态测试程序 `murus-ipc-test`；测试程序枚举本 VM 的全部端点并在单一线程事件循环中并发处理同 VM 的多发多收端点。`murus.ipc_test=1` bootarg 仅对拥有 IPC 端点的 VM 写入，没有端点的 `service` 不运行 IPC 测试。
 
-**为什么选择**：DTB 发现符合「host 生成 DTB、运行时 EL2 不解析 DTB/TOML」的边界；HVC 门铃与 bare-metal IPC 共用同一 capability/失败语义，避免为 Linux 复制 EL2 逻辑。**证据 ID**：`EVID-M3-IPC-LINUX`（`make test SCENARIO=qemu-4vm-ipc`：guest1/guest2 按 6 条通道逐条输出配对的 `send PASS channel=<idx> to=<vm>` / `recv PASS channel=<idx> from=<vm>`，`service` 只启动不跑 IPC；host DTB 单测覆盖 IPC 节点与 bootarg 门控；`murus-ipc-test` 已进入 artifact lock）。**失效后果**：driver/DTB ABI 不匹配时 Linux 设备无法 probe，测试直接失败；驱动或 guest 不遵守环形协议时只影响该通道，EL2 不介入 payload。
+**为什么选择**：DTB 发现符合「host 生成 DTB、运行时 EL2 不解析 DTB/TOML」的边界；HVC 门铃与 bare-metal IPC 共用同一 capability/失败语义，避免为 Linux 复制 EL2 逻辑。**证据 ID**：`EVID-M3-IPC-LINUX`（`make test SCENARIO=qemu-4vm-ipc`：guest1/guest2 按 6 条通道逐条输出配对的 `send PASS channel=<idx> to=<vm>` / `recv PASS channel=<idx> from=<vm>`，`service` 只启动不跑 IPC；host DTB 单测覆盖 IPC 节点与 bootarg 门控；`murus-ipc-test` 已进入 `tarball/m3` 工件与 `SHA256SUMS`）。**失效后果**：driver/DTB ABI 不匹配时 Linux 设备无法 probe，测试直接失败；驱动或 guest 不遵守环形协议时只影响该通道，EL2 不介入 payload。
+
+
+## AOU-032 HVC #6 同 VM 跨 vCPU SGI 注入（批次 6）
+
+**假设**：SGI 注入的唯一 guest 入口是新增 hypercall `HVC #6`（立即数 6），`x0` = 调用者所属 VM 内的目标 vCPU 索引（0-based），`x1` = SGI INTID（0..=15）；返回 `x0`：`0` 成功、`u64::MAX` 表示 INVALID（目标 vCPU 越界或 INTID>15，输入无效）、`u64::MAX-1` 表示 NOT_READY（目标 vCPU 尚未启动或处于 halted，未修改 pending，调用者可重试）。hypercall 不接受 VM 选择器，不能以任何参数跨越同一 VM 边界；EL2 校验后仅设置目标 vCPU 的静态 16-bit SGI pending 位（去重/合并），在目标下次被调度/进入 EL2 时按目标 GICR 优先级（默认 `0xA0`）作为 Group 1 虚拟 IRQ 注入，guest 以常规 IAR/EOI 处理。per-vCPU 虚拟中断状态全部来自编译期静态池，不使用动态分配或忙等；目标合法性以 VM 配置的 `vcpus` 与运行时 live 状态判断，不使用硬编码 VM 数量或 pCPU 绑定推断。
+
+**为什么选择**：让 SGI 保持“guest 自有的同 VM 内同步机制”，由 guest 通过标准 GIC 接口发起并接收，EL2 不解析 guest 业务；与现有 HVC #4 IPC 门铃不同，此入口不携带共享内存/payload，避免把跨 VM 共享语义混入 SGI。攻击面限定为：调用者只能影响同 VM 内合法目标 vCPU 的 16 个 SGI 之一；NOT_READY/INVALID 不改变任何状态；错误输入不泄露其它 VM 状态；目标未 live 的调用可重试而不污染队列。跨 VM SGI/任意 INTID 注入在此 ABI 下不可表达，也不提供新 hypercall/寄存器接口绕过。EL2 只有一个 guest 可控的新增 hypercall ID，HVC #0–#5 语义与 IPC ring 布局保持不变。
+
+**证据 ID**：`EVID-M3-IRQ`（`make test SCENARIO=qemu-4vm-irq`：`guest2` 两 vCPU 双向各处理一次并输出可机判的 `sgi send`/`sgi recv` 标记；目标越界与 INTID>15 返回 INVALID，目标未 live 返回 NOT_READY；host SPI 路由/未误投；vGIC 优先级顺序、抢占、EOI 与无溢出断言；日志与断言顺序不以 QEMU TCG 墙钟为判据，见 AOU-028）。**失效后果**：若 ABI/状态码或 live 判定错误，负例测试失败或错误地修改 pending；若 per-vCPU 状态隔离失效，同 VM 两个 vCPU 可能互相丢/重复注入，场景会以计数和 LR/EOI 状态失败；不影响其它 VM 的状态清零/隔离语义。真板中断延迟/WCET 仍留 Phase 2（AOU-028），本假设仅覆盖 QEMU 级功能不变量。

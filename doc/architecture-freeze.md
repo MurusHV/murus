@@ -19,6 +19,12 @@
 - **platform trait**：`platform-trait-1.2.0`，签名/语义/版本见 [platform-trait-freeze.md](./platform-trait-freeze.md)，反向依赖检查 CI 化。1.1.0 的交互 console 方法与 1.2.0 的 `console_output_dropped` 均为默认实现，旧平台无需迁移。
 - **安全/需求证据链**：E1 覆盖表、unsafe 落点清单、fp-audit 零命中、AOU/ADR/NOTES/CHANGELOG、需求追踪报告。
 
+## 批次 6 追加说明（2026-12-27，INV-7 中断语义）
+
+- vGIC 注入优先级从目标 vCPU 的 guest GIC 优先级寄存器读取（未实现位 `0xA0`），待注入队列按优先级出队并保留溢出计数；per-vCPU 虚拟中断状态为编译期静态池，不引入动态分配。
+- 通用 SPI 注入按 `[[irq]]` 路由的 `vm`/`vcpu` 投递并按目标 vCPU 检查使能；同 VM 跨 vCPU SGI 仅经唯一新增 `HVC #6`（ABI/状态码见 AOU-032），`HVC #0`–`#5`、IPC ring 布局、调度/TDM 算法、SMMU 五步、stage-2 规则、FP 策略与 virtio 转发语义不变。
+- 新增专项场景 `qemu-4vm-irq`（路线 A：Linux 占位 + virtio-mmio，4 个 Linux 占位，`guest2` 2 vCPU@TDM，不启用 `[pcie]/[smmu]/[shim]`）；该场景使用独立配置，`qemu-4vm-full` 的产品形态累积职责不变。证据见 `docs/murus-refactor/run/06-report.md`。
+
 ## 已知偏差（已在 AOU/ADR 记录）
 
 - **FP/SIMD**：guest 直通；M4 静态 1:1 绑定直接放行（AOU-019），M5 TDM vCPU 分时由 EL1 helper 保存/恢复 `q0–q31`/`FPCR`/`FPSR`（AOU-029）。`fp-audit` 仍要求 EL2 自身 0 条 FP/SIMD 指令。
