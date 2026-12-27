@@ -8,6 +8,14 @@
 
 ## [Unreleased]
 
+### Added / Changed (2026-12-22 重构批次 7：故障遏制、复位一致性与外部重启接口)
+
+- INV-9：lower-EL FIQ/SError 由 `hv_async_handler` 归因当前 VM，记录 VM/核/kind/ESR/FAR/ELR 证据并将整个 VM 置为 halted（全部 vCPU 不调度），发布 `vm-state state=guest-fault`；其它 VM 继续调度，不再 `p.exit(3)`/整机复位；EL2/嵌套异常仍走 INV-6 安全出口；同步 guest fault/test-run 语义未变。QEMU `platform-qemu-virt` 仅为真实 lower-EL FIQ 夹具启用 GICv3 Group0 路由，既有 Group1/中断场景语义未变。
+- INV-10：`reset_vm` 清空分区/镜像/DTB 或 shim、descriptor、全部 vCPU 上下文/FP/cntvoff、vGIC 与每 vCPU pending/SGI、console RX/焦点、IPC pending、virtio pending/drop，并复位 SMMU owner 的 `SMMU_LOCKED`/`SMMU_PROBE_DONE`/审计寄存器快照，重载 shim 入口+描述符后重走 program-then-lock 五步（枚举→审计→lock→锁后写 probe `state_unchanged=1`→切 Linux）；SMMU ID 复核对不上时确定性拒绝；新增主机单测覆盖清理/校验。
+- ADR-018：合入 `doc/architecture-decisions.md`（紧随 ADR-017）——外部安全岛单 VM 重启走 Platform 事件通道而非 guest hypercall；`Platform` trait EVOLUTION 追加带默认实现的 `poll_platform_command`/`publish_vm_state`/`wait_for_idle`（`platform-trait-1.3.0`）；新增静态 `restart_allowlist`（默认空，校验器 `ErrorCode::RestartAllowlist`=0x02C 拒绝未知/重复），`qemu-4vm-full.toml` 仅允许 `service`/`guest1`；EL2 校验动作/目标/允许列表/seq/目标已 halted，非法/陈旧/重复命令确定性拒绝且不影响运行 VM；QEMU 非 guest 映射控制/状态夹具经共享 EL2 路径投递并发布 `[Murus] vm-state ...`/`[Murus] external restart ...`；EL2 不含看门狗/健康策略/自动重启。
+- 新增场景 `qemu-4vm-vm-fault-isolation`（复用 `qemu-4vm-virtio.toml`）与 `qemu-4vm-vm-restart`（复用 `qemu-4vm-full.toml`），接入 `scenarios.json`、CI `qemu-guest-scenarios` 与场景文档。
+- 文档：`doc/architecture-decisions.md`（ADR-017 INV-6/9/10 状态回填 + ADR-018 合入）、`doc/platform-trait-freeze.md`（1.3.0）、`doc/phase2-preflight.md`（INV-9/10 状态 + 批次 7 收口/Phase 2 残留）、`doc/aou-assumptions.md`（AOU-009/EVID-NO-WATCHDOG 更正 + AOU-033..037）、`doc/requirements.md`（E1 97 段/26 doctest/71 降级）、`architecture-freeze.md`/`phase1-audit.md`/`doc/user/scenarios.md`/README/CI 同步；证据见 `docs/murus-refactor/run/07-report.md`。
+
 ### Added / Changed (2026-12-22 重构批次 6：ASIL-D 仪表准入不变量 / ADR-017 INV-7)
 
 - vGIC 中断语义补齐：注入优先级改为读取目标 vCPU 的 guest `GICD_IPRIORITYR`/`GICR_IPRIORITYR0`（未实现位默认 `0xA0`），待注入队列按数值优先级出队并保留显式溢出计数（容量仍为编译期 `MAX_PENDING`，不引入动态分配）；per-vCPU 虚拟中断状态使用静态池；新增只读 `vgic::PendingQueue` 优先级单元测试与 GIC 优先级寄存器单测。

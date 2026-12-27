@@ -393,6 +393,43 @@ pub unsafe fn configure_vgic() {
     }
 }
 
+/// Acknowledges the current Group 0 interrupt and returns its INTID.
+///
+/// Used by the lower-EL FIQ containment path (INV-9): the platform reserves
+/// physical Group 0 SGI 15 as its asynchronous fault-injection event.
+///
+/// # Safety
+/// Must be called from the EL2 FIQ handler while a Group 0 interrupt is active.
+///
+/// # Examples
+///
+/// No runnable example (AArch64 inline assembly, host-incompatible); exercised
+/// by `make test SCENARIO=qemu-4vm-vm-fault-isolation` under QEMU.
+pub unsafe fn ack_group0() -> u64 {
+    let iar: u64;
+    // SAFETY: caller guarantees an active Group 0 interrupt at EL2.
+    unsafe {
+        core::arch::asm!("mrs {v}, icc_iar0_el1", v = out(reg) iar);
+    }
+    iar & 0x00FF_FFFF
+}
+
+/// Signals end-of-interrupt for Group 0 `intid`.
+///
+/// # Safety
+/// `intid` must be the value returned by [`ack_group0`].
+///
+/// # Examples
+///
+/// No runnable example (AArch64 inline assembly, host-incompatible); exercised
+/// by `make test SCENARIO=qemu-4vm-vm-fault-isolation` under QEMU.
+pub unsafe fn eoi_group0(intid: u64) {
+    // SAFETY: caller passes the previously acknowledged Group 0 INTID.
+    unsafe {
+        core::arch::asm!("msr icc_eoir0_el1, {v}", v = in(reg) intid);
+    }
+}
+
 /// Injects a pending Group 1 virtual interrupt into a free list register.
 ///
 /// The LR count is read from `ICH_VTR_EL2` (implementation defined; 4 on the

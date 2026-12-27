@@ -446,6 +446,14 @@ pub struct Config {
     /// EL2 logs and the interactive console mux (the ADR-016 target shape).
     /// Dual-UART boards keep this false.
     pub single_uart: bool,
+    /// Build-time static allow-list of VM names that an external platform
+    /// command may restart (ADR-018).
+    ///
+    /// Empty means every external restart request is rejected. EL2 never
+    /// consults runtime data for this policy; it is validated here and
+    /// compiled into the image. An entry must name a configured VM and must
+    /// not be repeated.
+    pub restart_allowlist: &'static [&'static str],
     /// VMs.
     pub vms: &'static [VmConfig],
     /// Interrupt routes.
@@ -612,6 +620,8 @@ pub enum ErrorCode {
     IpcOverlap,
     /// An IPC channel interrupt is out of range or conflicts with the receiver.
     IpcIrq,
+    /// External-restart static allow-list entry is unknown or repeated.
+    RestartAllowlist,
 }
 
 impl ErrorCode {
@@ -666,6 +676,7 @@ impl ErrorCode {
             ErrorCode::Ipc => 0x029,
             ErrorCode::IpcOverlap => 0x02A,
             ErrorCode::IpcIrq => 0x02B,
+            ErrorCode::RestartAllowlist => 0x02C,
         }
     }
 }
@@ -855,6 +866,22 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
         for other in &vms[..i] {
             if overlaps(vm.uart_base, PAGE_SIZE, other.uart_base, PAGE_SIZE) {
                 return Err(err(ErrorCode::UartOverlap, i));
+            }
+        }
+    }
+
+    // External-restart static allow-list: every entry names a configured VM
+    // and appears at most once (ADR-018). An empty list rejects every command.
+    if config.restart_allowlist.len() > MAX_VMS {
+        return Err(err(ErrorCode::RestartAllowlist, 0));
+    }
+    for (i, &name) in config.restart_allowlist.iter().enumerate() {
+        if !vms.iter().any(|vm| vm.name == name) {
+            return Err(err(ErrorCode::RestartAllowlist, i));
+        }
+        for other in &config.restart_allowlist[..i] {
+            if *other == name {
+                return Err(err(ErrorCode::RestartAllowlist, i));
             }
         }
     }
@@ -1471,6 +1498,7 @@ mod tests {
             console_escape: 0x01,
             console_shell: false,
             single_uart: false,
+            restart_allowlist: &[],
             vms: &[],
             irq_routes: &[],
             virtio: &[],

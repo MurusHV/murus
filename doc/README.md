@@ -28,11 +28,11 @@
 
 | 文档 | 内容 |
 | --- | --- |
-| [architecture-decisions.md](architecture-decisions.md) | ADR-001..017（含 2026-12-24 ASIL-D 更正、ADR-016/017） |
+| [architecture-decisions.md](architecture-decisions.md) | ADR-001..018（含 2026-12-24 ASIL-D 更正、ADR-016/017/018） |
 | [architecture-freeze.md](architecture-freeze.md) | Phase 1 架构冻结与范围 |
 | [platform-trait-freeze.md](platform-trait-freeze.md) | `platform` trait 冻结与 changelog |
 | [requirements.md](requirements.md)、[aou-assumptions.md](aou-assumptions.md) | 需求 E1 与假设 |
-| [phase1-audit.md](phase1-audit.md) | Phase 1 完成度审计（含批次 1–5 行） |
+| [phase1-audit.md](phase1-audit.md) | Phase 1 完成度审计（含批次 1–7 行） |
 | [phase2-preflight.md](phase2-preflight.md) | Phase 2 前置、ASIL-D 不变量登记 |
 | [traceability-report.md](traceability-report.md) | 需求追踪矩阵 |
 | [functional-safety-certification.md](functional-safety-certification.md) | 认证路径分析 |

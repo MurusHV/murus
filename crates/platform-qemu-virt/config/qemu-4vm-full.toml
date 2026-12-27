@@ -9,6 +9,10 @@ smp = true
 
 console_escape = 1
 console_shell = false
+# ADR-018 static allow-list for platform-issued single-VM restarts (Phase 1).
+# primacy is deliberately absent so the negative restart test can prove that a
+# non-allow-listed target is rejected without changing VM state.
+restart_allowlist = ["service", "guest1"]
 sa004_test = false
 ipc_test = true
 tdm_measure = false

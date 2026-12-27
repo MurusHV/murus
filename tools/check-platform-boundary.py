@@ -20,9 +20,10 @@ PLATFORM_DIRS = [REPO / "crates/platform-qemu-virt/src", REPO / "crates/smmu-shi
 def public_roots() -> set:
     text = LIB.read_text()
     # Stable platform contract only: the trait and its interrupt enum, the
-    # generated configuration types, and the core entry point. Other public
-    # modules are internal to hv-core and must not be imported by a platform.
-    roots = {"Platform", "El2Irq", "config", "boot"}
+    # generated configuration types, the core entry point, and the ADR-018
+    # external-command/status contract types (platform-trait-1.3.0). Other
+    # public modules are internal to hv-core and must not be imported.
+    roots = {"Platform", "El2Irq", "config", "boot", "lifecycle"}
     # Keep the parser honest about the crate root actually exporting these.
     exports = set()
     for m in re.finditer(r"^pub\s+use\s+([^;]+);", text, re.M):

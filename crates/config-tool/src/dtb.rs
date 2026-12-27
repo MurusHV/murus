@@ -805,6 +805,7 @@ mod tests {
             console_escape: 1,
             console_shell: false,
             single_uart: false,
+            restart_allowlist: &[],
             vms,
             irq_routes: &[],
             virtio: &[],

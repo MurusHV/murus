@@ -31,6 +31,7 @@
 pub mod config;
 pub mod image;
 pub mod ipc;
+pub mod lifecycle;
 pub mod partition;
 pub mod platform;
 pub mod scheduler;
@@ -51,6 +52,9 @@ pub mod boot;
 #[cfg(target_arch = "aarch64")]
 pub(crate) mod virtio;
 
+pub use lifecycle::{
+    CommandDecision, PlatformCommand, VmLifecycleState, VmStateEvent, VmStateReason,
+};
 pub use partition::Partition;
 pub use platform::{El2Irq, Platform};
 pub use vm::{GuestContext, Vm, VmId};

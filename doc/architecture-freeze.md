@@ -16,7 +16,7 @@
 - **virtio-mmio 转发边界**：核心只做寄存器页写陷阱转发、原始写应用与服务 mailbox 通知，不解析 feature/queue 语义；virtqueue 共享内存直通；blk/net/vsock 设备子集；共享页 owner 只读、服务 VM 可写 canonical、alias 只读；越权/停机 drop 语义经 SA-004 验证。
 - **SMMU program-then-lock（Phase 1 QEMU 级）**：五步在 QEMU SMMUv3 模型上执行，服务 VM 两阶段（无中断 EL1 shim → 核心审计/锁定 → Linux）；不声称真板攻击面结论。
 - **TDM**：M1 最小格式与 M5 测量共用；静态预算、`CNTPCT_EL0` 记录、报告脚本；M5 报告见 [m5-tdm-report.md](./m5-tdm-report.md)。
-- **platform trait**：`platform-trait-1.2.0`，签名/语义/版本见 [platform-trait-freeze.md](./platform-trait-freeze.md)，反向依赖检查 CI 化。1.1.0 的交互 console 方法与 1.2.0 的 `console_output_dropped` 均为默认实现，旧平台无需迁移。
+- **platform trait**：`platform-trait-1.3.0`，签名/语义/版本见 [platform-trait-freeze.md](./platform-trait-freeze.md)，反向依赖检查 CI 化。1.1.0 的交互 console 方法、1.2.0 的 `console_output_dropped` 与 1.3.0 的外部单 VM 重启/状态发布方法（`poll_platform_command`/`publish_vm_state`/`wait_for_idle`）均为默认实现，旧平台无需迁移。
 - **安全/需求证据链**：E1 覆盖表、unsafe 落点清单、fp-audit 零命中、AOU/ADR/NOTES/CHANGELOG、需求追踪报告。
 
 ## 批次 6 追加说明（2026-12-27，INV-7 中断语义）

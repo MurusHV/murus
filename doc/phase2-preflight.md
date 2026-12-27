@@ -67,10 +67,20 @@
 | INV-3 | 配置静态可审计：全部资源来自构建期配置，非法配置启动前拒绝 | 已满足（Phase 1 QEMU 级） | Phase 2 真板证据门保留 |
 | INV-4 | DMA 路径受控：安全 VM 不依赖服务 VM virtio 后端，直通 DMA 受 SMMU 约束 | QEMU 级设计已满足（ADR-004/007/009/010） | Phase 2 真板待验 |
 | INV-5 | 启动自包含：primacy 先于 service 且不等待任何 VM 就绪 | 已满足（ADR-010；service-fault-isolation 场景） | Phase 2 真板证据门保留 |
-| INV-6 | 失效出口确定：EL2 失效记录证据后确定性进入安全态；guest 同步故障只遏制故障 VM | 机制已满足；文档口径待批次 7 对齐 | Phase 2 真板证据门保留 |
+| INV-6 | 失效出口确定：EL2 失效记录证据后确定性进入安全态；guest 同步故障只遏制故障 VM | 已满足（Phase 1 QEMU 级；批次 7 文档口径对齐） | Phase 2 真板证据门保留 |
 | INV-7 | 中断语义可界：vGIC 优先级/抢占、SPI/SGI 注入可机判 | 已满足（Phase 1 QEMU 级；批次 6 `qemu-4vm-irq` 实跑） | Phase 2 真板证据门保留 |
 | INV-8 | 产品路径一致：QEMU 产品形态累积配置承载全部定义功能 | 已满足（批次 5 `qemu-4vm-full` 实跑） | 本批 + CI；Phase 2 真板累积配置另列 |
-| INV-9 | 异步故障单 VM 遏制：guest 侧 SError/FIQ 只终止故障 VM | **待批次 7 闭合** | 批次 7 |
-| INV-10 | 复位/重建状态一致：复位路径清零/重建目标 VM 维护状态（含 SMMU owner） | **待批次 7 闭合** | 批次 7 |
+| INV-9 | 异步故障单 VM 遏制：guest 侧 SError/FIQ 只终止故障 VM | 已满足（Phase 1 QEMU 级；批次 7 `qemu-4vm-vm-fault-isolation` 实跑） | Phase 2 真板证据门保留 |
+| INV-10 | 复位/重建状态一致：复位路径清零/重建目标 VM 维护状态（含 SMMU owner） | 已满足（Phase 1 QEMU 级；批次 7 `qemu-4vm-vm-restart` 实跑） | Phase 2 真板证据门保留 |
 
-- 说明：本表登记不等于 Phase 2 安全认证证据已完成；INV-1–6 的 Phase 2 证据门保留，详见 ADR-017。批次 6 的 INV-7 已按批次 6 实跑结果登记为满足（Phase 1 QEMU 级）；INV-9/INV-10 仍待批次 7 闭合。
+- 说明：本表登记不等于 Phase 2 安全认证证据已完成；INV-1–6 的 Phase 2 证据门保留，详见 ADR-017。批次 6 的 INV-7 已按批次 6 实跑结果登记为满足（Phase 1 QEMU 级）；批次 7 已按实跑结果把 INV-9/INV-10 登记为满足（Phase 1 QEMU 级），INV-6 文档口径同步对齐。
+
+## 2026-12-27 重构批次 7 收口（故障遏制、复位一致性、外部重启接口）
+
+- [x] INV-9：lower-EL FIQ/SError 由 `hv_async_handler` 归因当前 VM、记录 VM/核/kind/ESR/FAR/ELR 证据、halt 整个 VM 并发布 `vm-state state=guest-fault`；其它 VM 继续调度，不触发 `p.exit(3)`/整机 PSCI 复位；EL2/嵌套异常仍走确定性安全出口。`make test SCENARIO=qemu-4vm-vm-fault-isolation` 实跑 PASS（QEMU 11.1.3；真实 Group-0 FIQ 注入，非 test-only 绕过）。
+- [x] INV-10：`reset_vm` 清分区/镜像/DTB 或 shim、descriptor、全部 vCPU 上下文/FP/cntvoff、vGIC 与每 vCPU pending/SGI、console RX/焦点、IPC pending、virtio pending/drop，并复位 SMMU owner 的 lock/probe/审计快照，重走 program-then-lock 五步；`make test SCENARIO=qemu-4vm-vm-restart` 实跑 PASS（含 SMMU owner 五步重现与 `state_unchanged=1`）。
+- [x] ADR-018 合入 `doc/architecture-decisions.md`（紧随 ADR-017）：外部安全岛单 VM 重启=平台事件通道，非 guest hypercall；`Platform` trait EVOLUTION 追加 `poll_platform_command`/`publish_vm_state`/`wait_for_idle`（`platform-trait-1.3.0`）；静态 `restart_allowlist`（默认空，`ErrorCode::RestartAllowlist`），`qemu-4vm-full` 仅允许 `service`/`guest1`；非法/未允许/未知动作/陈旧/重复 seq/未 halted 均确定性拒绝且不影响运行 VM；QEMU 控制/状态区不映射任何 guest stage-2；EL2 不含看门狗/健康策略/自动重启。
+- [x] AOU-009/EVID-NO-WATCHDOG 更正（Phase 1 生产致命出口为平台整机复位，EL2 无主动看门狗/自动恢复；安全机制归平台/AoU）、新增批次 7 AOU/EVID 条目；需求 E1 与 traceability 报告同步。
+- [x] 既有场景回归（含 `qemu-4vm-irq`、`qemu-4vm-full`、`qemu-4vm-smmu-audit-reject`、virtio/service-fault-isolation 等）与 `make check` PASS；CI 场景登记与 `doc/user/scenarios.md`、`check-rename` 同步。
+- [ ] Phase 2 残留：安全岛真实物理传输（mailbox+共享内存+SPI / SCMI / EL3 转发）与命令源可信性/控制区完整性证据、FTTI/时序/安全手册、重启后服务 VM 后端恢复与审计（本批仅复位重建与设备队列/状态清理）；EL2 不内建看门狗/自动恢复策略。
+- [ ] Phase 2 残留：SMMU owner 复位依赖同一 program-then-lock 五步与 ID 快照复核；真板需补 SMMU 失败处置/回退路径与内存别名/secure 通道证据。

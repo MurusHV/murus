@@ -43,12 +43,13 @@ make help                       # 列出顶层动作
 
 ## 当前状态
 
-- Phase 1（M1–M5）QEMU 4-VM 参考形态完成；2026-12-22 重构批次 1–5 已完成，入口、4-VM 坐标、
-  SMMU、IPC 多端点、console/单 UART、CI 与文档收口均已落地。
+- Phase 1（M1–M5）QEMU 4-VM 参考形态完成；2026-12-22 重构批次 1–7 已全部完成，入口、4-VM 坐标、
+  SMMU、IPC 多端点、console/单 UART、CI 与文档收口、ASIL-D 准入不变量 INV-7、故障遏制（INV-9）、
+  复位一致性（INV-10）与外部单 VM 重启平台接口（ADR-018）均已落地。
 - CI 为两个逻辑 job：`build-and-test`（所有 PR/push/手动/nightly，门禁 + 免工件场景）与
   `qemu-guest-scenarios`（push `develop`/nightly/手动，一次构建 guest 工件后跑全部需工件场景）。
-- 尚未实现：批次 6（ASIL-D 准入不变量 INV-7 / 中断专项）与批次 7（INV-9/10、
-  故障遏制与外部重启接口）；真板平台累积配置属 Phase 2。
+- Phase 1 已收尾；真板平台累积配置、真实安全岛传输/认证与自动恢复策略属 Phase 2，
+  见 [`doc/phase2-preflight.md`](./doc/phase2-preflight.md)。
 - 本机实测 QEMU 11.1.3；CI 固定并断言 10.2.1，两者都需通过 console 等场景。
 
 ## 5 分钟上手
@@ -92,7 +93,7 @@ QEMU 产品形态累积参考配置。
 **设计与认证证据**：
 
 - [`doc/README.md`](./doc/README.md)：文档索引与阅读顺序（含三层分类）。
-- [`doc/architecture-decisions.md`](./doc/architecture-decisions.md)：ADR-001..017。
+- [`doc/architecture-decisions.md`](./doc/architecture-decisions.md)：ADR-001..018。
 - [`doc/requirements.md`](./doc/requirements.md)、[`doc/aou-assumptions.md`](./doc/aou-assumptions.md)：
   需求与假设。
 
@@ -103,5 +104,6 @@ QEMU 产品形态累积参考配置。
   Phase 2，见 [`doc/phase2-preflight.md`](./doc/phase2-preflight.md)。
 - ASIL-D 是安全目标而非认证状态；安全 VM 的 OS/显示栈选型归集成方，不属 Murus 范围。
   历史 ASIL-B 方案保留在 ADR-009/010 原文，更正见 ADR-017。
-- 批次 5 只完成 CI/文档/遗留项收口；批次 6（中断准入）与批次 7（故障遏制/恢复接口）
-  尚未实现，登记见 `doc/phase2-preflight.md`。真板累积参考配置属 Phase 2。
+- 批次 5 完成 CI/文档/遗留项收口，批次 6 完成中断准入（INV-7），批次 7 完成故障遏制/
+  恢复接口（INV-9/INV-10、ADR-018）；Phase 2 仍待真板累积参考配置、安全岛真实传输/认证与
+  自动恢复策略，登记见 `doc/phase2-preflight.md`。

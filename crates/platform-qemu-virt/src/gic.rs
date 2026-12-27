@@ -32,6 +32,9 @@ pub const CNTHP_INTID: u64 = 26;
 /// INTID of the GICv3 virtualization maintenance interrupt (PPI 25).
 pub const VGIC_MAINT_INTID: u64 = 25;
 
+/// SGI used by the QEMU physical-FIQ fixture to inject a lower-EL FIQ.
+pub const FIQ_FIXTURE_SGI: u32 = 15;
+
 /// Per-core redistributor frame stride on QEMU `virt` (RD_base + SGI_base).
 const GICR_STRIDE: usize = 0x2_0000;
 
@@ -53,9 +56,13 @@ pub unsafe fn init() {
         core::arch::asm!("msr icc_sre_el2, {v}", v = in(reg) 0x9u64);
         core::arch::asm!("msr icc_pmr_el1, {v}", v = in(reg) 0xFFu64);
         core::arch::asm!("msr icc_igrpen1_el1, {v}", v = in(reg) 1u64);
+        // Group 0 is enabled so the QEMU fixture can deliver a physical FIQ
+        // to EL2 (HCR_EL2.FMO) as the INV-9 lower-EL asynchronous fault
+        // stimulus. Existing Group 1 timer/vGIC/SPI behavior is unchanged.
+        core::arch::asm!("msr icc_igrpen0_el1, {v}", v = in(reg) 1u64);
     }
 
-    // 4. Distributor: affinity routing + enable group 1 non-secure.
+    // 4. Distributor: affinity routing + enable group 0 and group 1.
     //    GICv3 GICD_CTLR layout: [0]=EnableGrp0, [1]=EnableGrp1NS,
     //    [2]=EnableGrp1S, [4]=ARE_S, [5]=ARE_NS, [6]=DS. In single-security
     //    state (DS=1) QEMU treats bit 4 as ARE; with two security states
@@ -64,7 +71,7 @@ pub unsafe fn init() {
     // Linux's GICv3 driver enables both Group 1A (bit 1) and Group 1
     // (bit 0) alongside ARE_NS (bit 4). The bit-0 enable is required for
     // non-secure SPIs to be forwarded from GICD to the CPU interface.
-    write_mmio32(GICD_BASE as usize + GICD_CTLR, (1 << 4) | (1 << 1));
+    write_mmio32(GICD_BASE as usize + GICD_CTLR, (1 << 4) | (1 << 1) | 1);
 
     // 5. Per-core redistributor and PPI configuration for CPU0.
     // SAFETY: CPU0 at EL2; GICR frame 0 is valid on the QEMU virt machine.
@@ -90,6 +97,7 @@ pub unsafe fn init_core(core: usize) {
         core::arch::asm!("msr icc_sre_el2, {v}", v = in(reg) 0x9u64);
         core::arch::asm!("msr icc_pmr_el1, {v}", v = in(reg) 0xFFu64);
         core::arch::asm!("msr icc_igrpen1_el1, {v}", v = in(reg) 1u64);
+        core::arch::asm!("msr icc_igrpen0_el1, {v}", v = in(reg) 1u64);
     }
 
     // Wake the redistributor (clear ProcessorSleep [1] and ChildrenAsleep [2]).
@@ -113,7 +121,20 @@ pub unsafe fn init_core(core: usize) {
     );
     write_mmio32(
         gicr + GICR_ISENABLER0,
-        read_mmio32(gicr + GICR_ISENABLER0) | (1 << 26) | (1 << 25),
+        read_mmio32(gicr + GICR_ISENABLER0) | (1 << 26) | (1 << 25) | (1 << FIQ_FIXTURE_SGI),
+    );
+    // SGI 0 is a Group 0 interrupt (GICR_IGROUPR0 bit 0 clear) with priority
+    // 0xA0 so the QEMU FIQ fixture reaches EL2 as a physical FIQ.
+    write_mmio32(
+        gicr + GICR_IGROUPR0,
+        read_mmio32(gicr + GICR_IGROUPR0) & !(1 << FIQ_FIXTURE_SGI),
+    );
+    let prio_reg = gicr + GICR_SGI_BASE + 0x0400 + ((FIQ_FIXTURE_SGI / 4) * 4) as usize;
+    let prio_shift = (FIQ_FIXTURE_SGI % 4) * 8;
+    write_mmio32(
+        prio_reg,
+        (read_mmio32(prio_reg) & !(0xFFu32 << prio_shift))
+            | ((CNTHP_PRIORITY & 0xFF) << prio_shift),
     );
 }
 

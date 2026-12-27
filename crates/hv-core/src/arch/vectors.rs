@@ -72,8 +72,8 @@ el2_vector_table:
     // 0x400-0x580: exceptions taken from lower EL (AArch64).
     ventry sync_lower_el    // sync, lower EL AArch64 (hvc)
     ventry irq_lower_el     // IRQ, lower EL AArch64 (CNTHP)
-    ventry lower_unexpected // FIQ, lower EL AArch64
-    ventry lower_unexpected // SError, lower EL AArch64
+    ventry lower_fiq        // FIQ, lower EL AArch64 (INV-9 containment)
+    ventry lower_serror     // SError, lower EL AArch64 (INV-9 containment)
     // 0x600-0x780: exceptions taken from lower EL (AArch32). Never taken in
     // Phase 0 (HCR_EL2.RW = 1 keeps the guest in AArch64).
     ventry el2_unexpected   // sync, lower EL AArch32
@@ -97,12 +97,25 @@ irq_lower_el:
     bl   hv_irq_handler
     b    .
 
-    // Lower-EL FIQ/SError: save guest GPRs then call the Rust handler.
-    .global lower_unexpected
-    .type lower_unexpected, %function
-lower_unexpected:
+    // Lower-EL FIQ/SError: save guest GPRs then call the Rust asynchronous
+    // fault handler with the fault kind (x1: 1 = FIQ, 2 = SError). EL2
+    // contains the fault to the current VM instead of resetting the platform
+    // (ADR-017 INV-9); EL2-internal/nested unexpected exceptions still take
+    // the el2_unexpected fatal path (INV-6).
+    .global lower_fiq
+    .type lower_fiq, %function
+lower_fiq:
     save_guest_gprs
-    bl   lower_unexpected_handler
+    mov  x1, #1
+    bl   hv_async_handler
+    b    .
+
+    .global lower_serror
+    .type lower_serror, %function
+lower_serror:
+    save_guest_gprs
+    mov  x1, #2
+    bl   hv_async_handler
     b    .
 
     // EL2-level unexpected: no guest GPRs to save (the GPRs are the

@@ -162,6 +162,17 @@ pub(crate) fn clear_pending(vm: usize, channel: usize) {
     }
 }
 
+/// Clears every pending doorbell for `vm` on a full VM reset (INV-10).
+///
+/// Only the target VM's own pending mask is cleared: channels between other
+/// VMs are untouched, so a reset never disturbs unrelated IPC traffic.
+#[cfg(any(target_arch = "aarch64", test))]
+pub(crate) fn clear_all_pending(vm: usize) {
+    if vm < MAX_VMS {
+        PENDING[vm].store(0, Ordering::Release);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -186,6 +197,21 @@ mod tests {
         assert_eq!(pending_mask(vm) & 0b1001, 0b1000);
         clear_pending(vm, 3);
         assert_eq!(pending_mask(vm) & 0b1001, 0);
+    }
+
+    #[test]
+    fn reset_clears_only_target_vm_pending() {
+        let target = 5usize;
+        let other = 6usize;
+        set_pending(target, 0);
+        set_pending(target, 2);
+        set_pending(other, 1);
+        clear_all_pending(target);
+        assert_eq!(pending_mask(target), 0);
+        // Channels belonging to other VMs are not disturbed (INV-10).
+        assert_eq!(pending_mask(other) & 0b10, 0b10);
+        clear_all_pending(other);
+        assert_eq!(pending_mask(other), 0);
     }
 
     fn channel(from: u8, to: u8, base: u64, irq: u32) -> crate::config::IpcChannel {

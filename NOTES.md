@@ -163,3 +163,12 @@ b.ne not_el2       // 非 EL2 → 打印错误 + 停机
 - service-vm 后端原先只支持一个 peer RAM 区间；同一后端服务多个不同 VM 的 virtio-mmio 设备（primacy net/vsock 与 guest2 blk）需要按设备记录 peer 区间，本批按此修正，不改变转发语义。
 - guest 交换驱动位于目标补丁队列 `0002-murus-irq.patch`；直接改 `kernel/driver/` 下松散源码不会进入 `build-kernel.sh` 构建的 Image，必须刷新补丁或干净重解内核源码后重建。
 - QEMU 版本：本机 11.1.3 实测通过；10.2.1 由 CI 固定运行，本机不可用。
+
+## 重构批次 7 补充（2026-12-27）
+
+- 本批实跑与门禁证据、未复跑项见 `docs/murus-refactor/run/07-report.md`。
+- INV-9：lower-EL FIQ/SError 由 EL2 真实向量入口归因当前 VM，记录 VM/核/kind/ESR/FAR/ELR 并将整个 VM halt，其它 VM 继续调度；不再整机 `p.exit(3)`/PSCI 复位。EL2 自身与嵌套异常仍走 INV-6 确定性安全出口；既有同步 guest fault/test-run 语义未变。QEMU 只为真实 FIQ 夹具启用 GICv3 Group0 路由，Group1 既有中断语义未变。
+- INV-10：`reset_vm` 清分区/镜像/DTB 或 shim、descriptor、contexts/FP/cntvoff、vGIC 与每 vCPU pending/SGI、console RX/焦点、IPC pending、virtio pending/drop；SMMU owner 复位清 lock/probe/审计寄存器快照、重载 shim 入口/描述符并重走 program-then-lock 五步（枚举→审计→lock→锁后写 probe `state_unchanged=1`→切 Linux）；SMMU ID 回读不一致时确定性拒绝。
+- ADR-018：外部安全岛单 VM 重启走 `Platform` 事件通道（`platform-trait-1.3.0` 的 `poll_platform_command`/`publish_vm_state`/`wait_for_idle` 默认方法），不是 guest hypercall；静态 `restart_allowlist` 默认空、`qemu-4vm-full` 仅允许 `service`/`guest1`；EL2 校验动作/目标/允许列表/seq/目标已 halted，非法/陈旧/重复命令拒绝且不影响其它 VM；QEMU 控制/状态夹具不映射任何 guest stage-2；EL2 不内建看门狗/健康策略/自动重启。
+- 新场景 `qemu-4vm-vm-fault-isolation`（复用 `qemu-4vm-virtio.toml`）与 `qemu-4vm-vm-restart`（复用 `qemu-4vm-full.toml`）均需 aarch64 gdb 投递真实 Group-0 FIQ/平台命令；命令与复位仍走共享 EL2 产品路径，没有 test-only 绕过。
+- 遗留：真板安全岛物理传输/命令源认证/FTTI、自动恢复策略、SMMU 真板失败处置/回退与累积参考配置属 Phase 2（`doc/phase2-preflight.md`）。

@@ -93,6 +93,15 @@ impl PendingQueue {
         }
     }
 
+    /// Clears the queue and its overflow counter for a VM reset (INV-10).
+    ///
+    /// A reset VM must not inherit stale software-pended virtual interrupts
+    /// from before the reset.
+    pub(crate) fn clear(&mut self) {
+        self.len = 0;
+        self.overflow = 0;
+    }
+
     /// Returns the number of queued interrupts.
     #[cfg(test)]
     pub(crate) const fn len(&self) -> usize {
@@ -207,6 +216,23 @@ mod tests {
         assert_eq!(q.pop(), Some(27));
         assert_eq!(q.pop(), Some(31));
         assert_eq!(q.pop(), None);
+    }
+
+    #[test]
+    fn reset_clear_drops_stale_pending_and_overflow() {
+        let mut q = PendingQueue::new();
+        for i in 0..MAX_PENDING as u32 {
+            assert!(q.push(i + 1, DEFAULT_PRIORITY));
+        }
+        assert!(!q.push(99, DEFAULT_PRIORITY));
+        assert_eq!(q.overflow_count(), 1);
+        q.clear();
+        assert!(q.is_empty());
+        assert_eq!(q.len(), 0);
+        assert_eq!(q.overflow_count(), 0);
+        // The queue remains usable after a reset.
+        assert!(q.push(27, DEFAULT_PRIORITY));
+        assert_eq!(q.pop(), Some(27));
     }
 
     #[test]

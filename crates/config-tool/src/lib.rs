@@ -144,6 +144,7 @@ fn code_name(code: ErrorCode) -> &'static str {
         ErrorCode::Ipc => "ipc",
         ErrorCode::IpcOverlap => "ipc overlap",
         ErrorCode::IpcIrq => "ipc irq",
+        ErrorCode::RestartAllowlist => "restart allowlist",
     }
 }
 
@@ -487,6 +488,22 @@ pub fn load_with_shim(
     };
     let console_shell = opt_bool(hyper, "console_shell", false)?;
     let single_uart = opt_bool(hyper, "single_uart", false)?;
+    let restart_allowlist: &'static [&'static str] = match hyper.get("restart_allowlist") {
+        None => &[],
+        Some(value) => {
+            let entries = value.as_array().ok_or_else(|| {
+                Error::parse("[hypervisor] restart_allowlist must be an array of VM names")
+            })?;
+            let mut names: Vec<&'static str> = Vec::with_capacity(entries.len());
+            for entry in entries {
+                let name = entry.as_str().ok_or_else(|| {
+                    Error::parse("[hypervisor] restart_allowlist entries must be strings")
+                })?;
+                names.push(Box::leak(name.to_string().into_boxed_str()));
+            }
+            Box::leak(names.into_boxed_slice())
+        }
+    };
 
     let mem = root
         .get("memory")
@@ -920,6 +937,7 @@ pub fn load_with_shim(
         console_escape,
         console_shell,
         single_uart,
+        restart_allowlist,
         vms: vm_static,
         irq_routes: irq_static,
         virtio: virtio_static,
@@ -1245,7 +1263,7 @@ pub fn generate_code(config: &Config, image_files: &[PathBuf]) -> String {
         m4_fields = "    pcie: None,\n    smmu: None,\n    shim: None,\n".to_string();
     }
     s.push_str(&format!(
-"pub static MURUS_CONFIG: murus_hv_core::config::Config = murus_hv_core::config::Config {{\n    name: {:?},\n    version: {},\n    hash: {:#x},\n    ram_base: {:#x},\n    ram_size: {:#x},\n    smp: {},\n    sa004_test: {},\n    ipc_test: {},\n    tdm_measure: {},\n    irq_test: {},\n    console_escape: {},\n    console_shell: {},\n    single_uart: {},\n    vms: &MURUS_VMS,\n    irq_routes: &MURUS_IRQ_ROUTES,\n    virtio: &MURUS_VIRTIO,\n    ipc: &MURUS_IPC,\n    mmio: &MURUS_MMIO,\n    tdm: &MURUS_TDM,\n    boot_groups: &MURUS_BOOT_GROUPS,\n{}",
+"pub static MURUS_CONFIG: murus_hv_core::config::Config = murus_hv_core::config::Config {{\n    name: {:?},\n    version: {},\n    hash: {:#x},\n    ram_base: {:#x},\n    ram_size: {:#x},\n    smp: {},\n    sa004_test: {},\n    ipc_test: {},\n    tdm_measure: {},\n    irq_test: {},\n    console_escape: {},\n    console_shell: {},\n    single_uart: {},\n    restart_allowlist: &[{}],\n    vms: &MURUS_VMS,\n    irq_routes: &MURUS_IRQ_ROUTES,\n    virtio: &MURUS_VIRTIO,\n    ipc: &MURUS_IPC,\n    mmio: &MURUS_MMIO,\n    tdm: &MURUS_TDM,\n    boot_groups: &MURUS_BOOT_GROUPS,\n{}",
         config.name,
         config.version,
         config.hash,
@@ -1259,6 +1277,12 @@ pub fn generate_code(config: &Config, image_files: &[PathBuf]) -> String {
         config.console_escape,
         config.console_shell,
         config.single_uart,
+        config
+            .restart_allowlist
+            .iter()
+            .map(|name| format!("{:?}", name))
+            .collect::<Vec<_>>()
+            .join(", "),
         m4_fields
     ));
     s.push_str("};\n");

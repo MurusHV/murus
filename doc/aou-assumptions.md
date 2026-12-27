@@ -120,7 +120,9 @@
 
 **为什么成立**：车载平台通常有外部 watchdog，但 QEMU 环境没有；本假设记录「外部 watchdog 缺席」这一环境事实。panic handler 的停机方式已按 review 从忙等（`spin_loop`）改为 `wfi` 低功耗停机（Phase 0 判定标准 `prompt-phase0.md` 明写 wfi）。真板移植时需重新评估 watchdog 策略。
 
-**证据 ID**：`EVID-NO-WATCHDOG`（Phase 1 回填）
+> **2026-12-27 追加更正（批次 7，文档口径对齐）**：上段“panic 后 wfi 安全停机”是 Phase 0 的描述，不是 Phase 1 生产形态。Phase 1 生产构建中，EL2 致命出口记录证据后走平台整机复位/停机（`platform_exit`：PSCI `SYSTEM_OFF`/`SYSTEM_RESET`），不是 `wfi` 无限停机；EL2 内部**无主动看门狗、无健康策略、无自动重启/自动恢复**，这类监控与恢复决定由平台/外部安全岛承担（ADR-017 INV-6/INV-9/INV-10、ADR-018）。Phase 1 的 `test-run` 形态仍以 semihosting 退出码结束测试。
+
+**证据 ID**：`EVID-NO-WATCHDOG`（Phase 1 回填；2026-12-27 更正：Phase 1 生产致命出口为平台整机复位/停机，EL2 无主动看门狗/自动恢复；`test-run` 为 semihosting 退出）
 
 ---
 
@@ -344,3 +346,53 @@
 **为什么选择**：让 SGI 保持“guest 自有的同 VM 内同步机制”，由 guest 通过标准 GIC 接口发起并接收，EL2 不解析 guest 业务；与现有 HVC #4 IPC 门铃不同，此入口不携带共享内存/payload，避免把跨 VM 共享语义混入 SGI。攻击面限定为：调用者只能影响同 VM 内合法目标 vCPU 的 16 个 SGI 之一；NOT_READY/INVALID 不改变任何状态；错误输入不泄露其它 VM 状态；目标未 live 的调用可重试而不污染队列。跨 VM SGI/任意 INTID 注入在此 ABI 下不可表达，也不提供新 hypercall/寄存器接口绕过。EL2 只有一个 guest 可控的新增 hypercall ID，HVC #0–#5 语义与 IPC ring 布局保持不变。
 
 **证据 ID**：`EVID-M3-IRQ`（`make test SCENARIO=qemu-4vm-irq`：`guest2` 两 vCPU 双向各处理一次并输出可机判的 `sgi send`/`sgi recv` 标记；目标越界与 INTID>15 返回 INVALID，目标未 live 返回 NOT_READY；host SPI 路由/未误投；vGIC 优先级顺序、抢占、EOI 与无溢出断言；日志与断言顺序不以 QEMU TCG 墙钟为判据，见 AOU-028）。**失效后果**：若 ABI/状态码或 live 判定错误，负例测试失败或错误地修改 pending；若 per-vCPU 状态隔离失效，同 VM 两个 vCPU 可能互相丢/重复注入，场景会以计数和 LR/EOI 状态失败；不影响其它 VM 的状态清零/隔离语义。真板中断延迟/WCET 仍留 Phase 2（AOU-028），本假设仅覆盖 QEMU 级功能不变量。
+
+## AOU-033 平台命令源可信与控制区完整性（批次 7，ADR-018）
+
+**假设**：向 EL2 投递外部单 VM 重启命令的平台命令源（Phase 1：QEMU 夹具控制区；Phase 2：安全岛 mailbox/共享内存 + SPI、SCMI 或 EL3 转发）是可信的，且控制区/状态区不映射进入任何 guest 的 stage-2、不存在 guest 可达路径。平台负责控制区完整性（如真板的 MPU/防火墙/安全岛侧校验），EL2 只校验命令字段与静态配置允许列表；命令源认证、安全岛表决与 FTTI 属平台/AoU，不在 Murus 范围（ADR-018 决定 1/2/4）。
+
+**为什么成立**：ADR-002 规定平台细节归 `platform-*`；ADR-018 锁定的是 EL2 与平台之间的软件契约（`Platform` trait EVOLUTION + `hv-core` 校验/执行/状态语义），不是安全岛到平台的物理传输。Phase 1 QEMU 夹具仅模拟命令源（`platform-qemu-virt` 非 guest 映射的静态控制/状态区 + gdb/测试投递），不构成架构模型；Phase 2 真板须补传输、时序/FTTI、控制区完整性与安全手册证据。
+
+**证据 ID**：`EVID-PLATFORM-EVENT`（`crates/hv-core/src/lifecycle.rs` 校验单测、`crates/platform-qemu-virt/src/fixture.rs`、`tools/test-vm-restart.py` 断言 `qemu-4vm-vm-restart` 中控制/状态区不进入 guest stage-2 且非法/陈旧/重复命令被拒绝且不影响运行 VM；Phase 2 真板传输证据留待 `platform-*` 与安全岛）。
+
+**失效后果**：若控制区被映射进 guest stage-2 或被 guest 写入，guest 可伪造重启/状态；若平台不校验命令源，EL2 的静态允许列表与 seq 校验不能阻止恶意命令。Phase 1 由静态配置校验与 QEMU 夹具失败负例覆盖；真板由平台安全手册与 FTTI 证据覆盖。
+
+## AOU-034 外部重启是平台事件面，非 guest hypercall（批次 7，ADR-018）
+
+**假设**：外部单 VM 重启的唯一入口是 `Platform` 事件通道（`poll_platform_command`）与静态配置允许列表（`Config::restart_allowlist`，默认空、构建期生成、运行时不解析 TOML/DTB）；EL2 不内建看门狗/健康策略/自动重启，只执行平台/安全岛已决定的命令。`HVC #0`–`#5` 与批次 6 的 `HVC #6` 语义不变，不新增任何 guest hypercall；平台控制区/状态区不映射任何 guest stage-2（ADR-018 决定 2/3/5）。
+
+**为什么成立**：ADR-008 已裁决单 VM 分区重启属静态分区基础设施；guest 不可信且崩溃/halted 的 VM 不能自救，故恢复决定必须来自平台/安全岛；把命令入口放在平台事件面而不是 guest hypercall，避免扩大 guest 攻击面（ADR-018 备选已否决 guest hypercall 与 EL2 看门狗）。静态 allowlist 由构建期配置生成并经校验器拒绝未知/重复名称（`ErrorCode::RestartAllowlist`=0x02C）。
+
+**证据 ID**：`EVID-PLATFORM-EVENT`（`make test SCENARIO=qemu-4vm-vm-restart`：`qemu-4vm-full` 仅允许 `service`/`guest1`，`primacy` 未允许、未知动作、重复/陈旧 seq、目标未 halted、seq=0 均确定性拒绝且运行 VM 状态/调度不受影响；`qemu-4vm-virtio` 默认空 allowlist 拒绝全部外部重启；`make check` 的主机单测覆盖 `evaluate_command` 与配置校验；`tools/check-platform-boundary.py` 允许清单只含冻结契约根）。
+
+**失效后果**：若增加 guest hypercall 入口或运行时可变 allowlist，会扩大攻击面或让不可信 guest 重启其它 VM；若 EL2 自动重启，安全岛职责与 FTTI/认证边界被破坏。负例测试与边界检查失败时应阻断合并。
+
+## AOU-035 QEMU 状态/控制夹具不是架构模型（批次 7，ADR-018）
+
+**假设**：`platform-qemu-virt` 的控制/状态区（`fixture.rs`）只是 QEMU 产品形态的确定性测试夹具，用于模拟可信安全岛命令源与状态读回；它不锁定真板传输形态（真板可为 mailbox+共享内存+SPI / SCMI / EL3 转发），也不进入 `hv-core` 的架构边界。命令字段经平台规范化后交给共享的 EL2 `evaluate_command`/`reset_vm`/状态发布路径；测试通过 gdb 投递仍走同一产品路径，不存在 test-only 绕过或直接调用内部复位函数（ADR-018 决定 5）。
+
+**为什么成立**：QEMU 无真实安全岛硬件；把夹具放在 `platform-*` 可保持 `hv-core` 板级无关，同时让 Phase 1 能在 QEMU 上验证共享契约。`platform-trait-1.3.0` 的新方法均有默认实现，其它平台无需实现夹具。
+
+**证据 ID**：`EVID-PLATFORM-EVENT`（`crates/platform-qemu-virt/src/fixture.rs` 的夹具说明与静态布局；`tools/test-vm-restart.py` 通过 gdb 写控制区并断言状态区/日志、命令全部经 EL2 产品日志 `[Murus] external restart ...`/`[Murus] vm-state ...`）；`doc/platform-trait-freeze.md`（`platform-trait-1.3.0` EVOLUTION 记录）。
+
+**失效后果**：若夹具成为架构依赖或测试绕过 EL2 校验，Phase 2 真板移植会返工且测试证明力失效；若夹具状态区映射进 guest stage-2，会破坏隔离边界。平台边界检查与场景断言应阻断此类改动。
+
+## AOU-036 SMMU owner 复位重建的证据门（批次 7，ADR-017 INV-10/ADR-018）
+
+**假设**：Phase 1 中 SMMU owner（`service`）的外部/自复位按同一 program-then-lock 五步重建：清 `SMMU_LOCKED`/`SMMU_PROBE_DONE`/审计寄存器快照、重载 shim 入口与描述符、重新枚举（ID 快照复核）→审计→lock（切 locked stage-2、SMMU MMIO Access::None）→锁后写 probe（`state_unchanged=1`）→切 Linux；未锁定前不放行 DMA/进入 Linux。若真板/未来配置无法保证安全重建，则配置/命令校验必须确定性拒绝该 owner 重启并记录，不得静默破坏 SMMU 状态（ADR-018 决定 3）。Phase 1 QEMU 采用安全重建路径并已实跑；真板的 SMMU 失败处置/核心所有权回退与内存别名/secure 通道证据留 Phase 2。
+
+**为什么成立**：QEMU SMMUv3 模型仅功能子集（AOU-023/025）；`service` 复位必须重建 SMMU 状态，否则旧 lock/table 状态会与新分区不一致。批次 7 的 `qemu-4vm-vm-restart` 已断言五步日志重新出现与 `state_unchanged=1`，其它 VM 不被重启。真板的 SMMU 行为、失败回退与时序仍属 Phase 2 证据门。
+
+**证据 ID**：`EVID-SMMU-OWNER-REBUILD`（`make test SCENARIO=qemu-4vm-vm-restart`：service 故障→外部重启后日志重现 `[smmu] enumerate`、`[smmu] audit ok`、`[smmu] lock ok`、`[smmu] lock probe fault ... state_unchanged=1`、`[smmu] shim->linux switch`；`qemu-4vm-full`/`qemu-4vm-smmu-audit-reject` 回归；host 单测覆盖 owner 复位状态清理/确定性拒绝路径）。
+
+**失效后果**：若 owner 复位跳过 shim/审计/lock/probe，可能让未受控 DMA 或旧 SMMU 状态进入新生命周期，破坏 INV-10/ADR-007；若降级则必须拒绝并保持目标 halted，不能静默继续。Phase 2 真板需补齐 SMMU 失败处置与回退证据。
+
+## AOU-037 guest 异步故障归因与遏制边界（批次 7，ADR-017 INV-9）
+
+**假设**：lower-EL 的 FIQ/SError（`EC` 非已知同步路径）可归因于当前被调度的 VM 时，EL2 记录 VM 名/索引、物理核、异常类别、ESR/FAR/ELR 证据，并把整个 VM 置为 halted（所有 vCPU 不再调度），其它 VM 继续运行；EL2 自身/嵌套异常与已知同步 guest fault（test-run 语义）保持原路径。QEMU 上以 GICv3 Group0 的真实 FIQ（SGI15 pending）作为激励，平台开启 Group0 路由仅服务该夹具，既有 Group1 中断语义不变（ADR-017 INV-9）。
+
+**为什么成立**：guest 侧异步异常可能由 guest 自身设备/内存/软件引起；安全 VM 与其它 VM 的连续性要求单 VM 遏制而不是整机复位（ADR-017 INV-9）。QEMU 没有真实 SError 注入器时，FIQ 是可由 guest/平台触发的真实 lower-EL 异步路径；实现不提供 test-only 绕过，故障由 EL2 向量入口真实捕获。EL2 自身错误仍是 INV-6 的确定性安全出口，不因本假设被弱化。
+
+**证据 ID**：`EVID-VM-ASYNC-FAULT`（`make test SCENARIO=qemu-4vm-vm-fault-isolation`：gdb 向目标核 GICR 注入 pending Group-0 SGI15，断言 `[Murus] guest async fault ...`、故障 VM 不再调度、其它 VM 启动/数据面继续、无 `platform exit status=3`/整机复位/意外 `TEST FAIL`；`make check` host 单测覆盖异步故障证据/状态编码）。
+
+**失效后果**：若异步故障继续整机退出或未 halt 整个 VM，会破坏其它 VM 连续性；若归因过宽导致 EL2/嵌套异常被误遏制，会掩盖 hypervisor 自身故障（INV-6 回归场景失败）。场景断言与 `qemu-4vm-stage2-fault`/`qemu-4vm-nested-el2-fault` 回归应阻断。

@@ -144,6 +144,41 @@ pub trait Platform {
         0
     }
 
+    /// Polls the platform event channel for one external single-VM command
+    /// (ADR-018 EVOLUTION).
+    ///
+    /// The platform only transports the raw command fields; EL2 validates the
+    /// action, target, static allow-list, sequence number and target state.
+    /// Implementations must be non-blocking and bounded. The default has no
+    /// event channel and returns `None`, preserving existing platforms.
+    fn poll_platform_command(&self) -> Option<crate::lifecycle::PlatformCommand> {
+        None
+    }
+
+    /// Publishes one VM lifecycle state event to the platform status channel.
+    ///
+    /// The platform records the event where its status interface exposes it
+    /// (the QEMU fixture stores it in a non-guest-mapped status area); EL2 also
+    /// logs the same transition. Implementations must be bounded and must not
+    /// map the status area into any guest stage-2 table. The default is a
+    /// no-op for platforms without a status channel.
+    fn publish_vm_state(&self, _event: crate::lifecycle::VmStateEvent) {}
+
+    /// Waits for the next platform or timer event while no VM is runnable.
+    ///
+    /// Used only by the EL2 idle loop. The default executes `WFI` on AArch64;
+    /// platforms whose event channel is memory-polled may override this with a
+    /// short bounded wait. The core re-polls the platform command channel after
+    /// every return, so a halted VM can be restarted while the core is idle.
+    fn wait_for_idle(&self) {
+        #[cfg(target_arch = "aarch64")]
+        // SAFETY: WFI is unprivileged and valid in this EL2 idle path; a
+        // pending physical interrupt wakes the core without changing state.
+        unsafe {
+            core::arch::asm!("wfi", options(nomem, nostack, preserves_flags));
+        }
+    }
+
     /// Deterministic exit: ends QEMU via the semihosting `SYS_EXIT` call in
     /// test builds, or `PSCI SYSTEM_OFF`/`SYSTEM_RESET` in production builds.
     fn exit(&self, status: u64) -> !;

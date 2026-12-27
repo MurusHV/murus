@@ -567,6 +567,62 @@
       "estimated_duration_s": 240,
       "artifact_build_command": "guests/scripts/build-all.sh",
       "test_features": []
+    },
+    {
+      "scenario": "qemu-4vm-vm-fault-isolation",
+      "description": "INV-9 asynchronous lower-EL FIQ containment: one VM halts, others keep running",
+      "config": "crates/platform-qemu-virt/config/qemu-4vm-virtio.toml",
+      "kind": "auto",
+      "build_hypervisor": true,
+      "needs_artifacts": true,
+      "needs_gdb": true,
+      "qemu_machine": "virt,virtualization=on,gic-version=3",
+      "qemu_version": "10.2.1 (CI) / 11.1.3 (local)",
+      "qemu_special_args": [],
+      "console": "none",
+      "console_port": null,
+      "timeout_s": 200,
+      "success": "real Group-0 FIQ attributed to primacy; halted state published; other VMs keep booting and pass virtio net/vsock; no whole-machine exit",
+      "script": "tools/test-vm-fault-isolation.py",
+      "script_args": [],
+      "ci_job": "qemu-guest-scenarios",
+      "batch": 7,
+      "default": false,
+      "configs": [
+        "crates/platform-qemu-virt/config/qemu-4vm-virtio.toml"
+      ],
+      "layout": "4 VMs: primacy stub @pCPU0, service Linux @pCPU1, guest1 Linux @pCPU2, guest2 Linux (2 vCPU) @pCPU3",
+      "estimated_duration_s": 180,
+      "artifact_build_command": "guests/scripts/build-all.sh",
+      "test_features": []
+    },
+    {
+      "scenario": "qemu-4vm-vm-restart",
+      "description": "ADR-018/INV-10 platform-issued single-VM restart with validation, SMMU owner rebuild and state publication",
+      "config": "crates/platform-qemu-virt/config/qemu-4vm-full.toml",
+      "kind": "auto",
+      "build_hypervisor": true,
+      "needs_artifacts": true,
+      "needs_gdb": true,
+      "qemu_machine": "virt,virtualization=on,gic-version=3,iommu=smmuv3",
+      "qemu_version": "10.2.1 (CI) / 11.1.3 (local)",
+      "qemu_special_args": [],
+      "console": "none",
+      "console_port": null,
+      "timeout_s": 300,
+      "success": "legal restart accepted and completed with seq/state publication; target re-enters boot; invalid/stale/duplicate/non-allowlisted commands rejected without state change; SMMU owner replays the five steps or is deterministically rejected",
+      "script": "tools/test-vm-restart.py",
+      "script_args": [],
+      "ci_job": "qemu-guest-scenarios",
+      "batch": 7,
+      "default": false,
+      "configs": [
+        "crates/platform-qemu-virt/config/qemu-4vm-full.toml"
+      ],
+      "layout": "4 VMs: primacy stub @pCPU0, service Linux @pCPU1, guest1 Linux @pCPU2, guest2 Linux (2 vCPU) @pCPU3",
+      "estimated_duration_s": 240,
+      "artifact_build_command": "guests/scripts/build-all.sh",
+      "test_features": []
     }
   ]
 }

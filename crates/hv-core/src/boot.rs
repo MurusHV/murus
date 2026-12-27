@@ -13,6 +13,9 @@ use crate::arch;
 use crate::config::{self, ConfigError, VmKind};
 const FDT_MAX_SIZE: usize = 8192;
 use crate::image;
+use crate::lifecycle::{
+    evaluate_command, CommandDecision, VmLifecycleState, VmStateEvent, VmStateReason,
+};
 use crate::partition::Access;
 use crate::platform::{El2Irq, Platform};
 use crate::scheduler::Scheduler;
@@ -512,6 +515,10 @@ unsafe fn console_inject_rx(id: VmId, vcpu: u8) {
 
 /// Set once any guest fault is observed; test runs turn this into exit code 4.
 static FAULTED: AtomicBool = AtomicBool::new(false);
+/// Last accepted external-restart sequence number (ADR-018).
+static LAST_ACCEPTED_SEQ: AtomicU32 = AtomicU32::new(0);
+/// VMs with an accepted external restart in progress (one bit per VM).
+static RESTART_PENDING: AtomicU32 = AtomicU32::new(0);
 /// Routed host SPIs whose virtual interrupt has been delivered and whose
 /// physical line is masked until the guest EOIs it. Bit = route index in
 /// `config.irq_routes` (all routes, preserving the INTx 35..38 behaviour).
@@ -828,23 +835,9 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
     // M4: capture the read-only SMMUv3 identification registers before any
     // guest can run. The audit requires them to remain unchanged.
     if let Some(smmu_cfg) = config.smmu {
-        let snap = unsafe { &mut *core::ptr::addr_of_mut!(SMMU_ID_SNAPSHOT) };
-        let mut i = 0usize;
-        while i < smmu::ID_REGISTER_COUNT {
-            snap[i] = unsafe { read_smmu_reg(smmu_cfg.base, smmu::AUDIT_REGISTER_OFFSETS[i]) };
-            i += 1;
+        unsafe {
+            smmu_enumerate(platform, smmu_cfg, true);
         }
-        platform.puts("[Murus] smmu audit coverage: table=");
-        put_dec(platform, smmu_cfg.stream_table.len() as u64);
-        platform.puts(" bytes registers=");
-        put_dec(platform, smmu::AUDIT_REGISTER_COUNT as u64);
-        platform.putc(b'\n');
-        // Step 4 (enumeration): QEMU's machine-wide SMMUv3 has one MMIO
-        // window and no EL3/secure firmware, alias window, or power/clock/
-        // reset controls. Record checked vs N/A channels for the lock audit;
-        // the Phase 2 board must extend this list.
-        platform.puts("[smmu] enumerate channels: mmio=checked alias=N/A qemu-single-window secure_el3=N/A qemu-no-el3 power_clock_reset=N/A qemu-virt
-");
     }
 
     // Virtio register pages must be initialized before any stage-2 table is
@@ -1382,6 +1375,16 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
         platform.puts(" pcpu=");
         put_dec(platform, vm_cfg.pcpu as u64);
         platform.putc(b'\n');
+        unsafe {
+            publish_vm_state(
+                config,
+                index as u32,
+                index as u32,
+                VmLifecycleState::Running,
+                VmStateReason::None,
+                0,
+            );
+        }
     }
 
     // 4. Record which cores have runnable VMs for the deterministic test exit.
@@ -1453,7 +1456,7 @@ unsafe fn enter_core(core: usize) -> ! {
     let sched = unsafe { sched_ref(core) };
     if !sched.has_vms() {
         // Core with no bound VM (e.g. core 3 of a 3-VM config): stay idle.
-        idle();
+        idle(core);
     }
     let first = sched.current();
     let first_vcpu = sched.current_vcpu();
@@ -1549,12 +1552,57 @@ unsafe fn enter_selected(core: usize, id: VmId, vcpu: u8) -> ! {
 }
 
 /// Low-power idle loop for a core with no runnable VM.
-fn idle() -> ! {
+///
+/// Each iteration drains at most one platform external command (ADR-018) and
+/// then re-checks whether a VM became runnable (for example after a restart
+/// command reset a halted target). With no runnable VM the platform's bounded
+/// idle wait is used instead of a busy loop; `wait_for_idle` arms a timer so a
+/// later platform command can be observed even when every VM is halted.
+fn idle(core: usize) -> ! {
     loop {
-        unsafe {
-            // SAFETY: WFI at EL2 with no architectural state preconditions.
-            core::arch::asm!("wfi", options(nomem, nostack, preserves_flags));
+        // SAFETY: the platform event channel and per-core scheduler are
+        // installed before any core enters the idle loop and live for boot;
+        // every VM index returned by the scheduler is bounded by MAX_VMS.
+        unsafe { service_platform_command() };
+        let next = {
+            // SAFETY: `core < MAX_PCPUS` for every core that runs this loop.
+            let sched = unsafe { &*sched_ptr(core) };
+            sched.pick_next_live_slot(|id, vcpu| {
+                // SAFETY: scheduler slots only name configured VM indices.
+                let vm = unsafe { vm_ref(id.index()) };
+                vm.halted || (vm.vcpu_halted & (1u8 << vcpu)) != 0
+            })
+        };
+        if let Some((to, to_vcpu)) = next {
+            // SAFETY: the platform is installed before any VM runs.
+            let p = unsafe { platform() };
+            let (before, after) = {
+                // SAFETY: this physical core owns its scheduler exclusively.
+                let sched = unsafe { &mut *sched_ptr(core) };
+                sched.record_switch_slot(to, to_vcpu);
+                if let Some(tdm) = sched.tdm() {
+                    if let Some(slot) = tdm
+                        .slots
+                        .iter()
+                        .find(|s| s.vm as usize == to.index() && s.vcpu == to_vcpu)
+                    {
+                        p.timer_reload_us(slot.budget_us)
+                    } else {
+                        p.timer_reload()
+                    }
+                } else {
+                    p.timer_reload()
+                }
+            };
+            // SAFETY: per-core reload state and the selected VM slot are valid
+            // for this core; `to`/`to_vcpu` came from the bounded scheduler.
+            unsafe {
+                *last_reload_ptr(core) = (before, after);
+                enter_selected(core, to, to_vcpu);
+            }
         }
+        // SAFETY: the platform is installed and its idle wait is bounded.
+        unsafe { platform().wait_for_idle() };
     }
 }
 
@@ -1859,17 +1907,44 @@ unsafe fn handle_psci(ctx: *mut GuestContext, id: u64) -> u64 {
             p.puts("[Murus] vm");
             put_dec(p, current.index() as u64);
             p.puts(" SYSTEM_OFF\n");
+            publish_vm_state(
+                p.config(),
+                current.index() as u32,
+                current.index() as u32,
+                VmLifecycleState::Halted,
+                VmStateReason::SystemOff,
+                0,
+            );
             switch_next(core);
         },
         // SYSTEM_RESET: rebuild this VM partition and reset its vCPU.
         0x0009 => unsafe {
             let core = arch::sysregs::current_core();
             let current = sched_ref(core).current();
-            reset_vm(current.index());
             let p = platform();
+            let rebuilt = reset_vm(current.index());
             p.puts("[Murus] vm");
             put_dec(p, current.index() as u64);
             p.puts(" SYSTEM_RESET\n");
+            if rebuilt {
+                publish_vm_state(
+                    p.config(),
+                    current.index() as u32,
+                    current.index() as u32,
+                    VmLifecycleState::Running,
+                    VmStateReason::None,
+                    0,
+                );
+            } else {
+                publish_vm_state(
+                    p.config(),
+                    current.index() as u32,
+                    current.index() as u32,
+                    VmLifecycleState::Halted,
+                    VmStateReason::RebuildFailed,
+                    0,
+                );
+            }
             switch_next(core);
         },
         // PSCI_FEATURES.
@@ -1879,18 +1954,356 @@ unsafe fn handle_psci(ctx: *mut GuestContext, id: u64) -> u64 {
     }
 }
 
-/// Rebuilds VM `index`: clears its RAM partition, reloads the embedded image,
-/// rewrites the boot descriptor and resets the guest context.
+/// Publishes one VM lifecycle state to the platform status channel and the
+/// machine-checkable EL2 log (ADR-018). `log_index` is the command's target
+/// index (or the configured VM index) used in the log record.
 ///
 /// # Safety
-/// Called at EL2 with `index` a live VM bound to the current core.
-unsafe fn reset_vm(index: usize) {
+/// Called at EL2 after the platform is installed.
+unsafe fn publish_vm_state(
+    config: &crate::config::Config,
+    event_vm: u32,
+    log_index: u32,
+    state: VmLifecycleState,
+    reason: VmStateReason,
+    seq: u32,
+) {
+    let p = unsafe { platform() };
+    p.publish_vm_state(VmStateEvent {
+        vm: event_vm,
+        state,
+        reason,
+        seq,
+    });
+    let name = config.vms.get(log_index as usize).map_or("?", |vm| vm.name);
+    log_lock();
+    p.puts("[Murus] vm-state vm=");
+    p.puts(name);
+    p.puts(" idx=");
+    put_dec(p, log_index as u64);
+    p.puts(" state=");
+    p.puts(state.as_str());
+    p.puts(" reason=");
+    p.puts(reason.as_str());
+    p.puts(" seq=");
+    put_dec(p, seq as u64);
+    p.putc(b'\n');
+    log_unlock();
+}
+
+/// Logs the result of one external restart command with stable key names.
+///
+/// # Safety
+/// Called at EL2 after the platform is installed.
+unsafe fn log_external_restart(
+    config: &crate::config::Config,
+    kind: &str,
+    log_index: u32,
+    action: u32,
+    seq: u32,
+    reason: Option<VmStateReason>,
+) {
+    let p = unsafe { platform() };
+    let name = config.vms.get(log_index as usize).map_or("?", |vm| vm.name);
+    log_lock();
+    p.puts("[Murus] external restart ");
+    p.puts(kind);
+    p.puts(" vm=");
+    p.puts(name);
+    p.puts(" idx=");
+    put_dec(p, log_index as u64);
+    p.puts(" action=");
+    put_dec(p, action as u64);
+    p.puts(" seq=");
+    put_dec(p, seq as u64);
+    if let Some(reason) = reason {
+        p.puts(" reason=");
+        p.puts(reason.as_str());
+    }
+    p.putc(b'\n');
+    log_unlock();
+}
+
+/// Advances the accepted sequence number atomically. Returns `false` when
+/// another core already accepted this or a newer sequence number.
+fn advance_sequence(seq: u32) -> bool {
+    let mut current = LAST_ACCEPTED_SEQ.load(Ordering::Acquire);
+    loop {
+        if seq <= current {
+            return false;
+        }
+        match LAST_ACCEPTED_SEQ.compare_exchange_weak(
+            current,
+            seq,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => return true,
+            Err(next) => current = next,
+        }
+    }
+}
+
+/// Polls the platform event channel and validates/handles at most one external
+/// single-VM command (ADR-018).
+///
+/// The platform routes a command to the pCPU that owns its target VM, so the
+/// target's `Vm` state is only read and written by its owning core. Validation
+/// is the shared [`evaluate_command`] policy; a rejected command changes no
+/// state and never advances the sequence number. An accepted command runs the
+/// same [`reset_vm`] path as PSCI SYSTEM_RESET (INV-10) and publishes the
+/// restart lifecycle transitions. EL2 never chooses to restart a VM on its own.
+///
+/// # Safety
+/// Called at EL2 from a scheduling safe point (timer IRQ or idle loop).
+unsafe fn service_platform_command() {
+    let p = unsafe { platform() };
+    let Some(cmd) = p.poll_platform_command() else {
+        return;
+    };
+    let config = p.config();
+    let mut names = [""; MAX_VMS];
+    for (i, vm) in config.vms.iter().enumerate() {
+        names[i] = vm.name;
+    }
+    let target = cmd.target_vm as usize;
+    let valid = target < config.vms.len() && target < MAX_VMS;
+    let target_halted = valid && unsafe { (*vm_ptr(target)).halted };
+    let pending = valid && (RESTART_PENDING.load(Ordering::Acquire) & (1u32 << target)) != 0;
+    let last = LAST_ACCEPTED_SEQ.load(Ordering::Acquire);
+    let decision = evaluate_command(
+        cmd.action,
+        cmd.target_vm,
+        cmd.seq,
+        &names[..config.vms.len()],
+        config.restart_allowlist,
+        target_halted,
+        pending,
+        last,
+    );
+    let reject_log_index = cmd.target_vm;
+    match decision {
+        CommandDecision::Accept => {
+            if !advance_sequence(cmd.seq) {
+                unsafe {
+                    publish_vm_state(
+                        config,
+                        u32::MAX,
+                        reject_log_index,
+                        VmLifecycleState::RestartRejected,
+                        VmStateReason::StaleSeq,
+                        cmd.seq,
+                    );
+                    log_external_restart(
+                        config,
+                        "rejected",
+                        reject_log_index,
+                        cmd.action,
+                        cmd.seq,
+                        Some(VmStateReason::StaleSeq),
+                    );
+                }
+                return;
+            }
+            RESTART_PENDING.fetch_or(1u32 << target, Ordering::AcqRel);
+            unsafe {
+                publish_vm_state(
+                    config,
+                    cmd.target_vm,
+                    cmd.target_vm,
+                    VmLifecycleState::RestartAccepted,
+                    VmStateReason::ExternalRestart,
+                    cmd.seq,
+                );
+                log_external_restart(config, "accepted", cmd.target_vm, cmd.action, cmd.seq, None);
+                if reset_vm(target) {
+                    publish_vm_state(
+                        config,
+                        cmd.target_vm,
+                        cmd.target_vm,
+                        VmLifecycleState::RestartCompleted,
+                        VmStateReason::ExternalRestart,
+                        cmd.seq,
+                    );
+                    log_external_restart(
+                        config,
+                        "completed",
+                        cmd.target_vm,
+                        cmd.action,
+                        cmd.seq,
+                        None,
+                    );
+                    publish_vm_state(
+                        config,
+                        cmd.target_vm,
+                        cmd.target_vm,
+                        VmLifecycleState::Running,
+                        VmStateReason::ExternalRestart,
+                        cmd.seq,
+                    );
+                } else {
+                    publish_vm_state(
+                        config,
+                        u32::MAX,
+                        cmd.target_vm,
+                        VmLifecycleState::RestartRejected,
+                        VmStateReason::RebuildFailed,
+                        cmd.seq,
+                    );
+                    log_external_restart(
+                        config,
+                        "rejected",
+                        cmd.target_vm,
+                        cmd.action,
+                        cmd.seq,
+                        Some(VmStateReason::RebuildFailed),
+                    );
+                }
+            }
+            RESTART_PENDING.fetch_and(!(1u32 << target), Ordering::AcqRel);
+        }
+        CommandDecision::Reject(reason) => unsafe {
+            publish_vm_state(
+                config,
+                u32::MAX,
+                reject_log_index,
+                VmLifecycleState::RestartRejected,
+                reason,
+                cmd.seq,
+            );
+            log_external_restart(
+                config,
+                "rejected",
+                reject_log_index,
+                cmd.action,
+                cmd.seq,
+                Some(reason),
+            );
+        },
+    }
+}
+
+/// Enumerates the SMMUv3 identification registers and records the audited
+/// channels. At boot (`capture`) this fills the read-only ID snapshot; on a
+/// later SMMU-owner rebuild it re-reads the registers and verifies they still
+/// match that snapshot before allowing the five-step sequence to replay.
+///
+/// # Safety
+/// At EL2 with `smmu_cfg.base` addressing the SMMUv3 MMIO window.
+unsafe fn smmu_enumerate(
+    platform: &'static dyn crate::platform::Platform,
+    smmu_cfg: &crate::config::SmmuConfig,
+    capture: bool,
+) -> bool {
+    let snap = unsafe { &mut *core::ptr::addr_of_mut!(SMMU_ID_SNAPSHOT) };
+    let mut ok = true;
+    let mut i = 0usize;
+    while i < smmu::ID_REGISTER_COUNT {
+        let value = unsafe { read_smmu_reg(smmu_cfg.base, smmu::AUDIT_REGISTER_OFFSETS[i]) };
+        if capture {
+            snap[i] = value;
+        } else if snap[i] != value {
+            ok = false;
+        }
+        i += 1;
+    }
+    platform.puts("[Murus] smmu audit coverage: table=");
+    put_dec(platform, smmu_cfg.stream_table.len() as u64);
+    platform.puts(" bytes registers=");
+    put_dec(platform, smmu::AUDIT_REGISTER_COUNT as u64);
+    platform.putc(b'\n');
+    // Step 1 (enumeration): QEMU's machine-wide SMMUv3 has one MMIO window and
+    // no EL3/secure firmware, alias window, or power/clock/reset controls.
+    // Record checked vs N/A channels for the lock audit; the Phase 2 board
+    // must extend this list.
+    platform.puts("[smmu] enumerate channels: mmio=checked alias=N/A qemu-single-window secure_el3=N/A qemu-no-el3 power_clock_reset=N/A qemu-virt
+");
+    if !capture && !ok {
+        platform.puts("[smmu] enumerate failed: identification registers changed\n");
+    }
+    ok
+}
+
+/// Rebuilds VM `index` (INV-10): clears every software-pending state tied to
+/// the VM, clears its RAM partition, reloads the embedded image (or, for the
+/// SMMU owner, the shim image and its descriptor), rewrites the boot/endpoint
+/// descriptors and resets the guest context.
+///
+/// For the SMMU owner (`config.shim.vm == index`) the SMMU is returned to its
+/// pre-shim state: lock/probe flags and the audited-register snapshot are
+/// cleared and the shim is staged again. The next entry therefore replays the
+/// full five-step sequence (enumerate, shim audit, lock, post-lock probe,
+/// Linux handoff); no DMA or Linux runs before the lock.
+///
+/// # Safety
+/// Called at EL2 on the target VM's owning core with `index` a live VM.
+unsafe fn reset_vm(index: usize) -> bool {
     unsafe {
         let p = platform();
         let config = p.config();
         let vm_cfg = &config.vms[index];
         let linux = vm_cfg.kind == VmKind::Linux;
+        let shim_vm = config.shim.is_some_and(|shim| shim.vm as usize == index);
+        if shim_vm {
+            if let Some(smmu_cfg) = config.smmu {
+                if !smmu_enumerate(p, smmu_cfg, false) {
+                    return false;
+                }
+            }
+        }
         let partition = vm_cfg.partition();
+        let core = arch::sysregs::current_core();
+
+        // INV-10: drop every software-pending event associated with the target.
+        crate::ipc::clear_all_pending(index);
+        crate::virtio::reset_vm(config, index);
+        for (vcpu, sgi_slot) in SGI_PENDING[index].iter().enumerate() {
+            (*pending_ptr(index, vcpu as u8)).clear();
+            sgi_slot.store(0, Ordering::Release);
+        }
+        for (route_index, route) in config.irq_routes.iter().enumerate() {
+            if route.vm as usize == index {
+                let bit = 1u32 << route_index;
+                if HOST_SPI_PENDING.fetch_and(!bit, Ordering::SeqCst) & bit != 0 {
+                    p.gic_enable_spi(route.intid, core);
+                }
+            }
+        }
+        // Console RX queue and interactive focus tied to this VM.
+        console_lock();
+        CONSOLE_RX_HEAD[index] = 0;
+        CONSOLE_RX_TAIL[index] = 0;
+        CONSOLE_RX_COUNT[index] = 0;
+        CONSOLE_RX_IMSC[index] = 0;
+        CONSOLE_RX_NOTIFIED[index] = false;
+        CONSOLE_DROPPED[index] = 0;
+        for byte in CONSOLE_RX[index].iter_mut() {
+            *byte = 0;
+        }
+        let clear_focus = CONSOLE_FOCUS == index as u8 + 1;
+        if clear_focus {
+            CONSOLE_FOCUS = 0;
+        }
+        console_unlock();
+        if clear_focus {
+            p.set_console_focus(0);
+        }
+
+        // SMMU owner: return to the pre-shim state so the next entry replays
+        // the full five-step sequence. The audit ID snapshot is read-only and
+        // stays as captured before any guest ran.
+        if shim_vm {
+            SMMU_LOCKED.store(false, Ordering::SeqCst);
+            SMMU_PROBE_DONE.store(false, Ordering::SeqCst);
+            SMMU_WINDOW_START.store(0, Ordering::SeqCst);
+            let stored = core::ptr::addr_of_mut!(SMMU_LOCKED_REGS) as *mut u32;
+            let mut i = 0usize;
+            while i < smmu::AUDIT_REGISTER_COUNT {
+                core::ptr::write_volatile(stored.add(i), 0);
+                i += 1;
+            }
+        }
+
         let words = (partition.size / 8) as usize;
         let ptr = partition.base as *mut u64;
         for i in 0..words {
@@ -1902,7 +2315,45 @@ unsafe fn reset_vm(index: usize) {
             dtb_addr = partition.base + partition.size - FDT_MAX_SIZE as u64;
             dtb_size = core::cmp::min(vm_cfg.dtb.len(), FDT_MAX_SIZE);
         }
-        if let Ok(info) = image::validate(vm_cfg.image) {
+        if shim_vm {
+            if let (Some(shim), Some(smmu_cfg)) = (config.shim, config.smmu) {
+                if let Ok(info) = image::validate(shim.image) {
+                    core::ptr::copy_nonoverlapping(
+                        info.payload.as_ptr(),
+                        (partition.base + shim.load_offset) as *mut u8,
+                        info.payload.len(),
+                    );
+                    core::ptr::copy_nonoverlapping(
+                        smmu_cfg.stream_table.as_ptr(),
+                        (vm_cfg.descriptor_base + config::PAGE_SIZE) as *mut u8,
+                        smmu_cfg.stream_table.len(),
+                    );
+                    let desc = vm_cfg.descriptor_base as *mut u64;
+                    core::ptr::write_volatile(desc.add(0), smmu::SHIM_MAGIC);
+                    core::ptr::write_volatile(desc.add(1), index as u64);
+                    core::ptr::write_volatile(desc.add(2), smmu_cfg.base);
+                    core::ptr::write_volatile(
+                        desc.add(3),
+                        vm_cfg.descriptor_base + config::PAGE_SIZE,
+                    );
+                    core::ptr::write_volatile(desc.add(4), smmu_cfg.stream_table_base);
+                    core::ptr::write_volatile(
+                        desc.add(5),
+                        smmu_cfg.stream_table_base & 0xFFFF_FFFF,
+                    );
+                    core::ptr::write_volatile(desc.add(6), smmu_cfg.stream_table_base >> 32);
+                    core::ptr::write_volatile(
+                        desc.add(7),
+                        (smmu::STRTAB_CFG_FMT_LINEAR | smmu_cfg.log2size as u32) as u64,
+                    );
+                    core::ptr::write_volatile(desc.add(8), smmu::SHIM_CR0 as u64);
+                    core::ptr::write_volatile(desc.add(9), u64::from(smmu_cfg.inject_unauthorized));
+                    core::ptr::write_volatile(desc.add(10), partition.guest_stack_addr());
+                    core::ptr::write_volatile(desc.add(11), smmu::UNAUTHORIZED_SID as u64);
+                    core::ptr::write_volatile(desc.add(12), smmu_cfg.stream_table.len() as u64);
+                }
+            }
+        } else if let Ok(info) = image::validate(vm_cfg.image) {
             core::ptr::copy_nonoverlapping(
                 info.payload.as_ptr(),
                 (partition.base + vm_cfg.load_offset) as *mut u8,
@@ -1912,7 +2363,7 @@ unsafe fn reset_vm(index: usize) {
                 core::ptr::copy_nonoverlapping(vm_cfg.dtb.as_ptr(), dtb_addr as *mut u8, dtb_size);
             }
         }
-        if !linux {
+        if !linux && !shim_vm {
             let desc = vm_cfg.descriptor_base as *mut u64;
             core::ptr::write_volatile(desc.add(0), BOOT_INFO_MAGIC);
             core::ptr::write_volatile(desc.add(1), index as u64);
@@ -1927,12 +2378,18 @@ unsafe fn reset_vm(index: usize) {
         // Rewrite the endpoint table on reset so a reset VM never observes
         // stale endpoints, matching the cold-boot descriptor population.
         write_ipc_endpoint_table(config, index);
-        let entry = partition.base + vm_cfg.entry_offset;
-        let x0 = if linux {
+        let mut entry = partition.base + vm_cfg.entry_offset;
+        let mut x0 = if linux {
             dtb_addr
         } else {
             vm_cfg.descriptor_base
         };
+        if shim_vm {
+            if let Some(shim) = config.shim {
+                entry = partition.base + shim.entry_offset;
+                x0 = vm_cfg.descriptor_base;
+            }
+        }
         let vm = &mut *vm_ptr(index);
         for ctx in vm.contexts.iter_mut() {
             *ctx = GuestContext::new_entry(0, 0, 0);
@@ -1947,7 +2404,8 @@ unsafe fn reset_vm(index: usize) {
         vm.cntvoff = p.read_cntpct();
         (*gic_state_ptr(index)).reset_with_vcpus(vm_cfg.vcpus);
         arch::fp::zero_state(index);
-        arch::fp::invalidate(arch::sysregs::current_core());
+        arch::fp::invalidate(core);
+        true
     }
 }
 
@@ -2596,6 +3054,22 @@ pub unsafe extern "C" fn hv_sync_handler(ctx: *mut GuestContext) -> ! {
         p.putc(b'\n');
         log_unlock();
         (*vm_ptr(current.index())).halted = true;
+        publish_vm_state(
+            p.config(),
+            current.index() as u32,
+            current.index() as u32,
+            VmLifecycleState::GuestFault,
+            VmStateReason::GuestFault,
+            0,
+        );
+        publish_vm_state(
+            p.config(),
+            current.index() as u32,
+            current.index() as u32,
+            VmLifecycleState::Halted,
+            VmStateReason::GuestFault,
+            0,
+        );
         el2_nesting_leave();
         switch_next(core);
     }
@@ -2619,6 +3093,10 @@ pub unsafe extern "C" fn hv_irq_handler(ctx: *mut GuestContext) -> ! {
                 // Drain host console input on every 1 ms tick; focus routing is
                 // global and the per-VM RX FIFOs are consumed by guests later.
                 console_poll(p);
+                // Bounded scheduling safe point: accept at most one platform
+                // external command per tick (ADR-018). The platform routes a
+                // command to the owning pCPU and validation is O(VMs).
+                service_platform_command();
                 if fp_helper {
                     // The EL1 FP/SIMD helper is mid-switch. Never switch vCPUs
                     // from under it: its target is already recorded as the
@@ -2771,22 +3249,78 @@ pub unsafe extern "C" fn el2_unexpected_handler() -> ! {
     }
 }
 
-/// Handler for unexpected lower-EL exceptions (FIQ / SError from the guest).
+/// Handler for lower-EL asynchronous exceptions (FIQ / SError).
+///
+/// INV-9: a lower-EL FIQ/SError is attributable to the current VM. Record
+/// machine-checkable evidence, mark the whole VM halted (all its vCPUs), and
+/// continue scheduling the other VMs. It never calls `p.exit(3)` and never
+/// resets the platform; EL2-internal/nested exceptions still take the
+/// `el2_unexpected` fatal exit (INV-6).
 ///
 /// # Safety
-/// Called by the vector-table assembly with `x0 = GuestContext pointer` and the
-/// GPRs already saved into `ctx.x`.
+/// Called by the vector-table assembly with `x0 = GuestContext pointer`,
+/// `x1 = kind` (1 = FIQ, 2 = SError), and the GPRs already saved into `ctx.x`.
 #[no_mangle]
-pub unsafe extern "C" fn lower_unexpected_handler(ctx: *mut GuestContext) -> ! {
+pub unsafe extern "C" fn hv_async_handler(ctx: *mut GuestContext, kind: u64) -> ! {
     unsafe {
         el2_nesting_enter();
         arch::context::save_sysregs(&mut *ctx);
-        let esr = arch::sysregs::read_esr();
         let p = platform();
-        p.puts("[Murus] unexpected lower-EL exception esr=");
+        let core = arch::sysregs::current_core();
+        let current = sched_ref(core).current();
+        let cfg = &p.config().vms[current.index()];
+        let esr = arch::sysregs::read_esr();
+        let elr = arch::sysregs::read_elr_el2();
+        let far = arch::sysregs::read_far_el2();
+        let mut acked: Option<u64> = None;
+        if kind == 1 {
+            // Consume the Group-0 FIQ from the GIC so it does not stay pending.
+            let intid = arch::sysregs::ack_group0();
+            if intid < 1022 {
+                arch::sysregs::eoi_group0(intid);
+                acked = Some(intid);
+            }
+        }
+        log_lock();
+        p.puts("[Murus] guest async fault vm");
+        put_dec(p, current.index() as u64);
+        p.puts(" name=\"");
+        p.puts(cfg.name);
+        p.puts("\" kind=");
+        p.puts(if kind == 1 { "fiq" } else { "serror" });
+        p.puts(" core=");
+        put_dec(p, core as u64);
+        p.puts(" esr=");
         put_hex(p, esr);
+        p.puts(" elr=");
+        put_hex(p, elr);
+        p.puts(" far=");
+        put_hex(p, far);
+        if let Some(intid) = acked {
+            p.puts(" intid=");
+            put_dec(p, intid);
+        }
         p.putc(b'\n');
-        p.exit(3);
+        log_unlock();
+        (*vm_ptr(current.index())).halted = true;
+        publish_vm_state(
+            p.config(),
+            current.index() as u32,
+            current.index() as u32,
+            VmLifecycleState::GuestFault,
+            VmStateReason::AsyncFault,
+            0,
+        );
+        publish_vm_state(
+            p.config(),
+            current.index() as u32,
+            current.index() as u32,
+            VmLifecycleState::Halted,
+            VmStateReason::AsyncFault,
+            0,
+        );
+        el2_nesting_leave();
+        switch_next(core);
     }
 }
 
@@ -2910,7 +3444,7 @@ unsafe fn switch_next(core: usize) -> ! {
             #[cfg(not(feature = "test-run"))]
             {
                 p.puts("[Murus] core idle\n");
-                idle();
+                idle(core);
             }
         };
 

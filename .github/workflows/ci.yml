@@ -218,6 +218,8 @@ jobs:
           make test SCENARIO=qemu-4vm-tdm-budget
           make test SCENARIO=qemu-4vm-tdm-deterministic
           make test SCENARIO=qemu-4vm-full
+          make test SCENARIO=qemu-4vm-vm-fault-isolation
+          make test SCENARIO=qemu-4vm-vm-restart
 
       - name: Console scenarios, default and non-default escape
         working-directory: ${{ github.workspace }}/murus

@@ -18,6 +18,7 @@
 #![cfg_attr(ferrocene, deny(warnings))]
 #![cfg_attr(ferrocene, deny(ferrocene::unvalidated))]
 
+pub mod fixture;
 pub mod memory;
 pub mod uart;
 
@@ -392,6 +393,51 @@ impl Platform for QemuVirt {
         #[cfg(not(target_arch = "aarch64"))]
         {
             0
+        }
+    }
+
+    /// Drains at most one raw external command from the QEMU fixture control
+    /// area (ADR-018). Product validation/reset/status stay in `hv-core`.
+    fn poll_platform_command(&self) -> Option<murus_hv_core::lifecycle::PlatformCommand> {
+        #[cfg(target_arch = "aarch64")]
+        // SAFETY: called at EL2 from a scheduling safe point.
+        unsafe {
+            fixture::poll(fixture::platform_core(), &generated::MURUS_CONFIG)
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            None
+        }
+    }
+
+    /// Records a VM lifecycle event in the QEMU fixture status area.
+    fn publish_vm_state(&self, event: murus_hv_core::lifecycle::VmStateEvent) {
+        #[cfg(target_arch = "aarch64")]
+        // SAFETY: called at EL2; the status area is fixture memory.
+        unsafe {
+            fixture::publish(event);
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            let _ = event;
+        }
+    }
+
+    /// Bounded idle wait: arm the physical timer for one 1 ms quantum, then
+    /// WFI. This lets an idle core observe a later platform command without a
+    /// busy loop while no VM is runnable.
+    fn wait_for_idle(&self) {
+        #[cfg(target_arch = "aarch64")]
+        {
+            let _ = self.timer_reload_us(1000);
+            // SAFETY: WFI at EL2 with no architectural state preconditions.
+            unsafe {
+                core::arch::asm!("wfi", options(nomem, nostack, preserves_flags));
+            }
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            core::hint::spin_loop();
         }
     }
 

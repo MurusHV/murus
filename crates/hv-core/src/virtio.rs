@@ -133,6 +133,45 @@ fn write_bytes(page: *mut u8, offset: usize, size: usize, mut value: u64) {
     }
 }
 
+/// Clears and initializes one configured device page to its cold-boot state.
+///
+/// # Safety
+/// `index` is a valid index into `config.virtio` and the page is BSS-backed.
+unsafe fn init_device(index: usize, dev: &crate::config::VirtioDevice) {
+    let base = page_pa(index) as *mut u8;
+    let mut i = 0usize;
+    while i < VIRTIO_REG_SIZE as usize {
+        unsafe { core::ptr::write_volatile(base.add(i), 0) };
+        i += 1;
+    }
+    let id = device_id(dev.name);
+    write_bytes(base, REG_MAGIC, 4, 0x7472_6976);
+    write_bytes(base, REG_VERSION, 4, 2);
+    write_bytes(base, REG_DEVICE_ID, 4, id as u64);
+    write_bytes(base, REG_VENDOR_ID, 4, 0x4D55);
+    write_bytes(base, REG_DEVICE_FEATURES_SEL, 4, 0);
+    load_features(base, dev.name, 0);
+    write_bytes(base, REG_QUEUE_NUM_MAX, 4, QUEUE_NUM_MAX as u64);
+    match dev.name {
+        "blk" => write_bytes(base, REG_CONFIG, 8, BLK_CAPACITY_SECTORS),
+        "net" => {
+            // Configured MAC, link up, one queue pair, MTU 1500.
+            let mac = (dev.mac[5] as u64) << 40
+                | (dev.mac[4] as u64) << 32
+                | (dev.mac[3] as u64) << 24
+                | (dev.mac[2] as u64) << 16
+                | (dev.mac[1] as u64) << 8
+                | dev.mac[0] as u64;
+            write_bytes(base, REG_CONFIG, 6, mac);
+            write_bytes(base, REG_CONFIG + 6, 2, 1); // VIRTIO_NET_S_LINK_UP
+            write_bytes(base, REG_CONFIG + 8, 2, 1); // max_virtqueue_pairs
+            write_bytes(base, REG_CONFIG + 10, 2, 1500);
+        }
+        "vsock" => write_bytes(base, REG_CONFIG, 8, 3), // guest CID
+        _ => {}
+    }
+}
+
 /// Clears and initializes every configured device page.
 ///
 /// # Safety
@@ -146,37 +185,41 @@ pub(crate) unsafe fn init(config: &Config) {
         SERVICE_VM.store(service, Ordering::Relaxed);
     }
     for (index, dev) in config.virtio.iter().enumerate() {
-        let base = page_pa(index) as *mut u8;
-        let mut i = 0usize;
-        while i < VIRTIO_REG_SIZE as usize {
-            unsafe { core::ptr::write_volatile(base.add(i), 0) };
-            i += 1;
+        unsafe { init_device(index, dev) };
+    }
+}
+
+/// Drops all virtio state associated with a VM reset (INV-10).
+///
+/// The target VM's pending interrupt is cleared so no stale IRQ is injected
+/// after reset. If the target owns a device, its register page is restored to
+/// the cold-boot contents (no stale status/queue registers). If the target is
+/// the service backend, every device mailbox is cleared (no queued request is
+/// replayed to the restarted backend) and all owner pending IRQs are dropped.
+///
+/// # Safety
+/// Called at EL2 with `config` the embedded static configuration.
+pub(crate) unsafe fn reset_vm(config: &Config, vm: usize) {
+    if vm >= MAX_VMS {
+        return;
+    }
+    VIRTIO_PENDING[vm].store(0, Ordering::Release);
+    let service = SERVICE_VM.load(Ordering::Relaxed);
+    for (index, dev) in config.virtio.iter().enumerate() {
+        if dev.vm as usize == vm {
+            unsafe { init_device(index, dev) };
         }
-        let id = device_id(dev.name);
-        write_bytes(base, REG_MAGIC, 4, 0x7472_6976);
-        write_bytes(base, REG_VERSION, 4, 2);
-        write_bytes(base, REG_DEVICE_ID, 4, id as u64);
-        write_bytes(base, REG_VENDOR_ID, 4, 0x4D55);
-        write_bytes(base, REG_DEVICE_FEATURES_SEL, 4, 0);
-        load_features(base, dev.name, 0);
-        write_bytes(base, REG_QUEUE_NUM_MAX, 4, QUEUE_NUM_MAX as u64);
-        match dev.name {
-            "blk" => write_bytes(base, REG_CONFIG, 8, BLK_CAPACITY_SECTORS),
-            "net" => {
-                // Configured MAC, link up, one queue pair, MTU 1500.
-                let mac = (dev.mac[5] as u64) << 40
-                    | (dev.mac[4] as u64) << 32
-                    | (dev.mac[3] as u64) << 24
-                    | (dev.mac[2] as u64) << 16
-                    | (dev.mac[1] as u64) << 8
-                    | dev.mac[0] as u64;
-                write_bytes(base, REG_CONFIG, 6, mac);
-                write_bytes(base, REG_CONFIG + 6, 2, 1); // VIRTIO_NET_S_LINK_UP
-                write_bytes(base, REG_CONFIG + 8, 2, 1); // max_virtqueue_pairs
-                write_bytes(base, REG_CONFIG + 10, 2, 1500);
+        if vm == service {
+            let base = page_pa(index) as *mut u8;
+            write_bytes(base, MAILBOX_HEAD, 4, 0);
+            write_bytes(base, MAILBOX_ACK, 4, 0);
+            write_bytes(base, MAILBOX_OFFSET, 4, 0);
+            write_bytes(base, MAILBOX_SIZE, 4, 0);
+            write_bytes(base, MAILBOX_VALUE, 8, 0);
+            write_bytes(base, MAILBOX_FLAGS, 4, 0);
+            if (dev.vm as usize) < MAX_VMS {
+                VIRTIO_PENDING[dev.vm as usize].store(0, Ordering::Release);
             }
-            "vsock" => write_bytes(base, REG_CONFIG, 8, 3), // guest CID
-            _ => {}
         }
     }
 }
