@@ -299,7 +299,7 @@
     },
     {
       "scenario": "qemu-4vm-service-fault-isolation",
-      "description": "4-VM service-fault isolation scenario",
+      "description": "4-VM service-fault isolation scenario with explicit guest1 halt handshake",
       "config": "crates/platform-qemu-virt/config/qemu-4vm-service-fault-isolation.toml",
       "kind": "auto",
       "build_hypervisor": true,
@@ -311,7 +311,7 @@
       "console": "none",
       "console_port": null,
       "timeout_s": 140,
-      "success": "service halt observed; guest survives; no unauthorized write success",
+      "success": "guest1 pre-halt checks pass; explicit halt handshake; service halt observed; guest survives; no unauthorized write success",
       "script": "tools/test-service-fault-isolation.py",
       "script_args": [],
       "ci_job": "qemu-guest-scenarios",

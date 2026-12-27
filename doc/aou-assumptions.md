@@ -240,7 +240,7 @@
 
 **假设**：服务 VM 处于 halted 状态时，owner 对 virtio 寄存器的写（status=0 复位除外）由 EL2 直接丢弃并累加 `VIRTIO_DROPPED`；首次丢弃打印一次 `[Murus] virtio write dropped: service backend halted`；guest 应依靠驱动超时/设备复位恢复。服务 VM 停机后其共享页映射仍保留，允许 guest 完成 status=0 复位。该简化语义覆盖 SA-004-2 的「服务未就绪/崩溃时确定失败」，不实现跨 VM 重试状态机；服务 VM 的后端进程崩溃（而非整 VM halt）目前由 guest 侧超时观察，尚无独立的崩溃检测回调。
 
-**为什么选择**：M3 目标是最小可验证的失败路径，避免把可恢复的重试状态机引入 TCB；`tools/test-m3.py sa004` 已覆盖服务 VM 45s `poweroff -f` 后的 drop 日志与 guest 存活。
+**为什么选择**：M3 目标是最小可验证的失败路径，避免把可恢复的重试状态机引入 TCB；`tools/test-m3.py sa004` 已覆盖服务 VM 经 guest1 显式 `vsock-test --halt` 握手停机后的 drop 日志与 guest 存活。
 
 **证据 ID**：`EVID-SA004-2`（M3：guest 输出 `service halt observed`、`guest still alive`，EL2 输出 drop 日志）。
 
