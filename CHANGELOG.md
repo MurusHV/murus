@@ -18,9 +18,9 @@
 
 - INV-9：lower-EL FIQ/SError 由 `hv_async_handler` 归因当前 VM，记录 VM/核/kind/ESR/FAR/ELR 证据并将整个 VM 置为 halted（全部 vCPU 不调度），发布 `vm-state state=guest-fault`；其它 VM 继续调度，不再 `p.exit(3)`/整机复位；EL2/嵌套异常仍走 INV-6 安全出口；同步 guest fault/test-run 语义未变。QEMU `platform-qemu-virt` 仅为真实 lower-EL FIQ 夹具启用 GICv3 Group0 路由，既有 Group1/中断场景语义未变。
 - INV-10：`reset_vm` 清空分区/镜像/DTB 或 shim、descriptor、全部 vCPU 上下文/FP/cntvoff、vGIC 与每 vCPU pending/SGI、console RX/焦点、IPC pending、virtio pending/drop，并复位 SMMU owner 的 `SMMU_LOCKED`/`SMMU_PROBE_DONE`/审计寄存器快照，重载 shim 入口+描述符后重走 program-then-lock 五步（枚举→审计→lock→锁后写 probe `state_unchanged=1`→切 Linux）；SMMU ID 复核对不上时确定性拒绝；新增主机单测覆盖清理/校验。
-- ADR-018：合入 `doc/architecture-decisions.md`（紧随 ADR-017）——外部安全岛单 VM 重启走 Platform 事件通道而非 guest hypercall；`Platform` trait EVOLUTION 追加带默认实现的 `poll_platform_command`/`publish_vm_state`/`wait_for_idle`（`platform-trait-1.3.0`）；新增静态 `restart_allowlist`（默认空，校验器 `ErrorCode::RestartAllowlist`=0x02C 拒绝未知/重复），`qemu-4vm-full.toml` 仅允许 `service`/`guest1`；EL2 校验动作/目标/允许列表/seq/目标已 halted，非法/陈旧/重复命令确定性拒绝且不影响运行 VM；QEMU 非 guest 映射控制/状态夹具经共享 EL2 路径投递并发布 `[Murus] vm-state ...`/`[Murus] external restart ...`；EL2 不含看门狗/健康策略/自动重启。
+- ADR-018：合入 `docs/murus-archive/design/architecture-decisions.md`（紧随 ADR-017）——外部安全岛单 VM 重启走 Platform 事件通道而非 guest hypercall；`Platform` trait EVOLUTION 追加带默认实现的 `poll_platform_command`/`publish_vm_state`/`wait_for_idle`（`platform-trait-1.3.0`）；新增静态 `restart_allowlist`（默认空，校验器 `ErrorCode::RestartAllowlist`=0x02C 拒绝未知/重复），`qemu-4vm-full.toml` 仅允许 `service`/`guest1`；EL2 校验动作/目标/允许列表/seq/目标已 halted，非法/陈旧/重复命令确定性拒绝且不影响运行 VM；QEMU 非 guest 映射控制/状态夹具经共享 EL2 路径投递并发布 `[Murus] vm-state ...`/`[Murus] external restart ...`；EL2 不含看门狗/健康策略/自动重启。
 - 新增场景 `qemu-4vm-vm-fault-isolation`（复用 `qemu-4vm-virtio.toml`）与 `qemu-4vm-vm-restart`（复用 `qemu-4vm-full.toml`），接入 `scenarios.json`、CI `qemu-guest-scenarios` 与场景文档。
-- 文档：`doc/architecture-decisions.md`（ADR-017 INV-6/9/10 状态回填 + ADR-018 合入）、`doc/platform-trait-freeze.md`（1.3.0）、`doc/phase2-preflight.md`（INV-9/10 状态 + 批次 7 收口/Phase 2 残留）、`doc/aou-assumptions.md`（AOU-009/EVID-NO-WATCHDOG 更正 + AOU-033..037）、`doc/requirements.md`（E1 97 段/26 doctest/71 降级）、`architecture-freeze.md`/`phase1-audit.md`/`doc/user/scenarios.md`/README/CI 同步；证据见 `docs/murus-refactor/run/07-report.md`。
+- 文档：`docs/murus-archive/design/architecture-decisions.md`（ADR-017 INV-6/9/10 状态回填 + ADR-018 合入）、`docs/murus-archive/design/platform-trait-freeze.md`（1.3.0）、`docs/murus-archive/design/phase2-preflight.md`（INV-9/10 状态 + 批次 7 收口/Phase 2 残留）、`docs/murus-archive/design/aou-assumptions.md`（AOU-009/EVID-NO-WATCHDOG 更正 + AOU-033..037）、`docs/murus-archive/design/requirements.md`（E1 97 段/26 doctest/71 降级）、`docs/murus-archive/design/architecture-freeze.md`/`docs/murus-archive/audits/phase1-audit.md`/`doc/user/scenarios.md`/README/CI 同步；证据见 `docs/murus-refactor/run/07-report.md`。
 
 ### Added / Changed (2026-12-22 重构批次 6：ASIL-D 仪表准入不变量 / ADR-017 INV-7)
 
@@ -30,7 +30,7 @@
 - 新增 `qemu-4vm-irq` 场景（`crates/platform-qemu-virt/config/qemu-4vm-irq.toml`、`tools/test-irq.py`、`scenarios.json`、CI `qemu-guest-scenarios`）：路线 A 的 4 个 Linux 占位 VM，`guest2` 2 vCPU@pCPU3 静态 TDM，primacy 的 virtio-mmio net/vsock 与 guest2 的 virtio-mmio blk 使用独立 SPI 路由；机判 vGIC 优先级顺序/抢占/EOI、HVC #6 边界负例、guest2 双向 SGI 各恰好处理一次、SPI 48/49 不误投、零溢出，演示顺序不依赖 QEMU TCG 墙钟。
 - guest 工件：新增内核 driver `drivers/misc/murus-irq.c`（目标补丁队列 `0002-murus-irq.patch`）与 `murus-irq-test` 测试程序，仅在 `murus.irq_test=1` 时启用；init 在通过 IRQ 断言后触发 virtio-net/virtio-blk I/O 以供宿主观测 SPI 路由；`tarball/m3` 重建并生成 `SHA256SUMS`。
 - service-vm：virtio 后端从单一 peer RAM 改为按设备记录 peer 区间，支持同一服务后端服务不同 VM 拥有的多个 virtio-mmio 设备；不改 virtio 寄存器/队列转发语义。
-- 文档：ADR-017 回填 INV-7 实现说明与攻击面、AOU-032（HVC #6）、`doc/phase2-preflight.md` 将 INV-7 登记为已满足（Phase 1 QEMU 级；INV-9/INV-10 仍待批次 7）、`architecture-freeze.md`/`phase1-audit.md`/需求 E1（90 段）与场景文档同步；证据见 `docs/murus-refactor/run/06-report.md`（本机 QEMU 11.1.3；CI 固定 10.2.1 以 CI 日志为准）。
+- 文档：ADR-017 回填 INV-7 实现说明与攻击面、AOU-032（HVC #6）、`docs/murus-archive/design/phase2-preflight.md` 将 INV-7 登记为已满足（Phase 1 QEMU 级；INV-9/INV-10 仍待批次 7）、`docs/murus-archive/design/architecture-freeze.md`/`docs/murus-archive/audits/phase1-audit.md`/需求 E1（90 段）与场景文档同步；证据见 `docs/murus-refactor/run/06-report.md`（本机 QEMU 11.1.3；CI 固定 10.2.1 以 CI 日志为准）。
 
 ### Added / Changed (2026-12-22 重构批次 5：CI、文档拆分与遗留项收口)
 
@@ -39,7 +39,7 @@
 - 文档拆分：门户 `README.md`、`doc/README.md`、`doc/user/{quickstart,scenarios,console,troubleshooting}.md`；`CONTRIBUTING`/`NOTES`/`CHANGELOG` 同步；历史证据与需求 ID 保留。
 - 新增产品形态累积参考场景 `qemu-4vm-full`（`tools/test-full.py`、`qemu-4vm-full.toml`）并接入 `qemu-guest-scenarios`。
 - 遗留项闭合：guest 工件校验改为未提交的 `tarball/m3/SHA256SUMS`；guest RAM `-m` 使用 `RAM_SIZE_MIB` 单一真值；场景超时/静默短路规则统一。
-- ADR-017 合入；`doc/project-vision.md` 追加 2026-12-24 ASIL-D 更正；ADR-009/010 追加更正；`doc/phase2-preflight.md` 登记 INV-1..10（INV-7 待批次 6，INV-9/10 待批次 7）。
+- ADR-017 合入；`docs/murus-archive/design/project-vision.md` 追加 2026-12-24 ASIL-D 更正；ADR-009/010 追加更正；`docs/murus-archive/design/phase2-preflight.md` 登记 INV-1..10（INV-7 待批次 6，INV-9/10 待批次 7）。
 - 迁移：旧的 `m3-end-to-end`/`m4-end-to-end` job、单测试脚本/旧 Makefile 目标与 guest 工件锁文件不再作为当前入口；见 `docs/murus-refactor/run/05-report.md` 的旧→新映射。
 - 前批遗留缺陷修复：`test-run` 的 4 核切换计数改为各核达到 `TEST_SWITCHES`（12）后停止计数并等待其余核，`TEST PASS (switches = N)` 重新确定（修复此前核间竞态输出 14 导致 `qemu-4vm-smoke` 超时）。
 
@@ -50,7 +50,7 @@
 - 交互连接统一 `nc 127.0.0.1 4444`（`CONSOLE_PORT` 覆盖），不再要求额外串口转发工具；`make run SCENARIO=qemu-4vm-console` 改用 `-monitor stdio` + `-echr`（与 EL2 前缀不同），当前终端 monitor 输入 `quit` 退出，删除不实的 `Ctrl-A x`/`Ctrl-C` 退出说明，并增加 monitor 启动/退出冒烟。
 - guest 交互 shell 取得控制终端（消除 `can't access tty` 并验证 Ctrl-C/作业控制）；DTB bootargs 移除 `keep_bootcon`（保留 `earlycon`），测试断言同一 printk 只出现一次。
 - 新增单物理 UART 目标形态场景 `qemu-4vm-single-uart`：单 chardev 承载 EL2/VM 带标签日志与输入 escape mux，焦点 VM 原始流、非焦点带标签行、`log-only` 全部带标签；新增静态有界 TX 环与非阻塞排空/丢弃计数；`platform-trait-1.2.0` 追加带默认实现的 `console_output_dropped`。双串口仅测试夹具，单 UART 目标形态见 ADR-016，QEMU 产品形态定位见 ADR-007 追加说明与 ADR-015 更正。
-- 文档/门禁：README、ADR-015/016/007、`architecture-freeze.md`、`platform-trait-freeze.md`、`phase1-audit.md`、`phase2-preflight.md`、`prompt-phase1.md`、NOTES 与需求追踪口径同步；证据与限制见 `docs/murus-refactor/run/04-report.md`。
+- 文档/门禁：README、ADR-015/016/007、`docs/murus-archive/design/architecture-freeze.md`、`docs/murus-archive/design/platform-trait-freeze.md`、`docs/murus-archive/audits/phase1-audit.md`、`docs/murus-archive/design/phase2-preflight.md`、`docs/murus-archive/prompts/prompt-phase1.md`、NOTES 与需求追踪口径同步；证据与限制见 `docs/murus-refactor/run/04-report.md`。
 
 ### Added (Phase 1 收尾：交互 console 与 handoff 修复)
 
@@ -117,8 +117,8 @@
 - 4-VM 参考配置 `crates/platform-qemu-virt/config/m5.toml`：仪表/ADAS/服务 VM 绑定 pCPU0–2，Android Linux 替代 VM 以 2 vCPU@pCPU3 运行，形成 5 vCPU / 4 pCPU 超配；`m5-measure.toml` 打开 TDM 测量。
 - 多 vCPU：`Vm` 持有每 vCPU 的 `GuestContext` 与 halted 位图；`VmId` 增加 `vmid`；PSCI `CPU_ON`/`AFFINITY_INFO`/`CPU_OFF` 支持次级 vCPU；`VMPIDR`、GICR 帧与 DT CPU 节点按 vCPU 展开。
 - TDM 调度：`Scheduler` 支持每 pCPU 的静态槽位表（vm/vcpu/budget），按槽位选择 vCPU 并以预算重装 CNTHP；`tdm_measure` 输出 `[tdm-measure]` 样本。
-- 测量与验收：`tools/test-m5.py`（boot/tdm/test-run）、`make test-m5`、`doc/m5-tdm-report.md`；QEMU TCG 下 3713 个样本的预算/抖动数据（仅指示性）。
-- 平台契约冻结：`doc/platform-trait-freeze.md`（`platform-trait-1.0.0`）、`tools/check-platform-boundary.py`；需求追踪 `tools/traceability.py` + `doc/traceability-report.md`（89 项，25 doctest / 64 书面豁免）。
+- 测量与验收：`tools/test-m5.py`（boot/tdm/test-run）、`make test-m5`、`docs/murus-archive/design/m5-tdm-report.md`；QEMU TCG 下 3713 个样本的预算/抖动数据（仅指示性）。
+- 平台契约冻结：`docs/murus-archive/design/platform-trait-freeze.md`（`platform-trait-1.0.0`）、`tools/check-platform-boundary.py`；需求追踪 `tools/traceability.py` + `docs/murus-archive/design/traceability-report.md`（89 项，25 doctest / 64 书面豁免）。
 - 文档：AOU-027/028、NOTES §8、架构定型声明、requirements E1 更新为 89 段（25 doctest/64 降级）、CI 增加 traceability/platform-boundary 与 M5 验收步骤、夜间触发。
 ### Added (Phase 1 M4)
 
@@ -175,7 +175,7 @@ stage-2 语义问题。
 - 工程质量门禁：clippy（交叉/主机）、doctest、`cargo deny`、REUSE 合规、unsafe 落点清单
   集合相等（`tools/unsafe_sites.py` + `tools/unsafe-inventory.tsv` + `tools/unsafe_check.py`）、
   `cargo geiger` 的 `forbids_unsafe` 硬门。
-- 文档：`doc/requirements.md` §6 示例覆盖表、AoU 边界说明、git-flow 发布流程。
+- 文档：`docs/murus-archive/design/requirements.md` §6 示例覆盖表、AoU 边界说明、git-flow 发布流程。
 
 ### Changed
 
