@@ -10,7 +10,7 @@
 - Python 3、GNU make、QEMU：开发机实测 11.1.3；CI 断言 10.2.1。控制台连接用 `nc`。
 - 故障注入场景另需 aarch64 gdb（CI 装 `gdb-multiarch`）。
 - 需 Linux guest 工件的场景：在同级检出 `guests`、`service-vm`，并在工作区根执行一次
-  `guests/scripts/build-all.sh`（musl 工具链见 [../toolchain-setup.md](../toolchain-setup.md)）。
+  `guests/scripts/build-all.sh`（musl 工具链见 [murus-archive/design/toolchain-setup.md](https://github.com/MurusHV/docs/blob/develop/murus-archive/design/toolchain-setup.md)）。
 
 ```sh
 guests/scripts/build-all.sh      # 仅需工件场景：生成 tarball/m3/ 与 SHA256SUMS（不提交 Git）
@@ -51,7 +51,7 @@ guests/scripts/build-all.sh      # 仅需工件场景：生成 tarball/m3/ 与 S
 | `guest2` | Android 位 | 通用 Linux guest，2 vCPU / TDM 验证 |
 
 仪表位历史上曾称 ASIL-B；2026-12-24 更正为 ASIL-D 安全目标，详见 ADR-017 与
-`doc/project-vision.md` 的追加更正。
+[`murus-archive/design/project-vision.md`](https://github.com/MurusHV/docs/blob/develop/murus-archive/design/project-vision.md) 的追加更正。
 
 ## 日志位置
 

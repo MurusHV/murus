@@ -141,7 +141,7 @@ def main() -> int:
         # REUSE-IgnoreEnd
         "# 需求追踪矩阵报告",
         "",
-        "由 `python3 tools/traceability.py --report doc/traceability-report.md` 生成。",
+        "由 `python3 tools/traceability.py --report ../docs/murus-archive/design/traceability-report.md` 生成。",
         "",
         f"- 需求条目（含 `# Examples` 的公共项）：{len(reqs)}",
         f"- doctest 覆盖：{sum(r['doctest'] for r in reqs)}",

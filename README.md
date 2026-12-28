@@ -23,7 +23,7 @@ Phase 2/集成方；平台差异只允许落在 `platform-*` crate，不进入 h
 前置：Rust（`rust-toolchain.toml` 固定 1.99.1）、Python 3、QEMU（开发机实测 11.1.3，
 CI 断言 10.2.1）、`make`、clang（`guest-stub`/`smmu-shim` 的 EL1 入口汇编硬性要求；
 普通 GCC `cc` 不被接受）。需 Linux guest 工件的场景还需 `guests`/`service-vm` 同级检出
-与 musl 交叉工具链（见 [`doc/toolchain-setup.md`](./doc/toolchain-setup.md)）。
+与 musl 交叉工具链（见 [`murus-archive/design/toolchain-setup.md`](https://github.com/MurusHV/docs/blob/develop/murus-archive/design/toolchain-setup.md)）。
 
 ```sh
 make check                      # 主机门禁：fmt/clippy/单测/doctest/追溯/边界/FP/unsafe/check-rename
@@ -49,7 +49,7 @@ make help                       # 列出顶层动作
 - CI 为两个逻辑 job：`build-and-test`（所有 PR/push/手动/nightly，门禁 + 免工件场景）与
   `qemu-guest-scenarios`（push `develop`/nightly/手动，一次构建 guest 工件后跑全部需工件场景）。
 - Phase 1 已收尾；真板平台累积配置、真实安全岛传输/认证与自动恢复策略属 Phase 2，
-  见 [`doc/phase2-preflight.md`](./doc/phase2-preflight.md)。
+  见 [`murus-archive/design/phase2-preflight.md`](https://github.com/MurusHV/docs/blob/develop/murus-archive/design/phase2-preflight.md)。
 - 本机实测 QEMU 11.1.3；CI 固定并断言 10.2.1，两者都需通过 console 等场景。
 
 ## 5 分钟上手
@@ -88,22 +88,23 @@ QEMU 产品形态累积参考配置。
 - [`CONTRIBUTING.md`](./CONTRIBUTING.md)：提交、门禁与 CI 两个逻辑 job 的对应关系。
 - [`NOTES.md`](./NOTES.md)：架构要点与 Phase 1 实测结论（含历史记录）。
 - [`CHANGELOG.md`](./CHANGELOG.md)：版本与重构迁移。
-- [`doc/toolchain-setup.md`](./doc/toolchain-setup.md)：工具链与 guest 工件构建链。
+- [`murus-archive/design/toolchain-setup.md`](https://github.com/MurusHV/docs/blob/develop/murus-archive/design/toolchain-setup.md)：工具链与 guest 工件构建链。
 
 **设计与认证证据**：
 
-- [`doc/README.md`](./doc/README.md)：文档索引与阅读顺序（含三层分类）。
-- [`doc/architecture-decisions.md`](./doc/architecture-decisions.md)：ADR-001..018。
-- [`doc/requirements.md`](./doc/requirements.md)、[`doc/aou-assumptions.md`](./doc/aou-assumptions.md)：
-  需求与假设。
+- 设计、需求、认证证据、审计、调研、阶段提示词与重构交接包已迁往 docs 仓库 `murus-archive/`，索引见 [`murus-archive/README.md`](https://github.com/MurusHV/docs/blob/develop/murus-archive/README.md)。
 
 ## 范围与限制
 
 - 验证对象是隔离与调度机制；除明确注明的 Linux 场景外，guest 内容是占位镜像。
 - QEMU 结果只作机制与指示性测量；真板工作、SMMU 真板攻击面、真实用户态集成属于
-  Phase 2，见 [`doc/phase2-preflight.md`](./doc/phase2-preflight.md)。
+  Phase 2，见 [`murus-archive/design/phase2-preflight.md`](https://github.com/MurusHV/docs/blob/develop/murus-archive/design/phase2-preflight.md)。
 - ASIL-D 是安全目标而非认证状态；安全 VM 的 OS/显示栈选型归集成方，不属 Murus 范围。
   历史 ASIL-B 方案保留在 ADR-009/010 原文，更正见 ADR-017。
 - 批次 5 完成 CI/文档/遗留项收口，批次 6 完成中断准入（INV-7），批次 7 完成故障遏制/
   恢复接口（INV-9/INV-10、ADR-018）；Phase 2 仍待真板累积参考配置、安全岛真实传输/认证与
-  自动恢复策略，登记见 `doc/phase2-preflight.md`。
+  自动恢复策略，登记见 [`murus-archive/design/phase2-preflight.md`](https://github.com/MurusHV/docs/blob/develop/murus-archive/design/phase2-preflight.md)。
+
+## 作者
+
+Murus contributors：Aningsk、DeepSeek

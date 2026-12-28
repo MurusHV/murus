@@ -59,4 +59,4 @@ make run SCENARIO=qemu-4vm-console
 
 Phase 1（批次 0–7）的场景均已登记在 `scenarios.json`；真板累积参考配置、真实安全岛
 传输/FTTI/认证、自动恢复策略与 SMMU 失败处置/回退路径属 Phase 2，不在上述场景中冒称
-已通过；Phase 2 开始前按 [../phase2-preflight.md](../phase2-preflight.md) 核对。
+已通过；Phase 2 开始前按 [murus-archive/design/phase2-preflight.md](https://github.com/MurusHV/docs/blob/develop/murus-archive/design/phase2-preflight.md) 核对。

@@ -117,10 +117,10 @@ b.ne not_el2       // 非 EL2 → 打印错误 + 停机
 
 * **4-VM 参考配置**：`crates/platform-qemu-virt/config/m5.toml` 固定仪表 1 vCPU@pCPU0（128MB）、ADAS 1 vCPU@pCPU1（256MB）、服务 VM 1 vCPU@pCPU2（256MB）、Android Linux 替代 2 vCPU@pCPU3（1GB）；共 5 vCPU / 4 pCPU。Android 的两个 vCPU 通过 PSCI CPU_ON 上线，`VMPIDR`、GICR 帧与 DT CPU 节点按 vCPU 展开；启动日志确认 `[android] CPU1: Booted` 与 `smp: Brought up 1 node, 2 CPUs`。
 * **TDM 执行**：pCPU3 `period_us=2000`，槽位 `{vm=3,vcpu=0,1000us}`、`{vm=3,vcpu=1,1000us}`；`Scheduler` 选择当前槽位并在每次切换后用槽位预算重装 CNTHP。安全 vCPU 不在表中（M1 验证器保证）。
-* **测量**：`m5-measure.toml` 打开 `tdm_measure`；本次 QEMU TCG 运行 2460 个样本（vCPU0 1363 / vCPU1 1097）。预算 1000us 下 vCPU0 均值 6.66ms、p50 6.65ms、p99 16.49ms；vCPU1 均值 6.57ms、p50 7.00ms、p99 13.76ms。QEMU 11.1.3 / Darwin x86_64 TCG 环境，详细统计与限制见 `doc/m5-tdm-report.md`；数字标注「占位 guest 测得」，不作为真板实时性结论。
+* **测量**：`m5-measure.toml` 打开 `tdm_measure`；本次 QEMU TCG 运行 2460 个样本（vCPU0 1363 / vCPU1 1097）。预算 1000us 下 vCPU0 均值 6.66ms、p50 6.65ms、p99 16.49ms；vCPU1 均值 6.57ms、p50 7.00ms、p99 13.76ms。QEMU 11.1.3 / Darwin x86_64 TCG 环境，详细统计与限制见 `https://github.com/MurusHV/docs/blob/develop/murus-archive/design/m5-tdm-report.md`；数字标注「占位 guest 测得」，不作为真板实时性结论。
 * **确定性退出与测试**：`make test-m5`（`tools/test-m5.py`）依次运行 boot（4 VM、Android 2 CPU、ADAS net/vsock PASS）、tdm（vCPU0/1 均有样本）、test-run（`TEST PASS`，4 VM）。test-run 需 QEMU `-semihosting-config enable=on,target=native`；`TEST PASS` 到 QEMU 退出实测约 15ms。
-* **platform trait 冻结**：`platform-trait-1.0.0` 记录于 `doc/platform-trait-freeze.md`；`tools/check-platform-boundary.py` 静态检查平台只引用 `Platform`/`El2Irq`/`config`/`boot`；CI 化。
-* **需求追踪**：`tools/traceability.py` 扫描带 `# Examples` 的公开项，生成 `doc/traceability-report.md` 并在 CI 执行 `--check`；当前 90 个需求条目全部有 doctest 或书面豁免（25 doctest + 65 书面豁免）。
+* **platform trait 冻结**：`platform-trait-1.0.0` 记录于 `https://github.com/MurusHV/docs/blob/develop/murus-archive/design/platform-trait-freeze.md`；`tools/check-platform-boundary.py` 静态检查平台只引用 `Platform`/`El2Irq`/`config`/`boot`；CI 化。
+* **需求追踪**：`tools/traceability.py` 扫描带 `# Examples` 的公开项，生成 `../docs/murus-archive/design/traceability-report.md` 并在 CI 执行 `--check`；当前 90 个需求条目全部有 doctest 或书面豁免（25 doctest + 65 书面豁免）。
 * **宿主/依赖**：本机 QEMU 11.1.3（Darwin x86_64），交叉 Rust 1.99.1；Linux guest 工件来自 `tarball/m3`，M5 不重新构建 guest 侧。
 * **门禁**：主机测试 55（hv-core）+ 8（config-tool 单元）+ 2（集成）、doctest 25、交叉/主机 clippy、`fp-audit`、`unsafe_check`（287 处集合相等）、REUSE（118/118）、`make build`、`make test-run`、`make test-m3`、`make test-m4`、`make test-m5` 通过；`test-inject` 受本机 gdb Python 3.14 动态库缺失影响未复跑（历史 M2 通过）。
 * **已知边界**：服务 VM 的后端故障恢复仅覆盖停机丢弃；M4 SMMU 模型为 QEMU 子集（见 §8）；本机 `test-inject` 受 gdb Python 3.14 动态库缺失影响未复跑（历史 M2 通过，CI 有 Linux 配置）。M5 TDM 测量为 QEMU TCG 占位数据，真板时延留 Phase 2。
@@ -132,7 +132,7 @@ b.ne not_el2       // 非 EL2 → 打印错误 + 停机
 * **入口与测试体验**：`make run` 改为 `-serial mon:stdio`，支持 `Ctrl-A x`；`m3-console.toml` + `make console` 提供 UART1 TCP 4444 交互焦点（ADAS=2、service=3）；M3/M4/M5 测试输出阶段化、非静默；语义目标 `test-linux-virtio`/`test-smmu-pcie`/`test-4vm` 等与旧名并存。
 * **交互 console 架构**：UART0 保留 hypervisor 日志，UART1 由 EL2 mux 路由到 UART0 或某 VM 的虚拟 PL011 RX FIFO；`console_escape` 默认 Ctrl-A，`console_shell` 仅测试配置启用；平台 trait 追加四个默认方法并登记为 `platform-trait-1.1.0`（ADR-015）。焦点/暂停不改变调度、绑定或 guest 可见状态。
 * **构建健壮性**：`guest-stub`/`smmu-shim` 的 EL1 入口汇编要求 clang 兼容的汇编器（`--target aarch64-none-elf`）；`cc` 仅在它本身就是 clang 时被接受，普通 GCC `cc` 会以清晰错误拒绝，因此 **clang 是硬性前置**。
-* **配置关系**：M5 `m5.toml` 是独立 4-VM/TDM 验收夹具，不继承 M4 SMMU/PCIe host 设备；Phase 2 累积参考配置与真板边界见 `doc/phase2-preflight.md`，避免误读为量产组合。
+* **配置关系**：M5 `m5.toml` 是独立 4-VM/TDM 验收夹具，不继承 M4 SMMU/PCIe host 设备；Phase 2 累积参考配置与真板边界见 `https://github.com/MurusHV/docs/blob/develop/murus-archive/design/phase2-preflight.md`，避免误读为量产组合。
 
 ## 11. 重构批次 4：console 与单 UART（2026-12-26）
 
@@ -150,7 +150,7 @@ b.ne not_el2       // 非 EL2 → 打印错误 + 停机
 * **文档拆分**：门户 `README.md`、`doc/README.md`、`doc/user/{quickstart,scenarios,console,troubleshooting}.md`；`CONTRIBUTING`/`NOTES`/`CHANGELOG` 同步。历史证据与需求 ID 未改写。
 * **遗留项**：guest 工件校验改为 `tarball/m3/SHA256SUMS`（由 `build-all.sh` 生成、是未提交的构建产物；guest RAM 的 `-m` 与工具脚本 continue 共用 `RAM_SIZE_MIB` 单一真值（`tools/ram_mib.sh`）；场景超时由 `scenarios.json` 与公共 `testlib` 等待/退出短路规则统一约束。
 * **产品形态累积参考**：新增 `qemu-4vm-full`（`tools/test-full.py`、`qemu-4vm-full.toml`），在 QEMU 上启用 4-VM + TDM + IPC + virtio + SMMU/PCIe + console，并接入 `qemu-guest-scenarios`；真板累积参考留 Phase 2。
-* **ASIL-D 与更正**：ADR-017 合入 `doc/architecture-decisions.md`；`doc/project-vision.md` 追加 2026-12-24 更正（原 ASIL-B 方案保留为记录，`primacy` 安全目标为 ASIL-D、非认证状态，OS/显示栈选型归集成方）；ADR-009/010 追加只读更正；`doc/phase2-preflight.md` 登记 INV-1..10（INV-7 待批次 6，INV-9/10 待批次 7），拆分 vGIC 与累积配置条目。
+* **ASIL-D 与更正**：ADR-017 合入 `https://github.com/MurusHV/docs/blob/develop/murus-archive/design/architecture-decisions.md`；`https://github.com/MurusHV/docs/blob/develop/murus-archive/design/project-vision.md` 追加 2026-12-24 更正（原 ASIL-B 方案保留为记录，`primacy` 安全目标为 ASIL-D、非认证状态，OS/显示栈选型归集成方）；ADR-009/010 追加只读更正；`https://github.com/MurusHV/docs/blob/develop/murus-archive/design/phase2-preflight.md` 登记 INV-1..10（INV-7 待批次 6，INV-9/10 待批次 7），拆分 vGIC 与累积配置条目。
 * **验证与限制**：主机门禁、场景与 CI 结构见 `docs/murus-refactor/run/05-report.md`。本机仅 QEMU 11.1.3 实测；CI 固定/断言 10.2.1，其实际结果以 CI 日志为准；批次 6/7 场景不在本批实现或登记。
 * **前批缺陷修复**：`test-run` 多核到达 `TEST_SWITCHES` 后不再继续切换（改为等待其余活动核），消除 `TEST PASS (switches = N)` 的核间竞态（曾出现 14，导致 `qemu-4vm-smoke` 断言失败）；其余批次 1–4 断言未放宽。
 
@@ -171,4 +171,4 @@ b.ne not_el2       // 非 EL2 → 打印错误 + 停机
 - INV-10：`reset_vm` 清分区/镜像/DTB 或 shim、descriptor、contexts/FP/cntvoff、vGIC 与每 vCPU pending/SGI、console RX/焦点、IPC pending、virtio pending/drop；SMMU owner 复位清 lock/probe/审计寄存器快照、重载 shim 入口/描述符并重走 program-then-lock 五步（枚举→审计→lock→锁后写 probe `state_unchanged=1`→切 Linux）；SMMU ID 回读不一致时确定性拒绝。
 - ADR-018：外部安全岛单 VM 重启走 `Platform` 事件通道（`platform-trait-1.3.0` 的 `poll_platform_command`/`publish_vm_state`/`wait_for_idle` 默认方法），不是 guest hypercall；静态 `restart_allowlist` 默认空、`qemu-4vm-full` 仅允许 `service`/`guest1`；EL2 校验动作/目标/允许列表/seq/目标已 halted，非法/陈旧/重复命令拒绝且不影响其它 VM；QEMU 控制/状态夹具不映射任何 guest stage-2；EL2 不内建看门狗/健康策略/自动重启。
 - 新场景 `qemu-4vm-vm-fault-isolation`（复用 `qemu-4vm-virtio.toml`）与 `qemu-4vm-vm-restart`（复用 `qemu-4vm-full.toml`）均需 aarch64 gdb 投递真实 Group-0 FIQ/平台命令；命令与复位仍走共享 EL2 产品路径，没有 test-only 绕过。
-- 遗留：真板安全岛物理传输/命令源认证/FTTI、自动恢复策略、SMMU 真板失败处置/回退与累积参考配置属 Phase 2（`doc/phase2-preflight.md`）。
+- 遗留：真板安全岛物理传输/命令源认证/FTTI、自动恢复策略、SMMU 真板失败处置/回退与累积参考配置属 Phase 2（`https://github.com/MurusHV/docs/blob/develop/murus-archive/design/phase2-preflight.md`）。

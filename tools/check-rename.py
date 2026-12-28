@@ -41,15 +41,12 @@ OLD_CONFIGS = [
     "ipc-linux.toml",
 ]
 ROLE_WHITELIST = (
-    "doc/prompt-", "doc/refactor-2026-12-22/", "doc/车机Hypervisor调研-Rust实现.md",
-    "doc/hypervisor-ecosystem-fragmentation.md", "doc/核查报告-2026-11-24.md",
-    "doc/architecture-decisions.md", "doc/aou-assumptions.md",
-    "doc/traceability-report.md", "doc/user/quickstart.md", "CHANGELOG.md",
+    "doc/user/quickstart.md", "CHANGELOG.md",
     "NOTES.md", "tools/check-rename.py",
 )
-SOCAT_ALLOW = ("doc/refactor-2026-12-22/", "doc/prompt-", "tools/check-rename.py")
+SOCAT_ALLOW = ("tools/check-rename.py",)
 ESCAPE_DOC_ALLOW = (
-    "doc/refactor-2026-12-22/", "doc/prompt-", "CHANGELOG.md", "NOTES.md",
+    "CHANGELOG.md", "NOTES.md",
     "tools/check-rename.py",
 )
 
@@ -118,9 +115,7 @@ def check_escape() -> None:
         allowed = (
             path in (
                 "README.md", "doc/user/console.md", "doc/user/scenarios.md",
-                "doc/toolchain-setup.md", "doc/architecture-decisions.md",
-                "doc/architecture-freeze.md", "doc/phase1-audit.md",
-                "doc/phase2-preflight.md", "doc/user/troubleshooting.md",
+                "doc/user/troubleshooting.md",
                 "crates/hv-core/src/config.rs", "crates/config-tool/src/lib.rs",
                 "tools/testlib.py", "tools/console_check.py",
                 "tools/test-console.py", "tools/test-single-uart.py",
@@ -439,15 +434,6 @@ def check_docs() -> None:
     for item in scenarios:
         if item["scenario"] not in scenarios_doc:
             errors.append(f"doc/user/scenarios.md does not cover {item['scenario']}")
-    adr = (REPO / "doc/architecture-decisions.md").read_text() if (REPO / "doc/architecture-decisions.md").is_file() else ""
-    if "ADR-017" not in adr:
-        errors.append("ADR-017 is not merged into doc/architecture-decisions.md")
-    if "doc/refactor-2026-12-22/" in adr:
-        errors.append("ADR-017 must not link into the refactor handoff package")
-    preflight = (REPO / "doc/phase2-preflight.md").read_text() if (REPO / "doc/phase2-preflight.md").is_file() else ""
-    for i in range(1, 11):
-        if f"INV-{i}" not in preflight:
-            errors.append(f"phase2-preflight.md does not register INV-{i}")
     fail("documentation", errors)
 
 

@@ -8,6 +8,12 @@
 
 ## [Unreleased]
 
+### Changed (2026-12-28 文档整理：murus/doc 收敛为产品文档)
+
+- `murus/doc` 收敛为 `doc/README.md` + `doc/user/{quickstart,scenarios,console,troubleshooting}.md` 共 5 篇；其余 32 篇非产品文档迁往 docs 仓库 `murus-archive/`（design/audits/research/prompts/refactor-2026-12-22；任务书按 33 篇核算，仓库实际为 32 篇）。
+- README 文档地图、CONTRIBUTING、NOTES、`doc/user/*`、`tools/ferrocene-check.sh`、traceability.py 生成说明，以及 Cargo.toml/rust-toolchain.toml/deny.toml/NOTICE/build.rs 注释中的引用改指 docs 新位置；README 新增“作者”章节。
+- `tools/check-rename.py` 移除对已迁文档的仓库内断言（ADR-017、refactor 链接、INV-1..10）并清理对应白名单。
+
 ### Added / Changed (2026-12-22 重构批次 7：故障遏制、复位一致性与外部重启接口)
 
 - INV-9：lower-EL FIQ/SError 由 `hv_async_handler` 归因当前 VM，记录 VM/核/kind/ESR/FAR/ELR 证据并将整个 VM 置为 halted（全部 vCPU 不调度），发布 `vm-state state=guest-fault`；其它 VM 继续调度，不再 `p.exit(3)`/整机复位；EL2/嵌套异常仍走 INV-6 安全出口；同步 guest fault/test-run 语义未变。QEMU `platform-qemu-virt` 仅为真实 lower-EL FIQ 夹具启用 GICv3 Group0 路由，既有 Group1/中断场景语义未变。

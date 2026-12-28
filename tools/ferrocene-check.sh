@@ -11,7 +11,7 @@
 # `ferrocene` (see the crate-root
 # `#![cfg_attr(ferrocene, deny(warnings))]` /
 # `#![cfg_attr(ferrocene, deny(ferrocene::unvalidated))]` lines and
-# doc/ferrocene-certified-subset.md §7).
+# https://github.com/MurusHV/docs/blob/develop/murus-archive/design/ferrocene-certified-subset.md §7).
 #
 # The cfg is turned on automatically by each crate's build.rs after a trial compile;
 # do NOT use RUSTFLAGS: RUSTFLAGS overrides the [target.*] rustflags in
@@ -35,7 +35,7 @@
 #   tools/ferrocene-check.sh test                        # host-side unit tests
 #   tools/ferrocene-check.sh build --release --target aarch64-unknown-none
 #
-# Hard prerequisites for a certified build (doc/ferrocene-certified-subset.md §3.4):
+# Hard prerequisites for a certified build (https://github.com/MurusHV/docs/blob/develop/murus-archive/design/ferrocene-certified-subset.md §3.4):
 #   * a Ferrocene 26.11.x binary (subscription tarball; compiling from source does
 #     not produce a certified artifact);
 #   * execution on an x86_64-unknown-linux-gnu host;
@@ -104,7 +104,7 @@ if ! rustc --edition 2021 "$probe_dir/probe.rs" -o "$probe_dir/probe" >"$probe_d
             echo "       Certified-subset checks must run under a Ferrocene 26.11.x toolchain"
             echo "       (subscription binary + x86_64-unknown-linux-gnu host,"
             echo "       target aarch64-unknown-none)."
-            echo "       See doc/ferrocene-certified-subset.md §7 and §3.4."
+            echo "       See https://github.com/MurusHV/docs/blob/develop/murus-archive/design/ferrocene-certified-subset.md §7 and §3.4."
         } >&2
         exit 3
     fi
@@ -143,7 +143,7 @@ else
         echo '         #![cfg_attr(ferrocene, deny(warnings))]' >&2
         echo '         #![cfg_attr(ferrocene, deny(ferrocene::unvalidated))]' >&2
         echo "       plus a matching build.rs (template in lab/hello-aarch64/build.rs)." >&2
-        echo "       See doc/ferrocene-certified-subset.md §7." >&2
+        echo "       See https://github.com/MurusHV/docs/blob/develop/murus-archive/design/ferrocene-certified-subset.md §7." >&2
         exit 5
     fi
 fi

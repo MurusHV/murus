@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Murus — the automotive Rust Type-1 hypervisor Cargo workspace.
 #
-# Layout and crate boundaries are defined in doc/prompt-phase0.md
+# Layout and crate boundaries are defined in https://github.com/MurusHV/docs/blob/develop/murus-archive/prompts/prompt-phase0.md
 # ("Workspace structure") and ADR-002:
 #   hv-core            the board-agnostic core: EL2 entry, stage-2 builder,
 #                      VM/context/scheduler, and the `Platform` trait
@@ -38,7 +38,7 @@ authors = ["Murus contributors"]
 # (channel = "1.99.1", aligned with Ferrocene 26.11). The MSRV contract
 # (`rust-version`) is only a documentation-level statement; the real version
 # lock is enforced by rust-toolchain.toml
-# (see doc/ferrocene-certified-subset.md §6.1).
+# (see https://github.com/MurusHV/docs/blob/develop/murus-archive/design/ferrocene-certified-subset.md §6.1).
 
 [workspace.lints.rust]
 # `ferrocene` is a project-specific cfg that each crate's build.rs turns on

@@ -5,7 +5,7 @@
 #
 # Murus runtime crates have zero third-party dependencies. The host-only
 # `murus-config` build tool pulls locked crates.io crates (serde/toml and their
-# transitive dependencies, see doc/dependencies.md); every license must be in
+# transitive dependencies, see https://github.com/MurusHV/docs/blob/develop/murus-archive/design/dependencies.md); every license must be in
 # the allow-list below (Apache-2.0 or MIT).
 
 [advisories]

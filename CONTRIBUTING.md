@@ -63,7 +63,7 @@ Phase 1 新增的 `guests`、`service-vm`、`manifest`、`docs` 在首个发布�
 * `unsafe` 圈禁于 `arch`/`platform` 模块，开启 `#![deny(unsafe_op_in_unsafe_fn)]`；禁止 `#![allow(unsafe_op_in_unsafe_fn)]` 之类豁免。
 * `no_std` + 禁用 `alloc` + `panic = "abort"`；panic handler = 记录状态 + 安全停机。
 * 每个 crate 根放置 `#![cfg_attr(ferrocene, deny(warnings))]` 与 `#![cfg_attr(ferrocene, deny(ferrocene::unvalidated))]`，并配同名 `build.rs` 探测 `ferrocene` cfg。
-* 需求编号 = 模块路径（编译器保证唯一），doc-comment 必须含行为描述、示例（doctest）、unsafe 时的安全说明、panic 说明——完整规范见 [`doc/requirements.md`](./doc/requirements.md)。
+* 需求编号 = 模块路径（编译器保证唯一），doc-comment 必须含行为描述、示例（doctest）、unsafe 时的安全说明、panic 说明——完整规范见 [`murus-archive/design/requirements.md`](https://github.com/MurusHV/docs/blob/develop/murus-archive/design/requirements.md)。
 
 ## 提交前自检清单
 
