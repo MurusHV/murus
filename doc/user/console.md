@@ -18,12 +18,14 @@
 ```sh
 make run SCENARIO=qemu-4vm-console
 # 另开终端：
-nc 127.0.0.1 4444
+stty raw -echo; nc 127.0.0.1 4444; stty sane
 ```
 
-端口默认 4444，可用 `CONSOLE_PORT=<port>` 覆盖。QEMU monitor 在 console 场景使用
-stdio（`-echr` 已与 EL2 前缀错开），用 `quit` 退出；不要依赖外部串口转发工具，
-连接方案是 `nc`。单 UART 场景的 QEMU monitor 为 `none`。
+端口默认 4444，可用 `CONSOLE_PORT=<port>` 覆盖。`stty raw -echo` 关闭本终端的行缓冲、
+回显和信号处理，避免 escape 前缀或控制字符被本地终端吞掉；连接结束后用 `stty sane`
+恢复终端（若异常中断连接，可在同一终端手动执行 `stty sane`）。QEMU monitor 在
+console 场景使用 stdio（`-echr` 已与 EL2 前缀错开），用 `quit` 退出；不要依赖外部
+串口转发工具，连接方案是 `nc`。单 UART 场景的 QEMU monitor 为 `none`。
 
 ## 焦点与命令
 
