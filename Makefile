@@ -22,15 +22,21 @@ CARGO  := $(HOME)/.cargo/bin/cargo
 PYTHON ?= python3
 SCENARIO ?=
 
-.PHONY: help build run test check debug clean
+.PHONY: help build run test check debug clean python-check
 
-help:
+# tools/ use `from __future__ import annotations`, which requires Python >= 3.7
+# (3.6 fails with "future feature annotations is not defined"). Check before any
+# target that runs the Python tooling so the error names the interpreter.
+python-check:
+	@$(PYTHON) -c 'import sys; sys.exit(0 if sys.version_info >= (3, 7) else "murus: $(PYTHON) is Python %d.%d, but Python >= 3.7 is required by tools/; set PYTHON=/path/to/python3, e.g. make PYTHON=/usr/bin/python3 help" % sys.version_info[:2])'
+
+help: python-check
 	$(PYTHON) tools/scenario.py help
 
-build:
+build: $(if $(strip $(SCENARIO)),python-check)
 	$(if $(strip $(SCENARIO)),MURUS_CONFIG=$$($(PYTHON) tools/scenario.py config $(SCENARIO)),) $(CARGO) build --release --target $(TARGET) -p murus-platform-qemu-virt
 
-run:
+run: python-check
 	$(PYTHON) tools/scenario.py run $(SCENARIO)
 
 ifeq ($(strip $(SCENARIO)),)
@@ -38,11 +44,11 @@ test:
 	$(CARGO) test -p murus-hv-core
 	$(CARGO) test -p murus-config
 else
-test:
+test: python-check
 	$(PYTHON) tools/scenario.py test $(SCENARIO)
 endif
 
-debug:
+debug: python-check
 	$(PYTHON) tools/scenario.py debug $(SCENARIO)
 
 # Host-side gates available on this machine. CI-only tools (cargo-deny,
@@ -50,7 +56,7 @@ debug:
 # absent; build-and-test installs them and runs the same gates.
 # tools/check-rename.py is the batch-5 machine truth check for role names,
 # connection scheme, UART escape, configs, scenarios, CI and docs.
-check:
+check: python-check
 	$(CARGO) fmt --all -- --check
 	$(CARGO) clippy --target $(TARGET) -p murus-hv-core -p murus-platform-qemu-virt -p murus-guest-stub -p murus-smmu-shim --lib --bins -- -D warnings
 	$(CARGO) clippy -p murus-hv-core --all-targets -- -D warnings
