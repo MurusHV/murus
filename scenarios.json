@@ -2,7 +2,7 @@
   "schema": 1,
   "default": "qemu-4vm",
   "config_dir": "crates/platform-qemu-virt/config",
-  "artifact_dir": "../tarball/m3",
+  "artifact_dir": "../tarball/artifacts",
   "artifact_files": [
     "Image",
     "guest-linux.img",

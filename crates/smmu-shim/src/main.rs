@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Murus contributors
 // SPDX-License-Identifier: Apache-2.0
-//! Position-independent EL1 SMMUv3 programming shim for the service VM (M4).
+//! Position-independent EL1 SMMUv3 programming shim for the service VM.
 //!
 //! The shim is the *only* EL1 code that runs in the service VM before Linux:
 //! it runs single-threaded with IRQs masked, uses no heap and no scheduler,

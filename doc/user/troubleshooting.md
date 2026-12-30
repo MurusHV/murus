@@ -4,11 +4,11 @@
 
 ## 缺 guest 工件（需工件场景立即失败）
 
-**现象**：启动前提示缺 `tarball/m3/` 工件，或 host `verify-artifacts.py` 结构校验失败。
+**现象**：启动前提示缺 `tarball/artifacts/` 工件，或 host `verify-artifacts.py` 结构校验失败。
 
 **处理**：在包含 `murus`/`guests`/`service-vm` 的工作区根执行
 `guests/scripts/build-all.sh`。脚本末尾会运行 `guests/scripts/verify-artifacts.py` 的结构校验
-并生成 `../tarball/m3/SHA256SUMS`；不再以仓库跟踪的锁文件判断。
+并生成 `../tarball/artifacts/SHA256SUMS`；不再以仓库跟踪的锁文件判断。
 工件不会被自动重建，也不会检查新鲜度。
 
 ## 找不到 QEMU / 版本不符

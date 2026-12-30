@@ -14,7 +14,7 @@ pub enum El2Irq {
     /// The GIC virtualization maintenance interrupt (PPI 25).
     Maintenance,
     /// A routable shared peripheral interrupt (INTID >= 32), forwarded to the
-    /// owning VM as a virtual Group 1 IRQ (M4: host PCIe legacy INTx).
+    /// owning VM as a virtual Group 1 IRQ (host PCIe legacy INTx).
     Spi(u32),
     /// Spurious or currently ignored interrupt.
     Spurious,
@@ -129,8 +129,8 @@ pub trait Platform {
 
     /// Reloads the EL2 physical timer for a `micros`-microsecond quantum.
     ///
-    /// M5 TDM schedules one configured budget per slot; the default keeps the
-    /// M2 1 ms quantum for implementations that do not support finer budgets.
+    /// TDM schedules one configured budget per slot; the default keeps the
+    /// 1 ms quantum for implementations that do not support finer budgets.
     fn timer_reload_us(&self, _micros: u32) -> (u64, u64) {
         self.timer_reload()
     }

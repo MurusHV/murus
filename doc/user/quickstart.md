@@ -13,7 +13,7 @@
   `guests/scripts/build-all.sh`（musl 工具链见 [murus-archive/design/toolchain-setup.md](https://github.com/MurusHV/docs/blob/develop/murus-archive/design/toolchain-setup.md)）。
 
 ```sh
-guests/scripts/build-all.sh      # 仅需工件场景：生成 tarball/m3/ 与 SHA256SUMS（不提交 Git）
+guests/scripts/build-all.sh      # 仅需工件场景：生成 tarball/artifacts/ 与 SHA256SUMS（不提交 Git）
 ```
 
 ## 命令语义
@@ -30,7 +30,7 @@ guests/scripts/build-all.sh      # 仅需工件场景：生成 tarball/m3/ 与 S
 | `make test SCENARIO=<name>` | 用该场景配置构建 hypervisor 并跑其脚本断言 | 不自动重建 guest 工件、不检查工件新鲜度 | 按场景见 [scenarios.md](scenarios.md)；需 gdb 的场景另见前置 | 脚本判据决定退出码（故障注入场景按文档期望非零） | 脚本打印 PASS/FAIL 与日志尾部；日志在 `target/test-<name>-logs/` | 先看末尾 20 行与 `doc/user/troubleshooting.md` |
 | `make run` | 按场景配置构建 hypervisor 并交互启动 QEMU（默认 `qemu-4vm`） | 不建 guest 工件 | 同场景；console 场景用 `stty raw -echo; nc 127.0.0.1 4444; stty sane` | QEMU monitor/console 退出；见 [console.md](console.md) | 启动打印配置/工件/连接/日志路径；日志 `target/murus-hv-uart.log`、`target/murus-vm-uart.log` | 限制：QEMU 结果只作机制验证；失败查 artifacts 与 QEMU 版本 |
 | `make debug` | 构建后以 gdb stub 暂停启动 QEMU（`localhost:1234`） | 不建 guest 工件 | aarch64 gdb | gdb 连接后退出/继续 | 打印连接提示 | gdb 环境见 troubleshooting |
-| `make clean` | 删除 cargo 构建输出 | 不删 `tarball/m3/` 工件 | Rust | 无 | 命令成功 | 需要时再跑 `build-all.sh` |
+| `make clean` | 删除 cargo 构建输出 | 不删 `tarball/artifacts/` 工件 | Rust | 无 | 命令成功 | 需要时再跑 `build-all.sh` |
 
 ## 角色与配置
 
@@ -57,7 +57,7 @@ guests/scripts/build-all.sh      # 仅需工件场景：生成 tarball/m3/ 与 S
 
 - 交互运行：`target/murus-hv-uart.log`（EL2/UART0）、`target/murus-vm-uart.log`（VM/UART1）。
 - 自动场景：`target/test-<scenario>-logs/`（各脚本的 hv/vm UART 及 console 记录）。
-- guest 工件与校验清单：`tarball/m3/`、`tarball/m3/SHA256SUMS`（构建产物，不提交 Git）。
+- guest 工件与校验清单：`tarball/artifacts/`、`tarball/artifacts/SHA256SUMS`（构建产物，不提交 Git）。
 
 ## 下一步
 

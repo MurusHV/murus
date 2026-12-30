@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Murus contributors
 // SPDX-License-Identifier: Apache-2.0
-//! Declarative configuration types and validator v1 (M1).
+//! Declarative configuration types and validator v1.
 //!
 //! # Behavior
 //!
@@ -45,7 +45,7 @@ pub const MAX_VIRTIO_DEVICES: usize = 16;
 /// # Examples
 ///
 /// No runnable example (stage-2 layout constant); its use is covered by the
-/// boot-time M3 end-to-end test rather than a standalone doctest.
+/// boot-time end-to-end test rather than a standalone doctest.
 pub const VIRTIO_SERVICE_ALIAS_OFFSET: u64 = 0x0100_0000;
 
 /// Returns the service VM notification-alias IPA for a register page.
@@ -53,7 +53,7 @@ pub const VIRTIO_SERVICE_ALIAS_OFFSET: u64 = 0x0100_0000;
 /// # Examples
 ///
 /// No runnable example (AArch64 stage-2 layout helper); the offset is
-/// exercised by the M3 boot mapping test instead.
+/// exercised by the boot mapping test instead.
 pub const fn virtio_alias_base(reg_base: u64) -> u64 {
     reg_base + VIRTIO_SERVICE_ALIAS_OFFSET
 }
@@ -72,7 +72,7 @@ pub const fn virtio_alias_base(reg_base: u64) -> u64 {
 /// 三种组合；QEMU 映射由 `tools/scenario.py` 验证。
 pub const fn virtio_stage2_attributes(service: bool, alias: bool) -> (Access, bool) {
     let access = if !service {
-        // Prompt M3: the owner's register page is read-only; every store traps
+        // The owner's register page is read-only; every store traps
         // and is forwarded through the service mailbox. Reads are direct.
         Access::ReadOnly
     } else if !alias {
@@ -158,7 +158,7 @@ pub struct IrqRoute {
     pub level: bool,
 }
 
-/// Virtio-mmio device description (M3).
+/// Virtio-mmio device description.
 #[derive(Debug, Clone, Copy)]
 pub struct VirtioDevice {
     /// Owning VM index.
@@ -199,7 +199,7 @@ pub struct IpcChannel {
 /// Default virtio-net MAC address.
 pub const DEFAULT_NET_MAC: [u8; 6] = [0x52, 0x54, 0x00, 0x12, 0x34, 0x56];
 
-/// Maximum number of host PCIe devices behind the SMMU (M4).
+/// Maximum number of host PCIe devices behind the SMMU.
 pub const MAX_PCIE_DEVICES: usize = 8;
 /// Size in bytes of one SMMUv3 stream table entry.
 pub const SMMU_STE_SIZE: usize = 64;
@@ -226,7 +226,7 @@ pub const SMMU_STE_STAGE2_WORD0: u64 = 0xD;
 /// Stage-2 VTCR fields used by both the CPU and the SMMU for the locked
 /// service-VM page tables (`VTCR_EL2_INIT`, 4 KiB granule, 32-bit IPA, 40-bit PA).
 pub const SMMU_STE_STAGE2_VTCR: u64 = 0x23560;
-/// Fixed physical address of the locked service-VM stage-2 root table (M4).
+/// Fixed physical address of the locked service-VM stage-2 root table.
 ///
 /// The stream table is built at host build time, so the SMMU entry needs a
 /// build-time-known page-table root. The linker places `SMMU_LOCKED_STAGE2`
@@ -234,7 +234,7 @@ pub const SMMU_STE_STAGE2_VTCR: u64 = 0x23560;
 /// script and `boot.rs`).
 pub const SMMU_STE_STAGE2_S2TTB: u64 = 0x4F10_0000;
 
-/// One host PCIe device behind the SMMUv3 (M4).
+/// One host PCIe device behind the SMMUv3.
 #[derive(Debug, Clone, Copy)]
 pub struct PcieDevice {
     /// Device name (`blk`, `net`, `vsock`, ...).
@@ -248,7 +248,7 @@ pub struct PcieDevice {
     pub bypass: bool,
 }
 
-/// Host PCIe root complex configuration (M4).
+/// Host PCIe root complex configuration.
 #[derive(Debug, Clone, Copy)]
 pub struct PcieConfig {
     /// VM that owns the host PCIe devices and sees the ECAM/MMIO windows.
@@ -256,7 +256,7 @@ pub struct PcieConfig {
     /// ECAM base physical address (host physical, may be above 4 GiB).
     pub ecam_pa: u64,
     /// ECAM base guest IPA. The stage-2 tables use a 32-bit IPA, so the host
-    /// ECAM is forwarded to the owner VM at this 32-bit alias (M4).
+    /// ECAM is forwarded to the owner VM at this 32-bit alias.
     pub ecam_ipa: u64,
     /// ECAM size in bytes.
     pub ecam_size: u64,
@@ -278,7 +278,7 @@ pub struct PcieConfig {
     pub devices: &'static [PcieDevice],
 }
 
-/// SMMUv3 program-then-lock configuration (M4).
+/// SMMUv3 program-then-lock configuration.
 #[derive(Debug, Clone, Copy)]
 pub struct SmmuConfig {
     /// VM whose shim programs the SMMU.
@@ -304,7 +304,7 @@ pub struct SmmuConfig {
     pub inject_unauthorized: bool,
 }
 
-/// EL1 SMMU configuration shim metadata (M4, part of the service VM image).
+/// EL1 SMMU configuration shim metadata (part of the service VM image).
 #[derive(Debug, Clone, Copy)]
 pub struct ShimConfig {
     /// VM whose partition hosts the shim (must equal the SMMU owner).
@@ -420,7 +420,7 @@ pub struct Config {
     pub ram_base: u64,
     /// Physical RAM size.
     pub ram_size: u64,
-    /// Whether multi-core scheduling is enabled (M2+).
+    /// Whether multi-core scheduling is enabled.
     pub smp: bool,
     /// Test-only: append the SA-004 service-halt fault-injection bootarg to
     /// Linux guests. Production configurations must leave this false.
@@ -430,7 +430,7 @@ pub struct Config {
     /// false.
     pub ipc_test: bool,
     /// Test-only: emit per-switch TDM budget/actual measurements to the
-    /// serial log so the M5 edge-overcommit report can be generated from
+    /// serial log so the edge-overcommit report can be generated from
     /// `CNTPCT_EL0` records.
     pub tdm_measure: bool,
     /// Test-only: run the guest IRQ/SGI acceptance program
@@ -468,11 +468,11 @@ pub struct Config {
     pub boot_groups: &'static [BootGroup],
     /// Static shared-memory IPC channels.
     pub ipc: &'static [IpcChannel],
-    /// Host PCIe root complex (M4; `None` before M4 / when absent).
+    /// Host PCIe root complex (`None` when absent).
     pub pcie: Option<&'static PcieConfig>,
-    /// SMMUv3 program-then-lock configuration (M4; `None` when absent).
+    /// SMMUv3 program-then-lock configuration (`None` when absent).
     pub smmu: Option<&'static SmmuConfig>,
-    /// EL1 SMMU configuration shim (M4; `None` when absent).
+    /// EL1 SMMU configuration shim (`None` when absent).
     pub shim: Option<&'static ShimConfig>,
 }
 
@@ -726,7 +726,7 @@ fn valid_name(name: &str) -> Result<(), ErrorCode> {
 ///
 /// # Behavior
 ///
-/// Checks all invariants required by the M1 configuration contract: capacity
+/// Checks all invariants required by the configuration contract: capacity
 /// limits, unique names, aligned/non-overlapping partitions inside RAM, image
 /// format/CRC/size, descriptor placement, non-overlapping UART and device
 /// regions, interrupt routing, virtio descriptions, TDM budgets (including the
@@ -1158,7 +1158,7 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
         }
     }
 
-    // ---- M4: PCIe root complex, SMMUv3 program-then-lock, EL1 shim ----
+    // ---- PCIe root complex, SMMUv3 program-then-lock, EL1 shim ----
     if config.pcie.is_some() != config.smmu.is_some()
         || config.smmu.is_some() != config.shim.is_some()
     {
@@ -1820,9 +1820,9 @@ mod tests {
         );
     }
 
-    // ---- M4 validation tests ----
+    // ---- PCIe/SMMU validation tests ----
     fn valid_kind_image(kind: u16) -> &'static [u8] {
-        let payload = b"m4-test-payload";
+        let payload = b"pcie-test-payload";
         let mut image = vec![0u8; image::IMAGE_HEADER_SIZE as usize + payload.len()];
         image::write_header(
             &mut image,
@@ -1836,7 +1836,7 @@ mod tests {
         Box::leak(image.into_boxed_slice())
     }
 
-    const M4_DEVICES: &[PcieDevice] = &[
+    const HOST_PCIE_DEVICES: &[PcieDevice] = &[
         PcieDevice {
             name: "blk",
             rid: 0x8,
@@ -1854,10 +1854,10 @@ mod tests {
         },
     ];
 
-    fn m4_stream_table() -> &'static [u8] {
+    fn host_pcie_stream_table() -> &'static [u8] {
         let mut table = vec![0u8; SMMU_STREAM_TABLE_SIZE];
         for sid in 0..SMMU_MAX_STREAMS {
-            let entry = crate::smmu::expected_entry(M4_DEVICES, sid, 3);
+            let entry = crate::smmu::expected_entry(HOST_PCIE_DEVICES, sid, 3);
             for (word, value) in entry.iter().enumerate() {
                 let start = sid * SMMU_STE_SIZE + word * 8;
                 table[start..start + 8].copy_from_slice(&value.to_le_bytes());
@@ -1866,7 +1866,7 @@ mod tests {
         Box::leak(table.into_boxed_slice())
     }
 
-    fn m4_config() -> Config {
+    fn pcie_config() -> Config {
         let owner = VmConfig {
             name: "service",
             kind: VmKind::Linux,
@@ -1896,7 +1896,7 @@ mod tests {
             },
             owner,
         ]);
-        let table = m4_stream_table();
+        let table = host_pcie_stream_table();
         let pcie = leak(PcieConfig {
             host_vm: 2,
             ecam_pa: 0x40_1000_0000,
@@ -1909,7 +1909,7 @@ mod tests {
             mmio64_size: 0x1000_0000,
             io_pa: 0x3EFF_0000,
             io_size: 0x0001_0000,
-            devices: M4_DEVICES,
+            devices: HOST_PCIE_DEVICES,
         });
         let smmu = leak(SmmuConfig {
             owner_vm: 2,
@@ -1945,23 +1945,23 @@ mod tests {
     }
 
     #[test]
-    fn accepts_valid_m4_config() {
-        assert_eq!(validate(&m4_config()), Ok(()));
+    fn accepts_valid_pcie_config() {
+        assert_eq!(validate(&pcie_config()), Ok(()));
     }
 
     #[test]
-    fn rejects_partial_m4_configuration() {
-        let mut c = m4_config();
+    fn rejects_partial_pcie_configuration() {
+        let mut c = pcie_config();
         c.shim = None;
         assert_eq!(validate(&c).unwrap_err().code, ErrorCode::Smmu);
-        let mut c = m4_config();
+        let mut c = pcie_config();
         c.pcie = None;
         assert_eq!(validate(&c).unwrap_err().code, ErrorCode::Smmu);
     }
 
     #[test]
     fn rejects_corrupt_stream_table_and_hash() {
-        let mut c = m4_config();
+        let mut c = pcie_config();
         // Bad hash (table bytes intact): the build-time expectation is the
         // authoritative record and must match.
         let bad = leak(SmmuConfig {
@@ -1973,7 +1973,7 @@ mod tests {
         // Semantically corrupted entry (extra bypass) with matching hash.
         let mut table = vec![0u8; SMMU_STREAM_TABLE_SIZE];
         for sid in 0..SMMU_MAX_STREAMS {
-            let entry = crate::smmu::expected_entry(M4_DEVICES, sid, 3);
+            let entry = crate::smmu::expected_entry(HOST_PCIE_DEVICES, sid, 3);
             for (word, value) in entry.iter().enumerate() {
                 let start = sid * SMMU_STE_SIZE + word * 8;
                 table[start..start + 8].copy_from_slice(&value.to_le_bytes());
@@ -1987,14 +1987,14 @@ mod tests {
             hash: crate::smmu::fnv1a64(table),
             ..*c.smmu.unwrap()
         });
-        let mut c = m4_config();
+        let mut c = pcie_config();
         c.smmu = Some(corrupt);
         assert_eq!(validate(&c).unwrap_err().code, ErrorCode::Smmu);
     }
 
     #[test]
     fn rejects_shim_overlap_and_bad_owner() {
-        let mut c = m4_config();
+        let mut c = pcie_config();
         let shim = leak(ShimConfig {
             load_offset: 0,
             entry_offset: 0,
@@ -2004,7 +2004,7 @@ mod tests {
         assert_eq!(validate(&c).unwrap_err().code, ErrorCode::Shim);
 
         // Owner must be a Linux VM.
-        let mut c = m4_config();
+        let mut c = pcie_config();
         let vms = leak([
             vm("primacy", 0x5000_0000, 0),
             vm("guest1", 0x5100_0000, 1),
@@ -2019,14 +2019,14 @@ mod tests {
 
     #[test]
     fn rejects_pcie_and_smmu_window_overlaps() {
-        let mut c = m4_config();
+        let mut c = pcie_config();
         let pcie = leak(PcieConfig {
             mmio_pa: 0x0905_0000,
             ..*c.pcie.unwrap()
         });
         c.pcie = Some(pcie);
         assert_eq!(validate(&c).unwrap_err().code, ErrorCode::PcieOverlap);
-        let mut c = m4_config();
+        let mut c = pcie_config();
         let pcie = leak(PcieConfig {
             ecam_ipa: 0x5000_0000,
             ..*c.pcie.unwrap()

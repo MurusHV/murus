@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Murus contributors
 // SPDX-License-Identifier: Apache-2.0
-//! Virtual `virtio-mmio` register pages and cross-VM notification (M3).
+//! Virtual `virtio-mmio` register pages and cross-VM notification.
 //!
 //! Every configured device owns one 4 KiB backing page. The page is read-only
 //! in the owning VM, read-write in the service VM's canonical view, and
@@ -50,7 +50,7 @@ const REG_END: usize = 0x110;
 /// control-MAC-address. Linux only uses the control path when a control queue
 /// is offered; advertising the feature documents the stable MAC semantics.
 const NET_FEATURES_LOW: u32 = (1 << 3) | (1 << 5) | (1 << 16) | (1 << 17) | (1 << 23);
-/// Block feature bits required by the M3 contract: FLUSH, CONFIG_WCE,
+/// Block feature bits required by the contract: FLUSH, CONFIG_WCE,
 /// DISCARD, and WRITE_ZEROS. The backend implements all four request types.
 const BLK_FEATURES_LOW: u32 = (1 << 9) | (1 << 11) | (1 << 13) | (1 << 14);
 /// Every v2 device advertises VIRTIO_F_VERSION_1 in the high word.

@@ -82,7 +82,7 @@ struct Stage2Table([u8; STAGE2_SIZE]);
 /// Per-VM stage-2 table pools, indexed by VM index.
 static mut VM_STAGE2: [Stage2Table; MAX_VMS] = [Stage2Table([0; STAGE2_SIZE]); MAX_VMS];
 
-/// Post-lock stage-2 table of the SMMU owner VM (M4): the host PCIe windows
+/// Post-lock stage-2 table of the SMMU owner VM: the host PCIe windows
 /// are mapped read-write and the SMMUv3 MMIO window is mapped [`Access::None`].
 /// Built once at boot from the same regions as the shim table plus PCIe.
 #[link_section = ".stage2_locked"]
@@ -90,7 +90,7 @@ static mut SMMU_LOCKED_STAGE2: Stage2Table = Stage2Table([0; STAGE2_SIZE]);
 
 /// Set once EL2 has audited and locked the SMMU (post-lock probe enabled).
 static SMMU_LOCKED: AtomicBool = AtomicBool::new(false);
-/// CNTPCT when the shim window was entered (M4 evidence: window length).
+/// CNTPCT when the shim window was entered (evidence: window length).
 static SMMU_WINDOW_START: AtomicU64 = AtomicU64::new(0);
 
 /// Set once the post-lock write probe has been handled and the owner VM has
@@ -832,7 +832,7 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
         platform.exit(6);
     }
 
-    // M4: capture the read-only SMMUv3 identification registers before any
+    // Capture the read-only SMMUv3 identification registers before any
     // guest can run. The audit requires them to remain unchanged.
     if let Some(smmu_cfg) = config.smmu {
         unsafe {
@@ -882,8 +882,8 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
         core::ptr::write_volatile(core::ptr::addr_of_mut!((*hv).platform), platform);
     }
 
-    // 2. Per-core schedulers: with smp=false all VMs run on core 0 (M1
-    // behavior); with smp=true each VM is bound to its configured pCPU.
+    // 2. Per-core schedulers: with smp=false all VMs run on core 0;
+    // with smp=true each VM is bound to its configured pCPU.
     let vm_count = config.vms.len();
     for core in 0..MAX_PCPUS {
         let mut mask = 0u32;
@@ -945,7 +945,7 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
         };
 
         // Load the payload (and, for Linux, the generated device tree) into
-        // the VM's partition. M4: for the service VM's shim the Linux image
+        // the VM's partition. For the service VM's shim the Linux image
         // and DTB are staged only after EL2 audits and locks the SMMU (see
         // `smmu_handle_probe_fault`), so an unvalidated SMMU configuration
         // can never reach the Linux kernel image.
@@ -985,7 +985,7 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
             }
         }
 
-        // M4: load the EL1 SMMU shim (the service VM's first EL1 image), its
+        // Load the EL1 SMMU shim (the service VM's first EL1 image), its
         // descriptor page and the staged stream-table source page.
         if shim_vm {
             if let (Some(shim), Some(smmu_cfg)) = (config.shim, config.smmu) {
@@ -1116,7 +1116,7 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
                 ));
             }
         }
-        // Vent backends need a view of the peer VM's queue memory. The M3
+        // Backends need a view of the peer VM's queue memory. The
         // service VM is trusted: map every other Linux VM's RAM into it at the
         // same IPA. This is deliberately narrower than a general IPC channel.
         if Some(index) == service_index {
@@ -1172,10 +1172,10 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
             }
         }
 
-        // M1/M5: map the EL1 FP helper code and this VM's state/scratch
+        // Map the EL1 FP helper code and this VM's state/scratch
         // pages. The helper executes entirely at EL1; EL2 only ERETs into it
         // and never contains FP/SIMD instructions. SMMU/static configs keep
-        // the M4 direct-FP path because they do not multiplex vCPUs.
+        // the direct-FP path because they do not multiplex vCPUs.
         if arch::fp::enabled(config.smmu.is_some()) {
             push(Stage2Region::new(
                 arch::fp::HELPER_CODE_IPA,
@@ -1203,7 +1203,7 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
             ));
         }
 
-        // M4: the shim's table maps only the SMMUv3 MMIO window (RW) — no
+        // The shim's table maps only the SMMUv3 MMIO window (RW) — no
         // PCIe. The locked table used after the audit adds the host PCIe
         // windows and revokes the SMMU window (Access::None).
         let pcie_owner = config
@@ -1689,7 +1689,7 @@ unsafe fn emulate_gic(ctx: *mut GuestContext, esr: u64) -> bool {
 
 /// Whether guest `id` has enabled `intid` on `vcpu` in its GIC. Bare-metal
 /// guests do not program the emulated distributor; for them the hypervisor
-/// keeps the earlier M2 behavior of delivering the virtual timer
+/// keeps the earlier behavior of delivering the virtual timer
 /// unconditionally.
 fn guest_irq_enabled_vcpu(id: VmId, vcpu: u8, intid: u32) -> bool {
     // SAFETY: `platform()` is initialized before any trap and lives for boot.
@@ -1839,8 +1839,8 @@ unsafe fn handle_psci(ctx: *mut GuestContext, id: u64) -> u64 {
         0x0000 => 0x0001_0000,
         // CPU_SUSPEND: not supported.
         0x0001 => u64::MAX,
-        // CPU_OFF: stop the calling vCPU. vCPU0 stops the VM (M1/M2/M3
-        // semantics); a secondary vCPU is merely taken offline.
+        // CPU_OFF: stop the calling vCPU. vCPU0 stops the VM; a secondary
+        // vCPU is merely taken offline.
         0x0002 => unsafe {
             let core = arch::sysregs::current_core();
             let current = sched_ref(core).current();
@@ -2417,7 +2417,7 @@ unsafe fn read_smmu_reg(base: u64, offset: u64) -> u32 {
     unsafe { core::ptr::read_volatile((base + offset) as *const u32) }
 }
 
-/// EL2 audit + lock handler invoked by the shim's `hvc #2` (M4).
+/// EL2 audit + lock handler invoked by the shim's `hvc #2`.
 ///
 /// Reads every stream-table byte and every audited register back from
 /// hardware, compares the table against the build-time expectation (hash +
@@ -2584,7 +2584,7 @@ unsafe fn smmu_config_done(core: usize, ctx: *mut GuestContext) {
     log_unlock();
 }
 
-/// Handles the post-lock SMMU write probe (M4, SA-003-3).
+/// Handles the post-lock SMMU write probe (SA-003-3).
 ///
 /// After [`smmu_config_done`] revoked the SMMU mapping, the shim attempts one
 /// write to the SMMUv3 MMIO window. That instruction must raise a stage-2
@@ -2648,7 +2648,7 @@ unsafe fn smmu_handle_probe_fault(core: usize, esr: u64) -> bool {
         p.exit(2);
     }
 
-    // M4: only now, with the SMMU locked, stage the service VM's Linux image
+    // Only now, with the SMMU locked, stage the service VM's Linux image
     // and DTB into its partition, then switch from the shim to Linux. The
     // locked stage-2 table maps the RAM, DTB and PCIe windows and has revoked
     // the SMMU MMIO mapping.
@@ -2798,7 +2798,7 @@ unsafe fn inject_vtimer_if_needed(id: VmId, vcpu: u8) {
 
 /// Returns the stage-2 root table PA that must be installed for VM `index`.
 ///
-/// M4: once the SMMU is locked, the service VM's shim table is replaced by
+/// Once the SMMU is locked, the service VM's shim table is replaced by
 /// the locked table (PCIe mapped, SMMU MMIO revoked) for every entry and
 /// scheduler switch, including after the shim transitions to Linux.
 fn vm_stage2_root(index: usize) -> u64 {
@@ -2822,7 +2822,7 @@ fn vm_stage2_root(index: usize) -> u64 {
 
 /// EL2 synchronous trap entry point, called by the vector assembly.
 ///
-/// Decodes `ESR_EL2.EC`: HVC/SMC PSCI calls, M1 hypercalls (YIELD/LOG),
+/// Decodes `ESR_EL2.EC`: HVC/SMC PSCI calls, hypercalls (YIELD/LOG),
 /// virtual PL011 and ID-register emulation; any other synchronous exception
 /// records evidence and terminates the faulting VM while the other VMs keep
 /// running.
@@ -2858,7 +2858,7 @@ pub unsafe extern "C" fn hv_sync_handler(ctx: *mut GuestContext) -> ! {
             p.exit(5);
         }
 
-        // M4: post-lock SMMU write probe (SA-003-3). Must precede generic
+        // Post-lock SMMU write probe (SA-003-3). Must precede generic
         // device emulation because the SMMU window is not an emulated device.
         if ec == 0x24 && smmu_handle_probe_fault(core, esr) {
             el2_nesting_leave();
@@ -2894,7 +2894,7 @@ pub unsafe extern "C" fn hv_sync_handler(ctx: *mut GuestContext) -> ! {
         }
 
         // PSCI over trapped SMC (HCR_EL2.TSC), or HVC #0 when x0 carries a PSCI
-        // function ID. Existing M1 hypercalls keep their immediate encoding.
+        // function ID. Existing hypercalls keep their immediate encoding.
         if ec == 0x17 || (ec == 0x16 && is_psci_id((*ctx).x[0])) {
             let id = (*ctx).x[0];
             let ret = handle_psci(ctx, id);
@@ -2928,7 +2928,7 @@ pub unsafe extern "C" fn hv_sync_handler(ctx: *mut GuestContext) -> ! {
                     arch::context::restore_sysregs(&*ctx);
                     arch::context::restore_and_eret(ctx);
                 }
-                // hvc #2 = SMMU_SYNC (M4): audit + lock, return to the shim.
+                // hvc #2 = SMMU_SYNC: audit + lock, return to the shim.
                 2 if platform()
                     .config()
                     .smmu
@@ -2939,7 +2939,7 @@ pub unsafe extern "C" fn hv_sync_handler(ctx: *mut GuestContext) -> ! {
                     arch::context::restore_sysregs(&*ctx);
                     arch::context::restore_and_eret(ctx);
                 }
-                // hvc #3 = SHIM_FAILURE (M4): report and terminate.
+                // hvc #3 = SHIM_FAILURE: report and terminate.
                 3 if platform()
                     .config()
                     .smmu
@@ -3109,7 +3109,7 @@ pub unsafe extern "C" fn hv_irq_handler(ctx: *mut GuestContext) -> ! {
                     arch::context::restore_sysregs(&*ctx);
                     arch::context::restore_and_eret(ctx);
                 }
-                // M4: the shim window (map SMMU MMIO -> program -> audit ->
+                // The shim window (map SMMU MMIO -> program -> audit ->
                 // lock) is non-preemptible. Until the shim signals completion
                 // and EL2 locks the SMMU, keep the owner VM's shim running
                 // instead of switching VMs and re-installing its shim
@@ -3124,7 +3124,7 @@ pub unsafe extern "C" fn hv_irq_handler(ctx: *mut GuestContext) -> ! {
                     // The shim window must stay non-preemptible, but the
                     // physical CNTHP timer is level-triggered: returning to
                     // the shim without re-arming it re-pends PPI 26 forever
-                    // and starves the shim (M4 regression under QEMU 10.x).
+                    // and starves the shim (regression under QEMU 10.x).
                     // Re-arm the same 1 ms EL2 quantum before returning.
                     let (before, after) = p.timer_reload();
                     *last_reload_ptr(core) = (before, after);
@@ -3473,7 +3473,7 @@ unsafe fn switch_next(core: usize) -> ! {
         }
 
         // Reload the EL2 timer as the last step before ERET. For a TDM slot
-        // use its configured budget; otherwise keep the M2 1 ms quantum.
+        // use its configured budget; otherwise keep the 1 ms quantum.
         let budget_us = sched
             .tdm()
             .and_then(|t| {

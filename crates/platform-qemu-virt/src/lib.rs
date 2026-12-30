@@ -240,7 +240,7 @@ impl Platform for QemuVirt {
                 uart::vm_init();
             }
             gic::init();
-            // Route configured SPIs (M4 host PCIe INTx lines 35..38) to the
+            // Route configured SPIs (host PCIe INTx lines 35..38) to the
             // owning VM's pCPU. Only INTID >= 32 are SPIs; SGIs/PPIs are
             // handled per-core.
             let config = &generated::MURUS_CONFIG;

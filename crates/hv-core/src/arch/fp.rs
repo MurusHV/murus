@@ -1,12 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Murus contributors
 // SPDX-License-Identifier: Apache-2.0
-//! Guest FP/SIMD state helper (M1/M5).
+//! Guest FP/SIMD state helper.
 //!
 //! EL2 never executes FP/SIMD instructions (`tools/fp-audit.sh`). On a vCPU
 //! switch the hypervisor ERETs to a tiny EL1 helper that saves the outgoing
 //! state and restores the incoming state, then returns through HVC #5; EL2
 //! switches stage-2 and enters the guest. Static one-vCPU-per-pCPU SMMU
-//! configs keep the M4 direct-FP path, where no per-vCPU multiplexing occurs.
+//! configs keep the direct-FP path, where no per-vCPU multiplexing occurs.
 
 use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicU32, Ordering};

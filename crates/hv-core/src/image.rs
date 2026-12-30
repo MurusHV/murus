@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Murus contributors
 // SPDX-License-Identifier: Apache-2.0
-//! Guest image format and load-time validation (M1).
+//! Guest image format and load-time validation.
 //!
 //! # Format (little-endian, 64-byte header followed by payload)
 //!

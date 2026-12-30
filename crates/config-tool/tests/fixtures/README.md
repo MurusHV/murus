@@ -3,7 +3,7 @@ SPDX-FileCopyrightText: 2026 Murus contributors
 SPDX-License-Identifier: Apache-2.0
 -->
 
-# Config validator fixtures (M1)
+# Config validator fixtures
 
 Each TOML file here is a complete configuration loaded through
 `murus_config::load(path, Some(stub))` by

@@ -1,7 +1,7 @@
 /* SPDX-FileCopyrightText: 2026 Murus contributors */
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
- * EL1 SMMUv3 programming shim entry (M4).
+ * EL1 SMMUv3 programming shim entry.
  *
  * The hypervisor enters with:
  *   x0 = guest IPA of the shim descriptor

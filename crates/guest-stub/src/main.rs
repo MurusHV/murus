@@ -3,7 +3,7 @@
 //! Position-independent EL1 bare-metal guest stub.
 //!
 //! The stub is compiled to a raw blob and copied into each VM partition by the
-//! hypervisor. It is the simplest possible guest for the Phase 1 M1 milestone:
+//! hypervisor. It is the simplest possible guest for the early boot path:
 //! it reads its guest descriptor, logs a line through its virtual PL011, then
 //! spins incrementing a counter until the EL2 physical timer preempts it.
 //!

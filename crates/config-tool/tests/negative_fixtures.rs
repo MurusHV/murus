@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Murus contributors
 // SPDX-License-Identifier: Apache-2.0
-//! Integration tests for the config validator negative fixture set (M1).
+//! Integration tests for the config validator negative fixture set.
 //!
 //! Each fixture under `tests/fixtures/` is a complete TOML configuration. The
 //! `INVALID` table below names the fixture and the stable error code it must

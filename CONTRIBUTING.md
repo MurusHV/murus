@@ -70,7 +70,7 @@ Phase 1 新增的 `guests`、`service-vm`、`manifest`、`docs` 在首个发布�
 与 CI（[`.github/workflows/ci.yml`](./.github/workflows/ci.yml)）逐项对应：
 
 - **`build-and-test`**（PR、push、手动、nightly）：运行 `make check`、`python3 tools/check-rename.py`、免工件场景 `qemu-4vm-smoke` / `qemu-4vm-stage2-fault` / `qemu-4vm-nested-el2-fault`，随后安装并执行 `cargo deny`、`cargo geiger`（unsafe 门禁与清单集合相等）、REUSE 6.3.0 lint。**不** checkout sibling 仓库、不构建 guest 工件。
-- **`qemu-guest-scenarios`**（仅 push `develop`、nightly、手动）：一次检出 `murus`/`guests`/`service-vm`，一次安装共享工具链（composite action `.github/actions/setup`），只运行一次 `guests/scripts/build-all.sh` 生成 `tarball/m3`（含 `SHA256SUMS`），随后经 `make test` 的 `SCENARIO=<name>` 入口运行全部需工件场景：`qemu-4vm-ipc`、`qemu-4vm-virtio`、`qemu-4vm-irq`、`qemu-4vm-service-fault-isolation`、`qemu-4vm-smmu-pcie`、`qemu-4vm-smmu-audit-reject`、`qemu-4vm-tdm`、`qemu-4vm-tdm-smp`、`qemu-4vm-tdm-budget`、`qemu-4vm-tdm-deterministic`、`qemu-4vm-full`，以及 `qemu-4vm-console`/`qemu-4vm-single-uart` 的默认与非默认 escape 用例。新增场景须同步接入此 job 与 `scenarios.json`。
+- **`qemu-guest-scenarios`**（仅 push `develop`、nightly、手动）：一次检出 `murus`/`guests`/`service-vm`，一次安装共享工具链（composite action `.github/actions/setup`），只运行一次 `guests/scripts/build-all.sh` 生成 `tarball/artifacts`（含 `SHA256SUMS`），随后经 `make test` 的 `SCENARIO=<name>` 入口运行全部需工件场景：`qemu-4vm-ipc`、`qemu-4vm-virtio`、`qemu-4vm-irq`、`qemu-4vm-service-fault-isolation`、`qemu-4vm-smmu-pcie`、`qemu-4vm-smmu-audit-reject`、`qemu-4vm-tdm`、`qemu-4vm-tdm-smp`、`qemu-4vm-tdm-budget`、`qemu-4vm-tdm-deterministic`、`qemu-4vm-full`，以及 `qemu-4vm-console`/`qemu-4vm-single-uart` 的默认与非默认 escape 用例。新增场景须同步接入此 job 与 `scenarios.json`。
 
 本地等价命令：
 

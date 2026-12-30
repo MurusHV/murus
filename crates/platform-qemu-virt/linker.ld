@@ -5,7 +5,7 @@
  *
  * The image is linked at 0x40080000 (inside the 2 GiB RAM starting at
  * 0x40000000) and runs entirely in the lower 2 GiB so that no EL2-specific
- * high-address mappings are required in Phase 0. Since M3 the image embeds
+ * high-address mappings are required in Phase 0. The image embeds
  * Linux `Image` payloads tens of megabytes large, so the EL2 stacks live in a
  * reserved area just below the guest RAM windows (0x4F000000..0x50000000).
  */
@@ -61,7 +61,7 @@ SECTIONS
     ASSERT(ALIGN(__bss_end, 8) == __bss_end, "BSS end must be 8-byte aligned")
     ASSERT(. <= __stack_base, "image overlaps the per-core stack region")
 
-    /* M4: the SMMU stream table is built at host build time, so its stage-2
+    /* The SMMU stream table is built at host build time, so its stage-2
      * STEs need a fixed page-table root. Reserve the 64 KiB pool here; the
      * service VM's locked stage-2 builder fills it before the SMMU is enabled.
      * It must not be part of BSS (the early BSS zeroing must not overwrite it

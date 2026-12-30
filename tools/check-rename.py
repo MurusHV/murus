@@ -205,7 +205,7 @@ def check_configs() -> None:
                 if name == "primacy":
                     if kind not in ("stub", "linux"):
                         errors.append(f"{path.name}: primacy kind {kind!r} invalid")
-                elif kind != "linux" or "tarball/m3/Image" not in image:
+                elif kind != "linux" or "tarball/artifacts/Image" not in image:
                     errors.append(f"{path.name}: {name} must be a Linux guest artifact")
         groups = cfg.get("boot_group", [])
         if not isinstance(groups, list) or len(groups) != 1:

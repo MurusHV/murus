@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Murus contributors
 // SPDX-License-Identifier: Apache-2.0
-//! SMMUv3 register map and static stream table helpers (M4, program-then-lock).
+//! SMMUv3 register map and static stream table helpers (program-then-lock).
 //!
 //! This module is deliberately **pure**: it contains the register offsets,
 //! stream table encodings and FNV-1a 64 comparison shared by the host

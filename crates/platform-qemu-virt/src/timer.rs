@@ -44,7 +44,7 @@ pub unsafe fn reload() -> (u64, u64) {
     unsafe { reload_us(1000) }
 }
 
-/// Reloads the timer for an arbitrary microsecond budget (M5 TDM).
+/// Reloads the timer for an arbitrary microsecond budget (TDM).
 ///
 /// # Safety
 /// Must be called at EL2 with the timer accessible.

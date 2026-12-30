@@ -264,7 +264,7 @@ pub struct Vm {
     /// hypervisor records evidence, marks it halted, and continues scheduling
     /// the remaining VM(s) instead of halting the whole machine (A3).
     pub halted: bool,
-    /// `CNTVOFF_EL2` value for this VM's virtual counter (M2): virtual time =
+    /// `CNTVOFF_EL2` value for this VM's virtual counter: virtual time =
     /// physical `CNTPCT_EL0` - `cntvoff`. Chosen timer model: offset, not CVAL
     /// rewriting.
     pub cntvoff: u64,

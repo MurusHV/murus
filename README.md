@@ -72,7 +72,7 @@ Murus 的核心思路是**配置先行，EL2 执行**：
 - **Rust**：`rust-toolchain.toml` 固定 1.99.1（Ferrocene 基线），`cargo` 在 `~/.cargo/bin`。
 - **基础工具**：Python 3、GNU make、QEMU（`qemu-system-aarch64`）。
 - **clang**：`guest-stub` / `smmu-shim` 的 EL1 入口汇编要求 clang 兼容汇编器；仅装普通 GCC `cc` 不够。
-- **Linux guest 场景**：与 `murus` 同级检出 `guests` 和 `service-vm`，并在工作区根执行一次 `guests/scripts/build-all.sh`；该命令生成 `../tarball/m3/` 与 `SHA256SUMS`（构建产物，不提交 Git）。musl 交叉工具链与 guest 工件构建链见 [toolchain-setup.md](https://github.com/MurusHV/docs/blob/develop/murus-archive/design/toolchain-setup.md)。
+- **Linux guest 场景**：与 `murus` 同级检出 `guests` 和 `service-vm`，并在工作区根执行一次 `guests/scripts/build-all.sh`；该命令生成 `../tarball/artifacts/` 与 `SHA256SUMS`（构建产物，不提交 Git）。musl 交叉工具链与 guest 工件构建链见 [toolchain-setup.md](https://github.com/MurusHV/docs/blob/develop/murus-archive/design/toolchain-setup.md)。
 - **故障注入场景**：另需 aarch64 gdb（CI 使用 `gdb-multiarch`）。
 
 ### 最短路径：先确认 hypervisor 能启动
@@ -96,7 +96,7 @@ guests/scripts/build-all.sh
 make test SCENARIO=qemu-4vm-full          # TDM + IPC + virtio + SMMU/PCIe + console
 ```
 
-`make build` 只交叉编译 hypervisor，不构建 guest 工件；`make run` / `make test SCENARIO=<scenario>` 也不会自动重建 guest 工件。需要 Linux guest 的场景必须先把 `tarball/m3/` 准备好。
+`make build` 只交叉编译 hypervisor，不构建 guest 工件；`make run` / `make test SCENARIO=<scenario>` 也不会自动重建 guest 工件。需要 Linux guest 的场景必须先把 `tarball/artifacts/` 准备好。
 
 ### 交互 console
 
@@ -122,7 +122,7 @@ stty raw -echo; nc 127.0.0.1 4444; stty sane
 | `make test` | 只跑主机单元测试（`murus-hv-core` 与 `murus-config`） |
 | `make build` | 交叉编译 release hypervisor（`aarch64-unknown-none`） |
 | `make debug SCENARIO=<scenario>` | 以 gdb stub 暂停启动 QEMU（需要 aarch64 gdb） |
-| `make clean` | 删除 Cargo 构建输出，不删除 `tarball/m3/` |
+| `make clean` | 删除 Cargo 构建输出，不删除 `tarball/artifacts/` |
 
 `make check` 在缺少 `cargo-deny`、`cargo-geiger` 或 `reuse` 时会打印 `SKIP`；PR 前以 CI 或安装工具后的完整结果为准。每个命令的构建范围、连接方式、日志和失败后下一步，见 [`doc/user/quickstart.md`](./doc/user/quickstart.md)。
 

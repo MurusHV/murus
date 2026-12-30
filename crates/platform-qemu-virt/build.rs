@@ -10,7 +10,7 @@
 //!    it with `llvm-objcopy -O binary` into `$OUT_DIR/guest-stub.bin`, which the
 //!    library embeds via `include_bytes!`.
 //! 4. On `aarch64-unknown-none`, build the `murus-smmu-shim` blob the same way
-//!    (`$OUT_DIR/smmu-shim.bin`) and pass it to the config generator (M4).
+//!    (`$OUT_DIR/smmu-shim.bin`) and pass it to the config generator.
 //!
 //! The stub build is a nested `cargo build` into a private target directory so
 //! it never contends with the parent build's lock. Both `$CARGO` and `$RUSTC`
@@ -131,7 +131,7 @@ fn build_guest_stub(manifest_dir: &str) -> PathBuf {
     bin
 }
 
-/// Builds `smmu-shim.bin` into `$OUT_DIR` (M4 service VM EL1 shim).
+/// Builds `smmu-shim.bin` into `$OUT_DIR` (service VM EL1 shim).
 fn build_smmu_shim(manifest_dir: &str) -> PathBuf {
     let out_dir = env::var("OUT_DIR").expect("OUT_DIR is not set");
     let out_dir = PathBuf::from(&out_dir);

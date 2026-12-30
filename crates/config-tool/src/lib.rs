@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Murus contributors
 // SPDX-License-Identifier: Apache-2.0
 //! Host-side configuration parser, validator, image wrapper and code
-//! generator for Murus (M1).
+//! generator for Murus.
 //!
 //! # Behavior
 //!
@@ -434,7 +434,7 @@ pub fn load(config_path: &Path, stub: Option<&Path>) -> Result<Loaded, Error> {
 }
 
 /// Loads and validates a configuration, resolving the `smmu-shim` image from
-/// `shim` when the configuration references it (M4).
+/// `shim` when the configuration references it.
 ///
 /// # Errors
 ///
@@ -794,24 +794,24 @@ pub fn load_with_shim(
     }
     let groups_static = leak_slice(groups);
 
-    // ---- M4: PCIe root complex, SMMUv3 program-then-lock, EL1 shim ----
+    // ---- PCIe root complex, SMMUv3 program-then-lock, EL1 shim ----
     let mut pcie_static: Option<&'static PcieConfig> = None;
     let mut smmu_static: Option<&'static SmmuConfig> = None;
     let mut shim_static: Option<&'static ShimConfig> = None;
-    let have_m4 =
+    let have_host_pcie =
         root.get("pcie").is_some() || root.get("smmu").is_some() || root.get("shim").is_some();
-    if have_m4 {
+    if have_host_pcie {
         let pcie_t = root
             .get("pcie")
-            .ok_or_else(|| Error::parse("missing [pcie] table (M4)"))
+            .ok_or_else(|| Error::parse("missing [pcie] table"))
             .and_then(|v| table(v, "[pcie]"))?;
         let smmu_t = root
             .get("smmu")
-            .ok_or_else(|| Error::parse("missing [smmu] table (M4)"))
+            .ok_or_else(|| Error::parse("missing [smmu] table"))
             .and_then(|v| table(v, "[smmu]"))?;
         let shim_t = root
             .get("shim")
-            .ok_or_else(|| Error::parse("missing [shim] table (M4)"))
+            .ok_or_else(|| Error::parse("missing [shim] table"))
             .and_then(|v| table(v, "[shim]"))?;
 
         let host_vm = find_vm(vm_static, req_str(pcie_t, "host_vm", "[pcie]")?, "[pcie]")?;
@@ -994,7 +994,7 @@ pub fn generate(config_path: &Path, stub: &Path, out_dir: &Path) -> Result<Summa
 }
 
 /// Like [`generate`], but also resolves the `smmu-shim` image from `shim` when
-/// the configuration references it (M4).
+/// the configuration references it.
 ///
 /// # Errors
 ///
@@ -1187,8 +1187,8 @@ pub fn generate_code(config: &Config, image_files: &[PathBuf]) -> String {
     }
     s.push_str("];\n");
 
-    // ---- M4: PCIe root complex, SMMUv3 and EL1 shim ----
-    let m4_fields;
+    // ---- PCIe root complex, SMMUv3 and EL1 shim ----
+    let host_pcie_fields;
     if let (Some(pcie), Some(smmu), Some(shim)) = (config.pcie, config.smmu, config.shim) {
         s.push_str(&format!(
             "static MURUS_SMMU_STREAM_TABLE: [u8; {}] = [\n",
@@ -1258,9 +1258,9 @@ pub fn generate_code(config: &Config, image_files: &[PathBuf]) -> String {
             "static MURUS_SHIM: murus_hv_core::config::ShimConfig = murus_hv_core::config::ShimConfig {{ vm: {}, image: &MURUS_SHIM_IMAGE, entry_offset: {:#x}, load_offset: {:#x} }};\n",
             shim.vm, shim.entry_offset, shim.load_offset
         ));
-        m4_fields = "    pcie: Some(&MURUS_PCIE),\n    smmu: Some(&MURUS_SMMU),\n    shim: Some(&MURUS_SHIM),\n".to_string();
+        host_pcie_fields = "    pcie: Some(&MURUS_PCIE),\n    smmu: Some(&MURUS_SMMU),\n    shim: Some(&MURUS_SHIM),\n".to_string();
     } else {
-        m4_fields = "    pcie: None,\n    smmu: None,\n    shim: None,\n".to_string();
+        host_pcie_fields = "    pcie: None,\n    smmu: None,\n    shim: None,\n".to_string();
     }
     s.push_str(&format!(
 "pub static MURUS_CONFIG: murus_hv_core::config::Config = murus_hv_core::config::Config {{\n    name: {:?},\n    version: {},\n    hash: {:#x},\n    ram_base: {:#x},\n    ram_size: {:#x},\n    smp: {},\n    sa004_test: {},\n    ipc_test: {},\n    tdm_measure: {},\n    irq_test: {},\n    console_escape: {},\n    console_shell: {},\n    single_uart: {},\n    restart_allowlist: &[{}],\n    vms: &MURUS_VMS,\n    irq_routes: &MURUS_IRQ_ROUTES,\n    virtio: &MURUS_VIRTIO,\n    ipc: &MURUS_IPC,\n    mmio: &MURUS_MMIO,\n    tdm: &MURUS_TDM,\n    boot_groups: &MURUS_BOOT_GROUPS,\n{}",
@@ -1283,7 +1283,7 @@ pub fn generate_code(config: &Config, image_files: &[PathBuf]) -> String {
             .map(|name| format!("{:?}", name))
             .collect::<Vec<_>>()
             .join(", "),
-        m4_fields
+        host_pcie_fields
     ));
     s.push_str("};\n");
 

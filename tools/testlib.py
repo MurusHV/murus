@@ -26,7 +26,7 @@ REPO = Path(__file__).resolve().parent.parent
 WORKSPACE = REPO.parent
 TARGET = "aarch64-unknown-none"
 METADATA = REPO / "scenarios.json"
-ARTIFACTS = WORKSPACE / "tarball" / "m3"
+ARTIFACTS = WORKSPACE / "tarball" / "artifacts"
 CONSOLE_PORT = 4444
 
 

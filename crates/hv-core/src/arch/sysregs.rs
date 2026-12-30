@@ -56,7 +56,7 @@ const HCR_EL2_AMO: u64 = 1 << 5;
 /// RW = 1: EL1 executes in AArch64.
 const HCR_EL2_RW: u64 = 1 << 31;
 /// TSC = 1: trap EL1 SMC instructions to EL2 so guest PSCI calls share the
-/// hypervisor's PSCI emulation with HVC (M2). EL2's own SMC calls to QEMU PSCI
+/// hypervisor's PSCI emulation with HVC. EL2's own SMC calls to QEMU PSCI
 /// are not trapped by this bit.
 const HCR_EL2_TSC: u64 = 1 << 19;
 
@@ -65,7 +65,7 @@ const HCR_EL2_TSC: u64 = 1 << 19;
 pub const HCR_EL2_INIT: u64 =
     HCR_EL2_VM | HCR_EL2_FMO | HCR_EL2_IMO | HCR_EL2_AMO | HCR_EL2_RW | HCR_EL2_TSC;
 
-/// FP/SIMD policy from M3: leave guest EL1/EL0 FP/SIMD enabled. Linux uses
+/// FP/SIMD policy: leave guest EL1/EL0 FP/SIMD enabled. Linux uses
 /// FP/SIMD in the kernel and userspace, while the hypervisor itself still
 /// executes none (`tools/fp-audit.sh`). The phase-1 reference topology pins
 /// one VM per pCPU (or time-shares vCPUs of the same VM), so no cross-VM FP
@@ -91,10 +91,9 @@ const VTCR_EL2_ORGN0: u64 = 0b01 << 10;
 const VTCR_EL2_SH0: u64 = 0b11 << 12;
 /// TG0 = 0b00 (4 KB granule).
 const VTCR_EL2_TG0: u64 = 0b00 << 14;
-/// PS = 0b010 (40-bit physical address). M3 only needed 32-bit PAs, but the
-/// M4 host PCIe windows live above 4 GiB (ECAM at 0x4010000000 and the 64-bit
-/// MMIO window at 0x8000000000), so the stage-2 output address size must be
-/// raised to cover them.
+/// PS = 0b010 (40-bit physical address). The host PCIe windows live above
+/// 4 GiB (ECAM at 0x4010000000 and the 64-bit MMIO window at 0x8000000000),
+/// so the stage-2 output address size must be raised to cover them.
 const VTCR_EL2_PS: u64 = 0b010 << 16;
 
 /// VTCR_EL2 initial value: `0x23560` (PS=40-bit, HA=0, HD=0: AF is pinned to 1 by software).
@@ -151,7 +150,7 @@ pub unsafe fn configure_el2() {
             "msr vmpidr_el2, xzr",
             // EL1 physical counter/timer accesses trap to EL2 (EL1PCEN=0,
             // EL1PCTEN=0). The virtual counter/timer stays directly accessible
-            // to EL1; M2 covers the physical timer trap in the sync handler.
+            // to EL1; the sync handler covers the physical timer trap.
             "msr cnthctl_el2, xzr",
             "isb",
             sctlr = in(reg) SCTLR_EL2_INIT,
@@ -291,8 +290,7 @@ pub unsafe fn current_core() -> usize {
 
 /// Sets the guest-visible MPIDR affinity (`VMPIDR_EL2`) for vCPU `vcpu`.
 ///
-/// M3 guests see affinity 0. M5 time-shares the vCPUs of one Linux VM on a
-/// physical core, so each vCPU must see its own affinity to match the DT CPU
+/// Each vCPU sees its own affinity to match the DT CPU
 /// node and the emulated GICv3 redistributor.
 ///
 /// # Safety
@@ -315,7 +313,7 @@ pub unsafe fn set_vmpidr(vcpu: u64) {
 ///
 /// The trap-entry assembly reads this register instead of a global context
 /// pointer so each physical CPU independently remembers which vCPU it is
-/// running (M2 SMP). The hypervisor reserves TPIDR_EL2 for this purpose.
+/// running on each core. The hypervisor reserves TPIDR_EL2 for this purpose.
 ///
 /// # Safety
 /// `ctx` must point to the current guest's [`crate::vm::GuestContext`] and be
@@ -468,7 +466,7 @@ pub unsafe fn vgic_inject_virtual(intid: u32, priority: u8) -> bool {
             continue;
         }
         // State=Pending (01), Group 1, priority, and EOI=1 (bit 41) so a
-        // guest EOI raises the maintenance PPI (M2).
+        // guest EOI raises the maintenance PPI.
         let lr =
             (intid as u64) | (1u64 << 60) | ((priority as u64) << 48) | (1u64 << 62) | (1u64 << 41);
         match i {

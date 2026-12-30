@@ -644,7 +644,7 @@ pub fn build_linux_dtb(config: &Config, index: usize, buf: &mut [u8]) -> Option<
         }
     }
 
-    // ---- M4: PCIe root complex for the host VM ----
+    // ---- PCIe root complex for the host VM ----
     //
     // Only the VM that owns the host PCIe devices sees the ECAM/MMIO windows.
     // The node deliberately has no `iommu-map`/`msi-map` and no SMMU child:

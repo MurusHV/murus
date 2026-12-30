@@ -93,7 +93,7 @@ impl Scheduler {
     /// Creates a per-core scheduler with an optional static TDM table.
     ///
     /// When `tdm` is `Some`, scheduling follows the configured slot order and
-    /// selects individual vCPUs; otherwise the scheduler keeps the M1/M2
+    /// selects individual vCPUs; otherwise the scheduler keeps the
     /// round-robin behaviour over whole VMs (vCPU 0).
     ///
     /// # Examples
