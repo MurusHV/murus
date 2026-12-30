@@ -8,6 +8,14 @@
 
 ## [Unreleased]
 
+### Added / Changed (2026-12-30 镜像外置：staging 镜像源与启动期校验)
+
+- `hv-core`：`VmConfig.image` 与 `ShimConfig.image` 从 `&'static [u8]` 改为静态 `image::ImageSource { base, max_len, kind }`（运行时仍无 TOML 解析，INV-3）；`image::validate` 改为从 staging 物理地址校验并返回 `ImageInfo { payload_addr, payload_len, kind }`，`ImageInfo.payload` 不再返回内嵌 slice；新增 `ImageError::KindMismatch`（`0x10B`）与 `ImageError::BeyondStaging`（`0x10C`），保留 `0x101`–`0x10A` 语义；配置校验新增 `ErrorCode::Staging`（`0x02D`）与 `ErrorCode::StagingOverlap`（`0x02E`），拒绝 staging 与 hypervisor ELF、EL2 栈、locked stage-2、VM 分区/UART、virtio、IPC 共享区、MMIO、PCIe 物理窗口及 SMMU 表的重叠，并校验互不重叠、对齐、上限与 RAM 预算。
+- 构建：`murus-config` 不再 `fs::read` 或包装 guest 镜像、不再发射 `include_bytes!`/`vm*.mimg`，只生成每 VM 的 staging 布局与期望 kind（保留 DTB 生成）；`crates/platform-qemu-virt/build.rs` 负责包装 `guest-stub`/`smmu-shim`，产物统一位于 `target/murus-images/{guest-stub,smmu-shim}.mimg`，Linux 过渡镜像仍为 `../tarball/artifacts/guest-linux.img`。`platform-qemu-virt/linker.ld` 以 PHDRS 将固定地址的 `.stage2_locked` 池独立为 PT_LOAD 段，避免内核段覆盖 staging 区间，并保留 `0x4F000000` 栈区、`0x4F100000` locked stage-2 与新增的 ELF/staging 边界断言；hypervisor ELF 从 12,781,480 字节降至 290,328 字节。
+- 装载：`boot.rs` 以 `validate_staged_image`/`load_staged_image`、`validate_vm_image`/`load_vm_image`、`validate_shim_image`/`load_shim_image` 统一校验与拷贝；冷启动在首个 VM 进入前预校验全部 VM 与 shim，失败整机退出（稳定错误码）；`reset_vm` 重校验目标后再清状态/重载；`smmu_handle_probe_fault` 在 SMMU 锁定与锁定后写探测完成后才装载 service Linux；PSCI `CPU_ON` 二次拉起重新校验 staging，但不覆盖运行中的 VM 内存。`tools/unsafe-inventory.tsv` 登记新增物理内存访问站点。
+- 场景：`scenarios.json` 增加每 VM 镜像文件与 staging 映射；`scenario.py`/`testlib.py` 追加 `-device loader,file=<img>,addr=<pa>,force-raw=on`（QEMU 11.1.3 本机验证、CI 10.2.1 以 CI 日志为准），缺镜像在 precheck 清晰失败；新增 `qemu-4vm-image-reject`（缺镜像、<64 字节、坏 magic/version、kind 不匹配、坏 CRC、超 64 MiB、超 staging 上限 8 类整机拒绝并恢复正启动）、`qemu-4vm-image-reload-reject`（GDB 破坏 CRC 后触发 `reset_vm`，`rebuild-failed`，恢复后重载）与 `qemu-4vm-staging-hidden`（GDB 解码全部 stage-2 表池，断言 staging 映射数 0）；接入 `scenarios.json`、CI `qemu-guest-scenarios` 与 `doc/user/scenarios.md`。
+- 文档：`README.md`、`doc/user/scenarios.md` 同步镜像外置说明；`docs` 仓库更新 AOU/需求/E1 与追踪报告（见 `docs/murus-distinct-images/run/03-report.md`）。
+
 ### Changed (2026-12-28 文档整理：murus/doc 收敛为产品文档)
 
 - `murus/doc` 收敛为 `doc/README.md` + `doc/user/{quickstart,scenarios,console,troubleshooting}.md` 共 5 篇；其余 32 篇非产品文档迁往 docs 仓库 `murus-archive/`（design/audits/research/prompts/refactor-2026-12-22；任务书按 33 篇核算，仓库实际为 32 篇）。

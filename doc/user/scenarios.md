@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # 场景清单
 
-唯一机器真值是 `scenarios.json`；`make help` 由它生成。下表列出全部 19 个场景。
+唯一机器真值是 `scenarios.json`；`make help` 由它生成。下表列出全部 22 个场景。
 “工件”列“是”表示需先在工作区根运行一次 `guests/scripts/build-all.sh`；
 “否”表示只需 hypervisor 与（故障注入场景所需的）aarch64 gdb。
 
@@ -12,6 +12,9 @@
 | `qemu-4vm-smoke` | `qemu-4vm.toml` | 否 | 自动 | `TEST PASS`、4 VM banner、12 次切换；`tools/test-smoke.py` |
 | `qemu-4vm-stage2-fault` | `qemu-4vm.toml` | 否 | 自动 | stage-2 故障注入：QEMU 退出码 4、`TEST FAIL`、guest fault 证据；`tools/test-stage2-fault.py` |
 | `qemu-4vm-nested-el2-fault` | `qemu-4vm.toml` | 否 | 自动 | 嵌套 EL2 异常：QEMU 退出码 5；`tools/test-nested-el2-fault.py` |
+| `qemu-4vm-image-reject` | `qemu-4vm.toml` | 否 | 自动 | staging 镜像校验：缺镜像、<64 字节、坏 magic/version、kind 不匹配、坏 CRC、payload 超 64 MiB 或超 staging 上限共 8 类整机拒绝且输出稳定错误码；恢复后 4×stub 正常启动；`tools/test-image-reject.py` |
+| `qemu-4vm-image-reload-reject` | `qemu-4vm-full.toml` | 是 | 自动（需 aarch64 gdb） | 反向注入：GDB 破坏 guest1 staging 处 CRC 后经平台事件触发 `reset_vm`，必须 `rebuild-failed` 且不完成；恢复 CRC 后同一路径完成重载并重新启动 guest1；`tools/test-image-reload.py` |
+| `qemu-4vm-staging-hidden` | `qemu-4vm-full.toml` | 是 | 自动（需 aarch64 gdb） | 在全部 stage-2 表构建后经 gdb 转储并解码真实表池，断言 4 个 VM 与 locked SMMU 表的映射均不覆盖任何 staging 源物理区间；`tools/test-staging-hidden.py` |
 | `qemu-4vm-console` | `qemu-4vm-console.toml` | 是 | 自动（默认前缀与 `CONSOLE_ESCAPE=0x1d`） | 双 UART console 语义：UART0 带标签 EL2 日志、UART1 焦点原始输出、可配置 escape、tty/respawn、暂停/log-only、丢弃计数、QEMU monitor 冒烟；`tools/test-console.py` |
 | `qemu-4vm-single-uart` | `qemu-4vm-single-uart.toml` | 是 | 自动（默认前缀与 `CONSOLE_ESCAPE=0x02`） | 单物理 UART 共享通道：EL2/VM 带标签日志、焦点原始输出、log-only、可配置 escape、有界 TX 环丢弃计数；`tools/test-single-uart.py` |
 | `qemu-4vm-ipc` | `qemu-4vm-ipc.toml` | 是 | 自动 | 4-VM 启动；6 条单向 IPC 通道逐条 send/recv 配对且各出现一次；`tools/test-ipc.py` |

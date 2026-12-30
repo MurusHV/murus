@@ -39,8 +39,8 @@ Murus 的设计判断是：
 
 Murus 的核心思路是**配置先行，EL2 执行**：
 
-1. **构建期**：`murus-config` 解析声明式 TOML，检查 VM 的 CPU 绑定、内存区间、镜像、TDM 预算、设备与中断配置；通过校验后，把配置和镜像编译进 hypervisor。
-2. **启动期**：Murus 从 EL2 启动，按配置建立 VM、stage-2 页表和 vGIC/vTimer 状态，把各 vCPU 绑定到 pCPU，然后进入客户机。
+1. **构建期**：`murus-config` 解析声明式 TOML，检查 VM 的 CPU 绑定、内存区间、staging 镜像区间、TDM 预算、设备与中断配置；通过校验后，把配置编译进 hypervisor。各 VM 镜像在构建期包装为 MURU 格式，由 QEMU 加载器（真板由引导器）预置到静态配置的 staging 区；hypervisor ELF 不再内嵌 guest 镜像。
+2. **启动期**：Murus 从 EL2 启动，先校验全部 VM（含 shim）的 staging 镜像，再按配置建立 VM、stage-2 页表和 vGIC/vTimer 状态，把各 vCPU 绑定到 pCPU，然后进入客户机；校验失败整机拒绝启动。冷启动、PSCI `CPU_ON` 二次拉起、`reset_vm` 重建与 SMMU 锁定后的现场装载共用同一套镜像校验/装载 helper（冷启动、重置与 SMMU 路径校验并拷贝；CPU_ON 只重新校验，不覆盖运行中的 VM 内存）。
 3. **运行期**：客户机处理自己的业务；只有发生异常陷入、中断、VM 切换、设备通知或跨 VM 访问时，才进入 EL2。越界内存访问、未授权 MMIO 和错误 DMA 会在这里变成可观测的 fault，而不是影响其他 VM 的任意行为。
 
 当前的 4-VM 参考配置如下（`qemu-4vm` / `qemu-4vm-full`；全 stub 冒烟与含 Linux 占位 guest 的产品形态场景共用这个角色划分）：
