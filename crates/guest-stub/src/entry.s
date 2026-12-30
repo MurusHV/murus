@@ -79,6 +79,9 @@ _start:
     adr     x25, smc_message
     bl      stub_print
 2:
+    /* Role marker: this image is the bare-metal primacy stub. */
+    adr     x25, primacy_message
+    bl      stub_print
     /* IPC stubs do not arm the guest timer, so their IPC output is not
        interleaved with vtimer messages. EL2 preemption still schedules them. */
     ldr     x1, [x21, #0x100]
@@ -169,6 +172,17 @@ ipc_error:
 ipc_send_done:
     adr     x25, stub_message
     bl      stub_print
+    /* Heartbeat setup runs before the exported `guest_loop`, so the first
+       instruction at that symbol is still the load from x19. The stage-2
+       fault injector resumes from that symbol after deleting its breakpoint;
+       keeping the load first preserves its x19 injection exactly as before
+       the heartbeat was added. */
+    sub     sp, sp, #48        /* line buffer: prefix + digits + "s\n\0" */
+    mrs     x22, cntfrq_el0
+    add     x22, x22, x22, lsl #2   /* 5 second period in counter ticks */
+    mrs     x23, cntvct_el0
+    add     x23, x23, x22           /* next heartbeat deadline */
+    mov     x28, #0                 /* uptime seconds */
     b       guest_loop
 
 /* Prints the NUL-terminated string at x25 to the PL011 at x24. */
@@ -189,10 +203,60 @@ stub_print_done:
     .global guest_loop
     .type guest_loop, %function
 guest_loop:
+    /* Periodic UART heartbeat. Only registers saved by el1_irq are used, so
+       the virtual timer interrupt can be delivered between any two
+       instructions. x19 stays the injected guest counter address, and the
+       load below is deliberately the first instruction at this symbol. */
 4:
     ldr     x20, [x19]         /* read the counter */
     add     x20, x20, #1       /* increment it */
     str     x20, [x19]         /* write it back */
+    mrs     x27, cntvct_el0
+    cmp     x27, x23
+    b.lo    4b                 /* keep counting until the deadline */
+    add     x28, x28, #5       /* uptime advances by the 5s period */
+
+    /* Copy "stub alive uptime=" into the buffer at sp (x27 end pointer). */
+    mov     x27, sp
+    adr     x29, heartbeat_prefix
+5:
+    ldrb    w25, [x29], #1
+    cbz     w25, 6f
+    strb    w25, [x27], #1
+    b       5b
+6:
+    /* Format the decimal uptime backwards, then append "s\n\0". */
+    add     x29, sp, #47
+    strb    wzr, [x29]
+    sub     x29, x29, #1
+    mov     w25, #10
+    strb    w25, [x29]
+    sub     x29, x29, #1
+    mov     w25, #'s'
+    strb    w25, [x29]
+    sub     x29, x29, #1
+    mov     x25, x28
+7:
+    mov     x26, #10
+    udiv    x0, x25, x26
+    msub    x1, x0, x26, x25
+    add     x1, x1, #'0'
+    strb    w1, [x29]
+    sub     x29, x29, #1
+    mov     x25, x0
+    cbnz    x25, 7b
+    add     x29, x29, #1
+8:
+    ldrb    w0, [x29], #1
+    cbz     w0, 9f
+    strb    w0, [x27], #1
+    b       8b
+9:
+    /* One stub_print call keeps the complete heartbeat line atomic. */
+    mov     x25, sp
+    bl      stub_print
+    mrs     x27, cntvct_el0
+    add     x23, x27, x22      /* next deadline from the current counter */
     b       4b                 /* loop forever; EL2 preempts us */
     .size guest_loop, . - guest_loop
     .size _start, . - _start
@@ -311,10 +375,14 @@ stub_message:
     .asciz  "guest\n"
 psci_message:
     .asciz  "psci\n"
+primacy_message:
+    .asciz  "primacy\n"
 smc_message:
     .asciz  "smc\n"
 vtimer_message:
     .asciz  "vtimer\n"
+heartbeat_prefix:
+    .asciz  "stub alive uptime="
 ipc_sent_message:
     .asciz  "ipc sent c"
 ipc_recv_message:
