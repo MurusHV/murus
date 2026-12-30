@@ -96,6 +96,26 @@ pub const CONFIG_VERSION: u32 = 1;
 pub const PAGE_SIZE: u64 = 4096;
 /// Stage-2 2 MiB block size in bytes.
 pub const BLOCK_SIZE_2M: u64 = 2 * 1024 * 1024;
+/// Maximum staging source length (header plus a maximum-size payload, rounded
+/// to one page).
+pub const IMAGE_STAGING_MAX_LEN: u64 = image::IMAGE_MAX_PAYLOAD as u64 + PAGE_SIZE;
+/// Hypervisor ELF reservation on the QEMU virt board (`[base, end)`).
+pub const HYPERVISOR_ELF_BASE: u64 = 0x4008_0000;
+/// Exclusive end of the hypervisor ELF reservation.
+pub const HYPERVISOR_ELF_END: u64 = 0x4400_0000;
+/// Base of the guest-image staging region (outside every guest partition).
+pub const STAGING_REGION_BASE: u64 = HYPERVISOR_ELF_END;
+/// Default distance between adjacent staging slots.
+pub const STAGING_SLOT_SIZE: u64 = 0x0200_0000;
+/// Default maximum bytes a staging source may hold (header plus payload).
+pub const STAGING_MAX_LEN: u64 = STAGING_SLOT_SIZE;
+/// EL2 per-core stack area base (`4 * 64 KiB`).
+pub const EL2_STACK_BASE: u64 = 0x4EFC_0000;
+/// Exclusive end of the EL2 per-core stack area.
+pub const EL2_STACK_END: u64 = 0x4F00_0000;
+/// Size of the locked service-VM stage-2 pool at
+/// [`SMMU_STE_STAGE2_S2TTB`].
+pub const LOCKED_STAGE2_SIZE: u64 = 0x1_0000;
 
 /// Guest payload kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,8 +143,8 @@ pub struct VmConfig {
     pub ram_base: u64,
     /// Stage-2 partition size, multiple of 2 MiB.
     pub ram_size: u64,
-    /// Validated image bytes (header + payload).
-    pub image: &'static [u8],
+    /// Staging image source (physical base, length bound, expected kind).
+    pub image: image::ImageSource,
     /// Entry point offset from the partition base.
     pub entry_offset: u64,
     /// Payload load offset from the partition base.
@@ -309,8 +329,8 @@ pub struct SmmuConfig {
 pub struct ShimConfig {
     /// VM whose partition hosts the shim (must equal the SMMU owner).
     pub vm: u8,
-    /// Validated wrapped shim image (kind BareMetal).
-    pub image: &'static [u8],
+    /// Staging source of the shim image (expected kind BareMetal).
+    pub image: image::ImageSource,
     /// Entry offset from the partition base.
     pub entry_offset: u64,
     /// Payload load offset from the partition base.
@@ -622,6 +642,12 @@ pub enum ErrorCode {
     IpcIrq,
     /// External-restart static allow-list entry is unknown or repeated.
     RestartAllowlist,
+    /// Staging source descriptor is misaligned, empty, above the size limit,
+    /// or outside platform RAM.
+    Staging,
+    /// Staging source overlaps a partition, reserved region, MMIO/ECAM/shared
+    /// region, or another staging source.
+    StagingOverlap,
 }
 
 impl ErrorCode {
@@ -677,6 +703,8 @@ impl ErrorCode {
             ErrorCode::IpcOverlap => 0x02A,
             ErrorCode::IpcIrq => 0x02B,
             ErrorCode::RestartAllowlist => 0x02C,
+            ErrorCode::Staging => 0x02D,
+            ErrorCode::StagingOverlap => 0x02E,
         }
     }
 }
@@ -709,6 +737,20 @@ const fn aligned_size(size: u64, align: u64) -> bool {
     size != 0 && size.is_multiple_of(align)
 }
 
+/// Checks a staging descriptor's shape and placement bounds.
+fn valid_staging_descriptor(source: &image::ImageSource, ram_base: u64, ram_end: u64) -> bool {
+    (source.kind == image::IMAGE_KIND_BAREMETAL || source.kind == image::IMAGE_KIND_LINUX)
+        && source.base.is_multiple_of(PAGE_SIZE)
+        && source.max_len.is_multiple_of(PAGE_SIZE)
+        && source.max_len >= PAGE_SIZE
+        && source.max_len <= IMAGE_STAGING_MAX_LEN
+        && source.base >= ram_base
+        && source
+            .base
+            .checked_add(source.max_len)
+            .is_some_and(|end| end <= ram_end)
+}
+
 /// Checks a name's length and character set.
 fn valid_name(name: &str) -> Result<(), ErrorCode> {
     if name.is_empty() || name.len() > MAX_NAME_LEN {
@@ -720,6 +762,80 @@ fn valid_name(name: &str) -> Result<(), ErrorCode> {
         }
     }
     Ok(())
+}
+
+/// Returns true when a staging source overlaps any VM partition, device,
+/// shared channel, MMIO, PCIe window or SMMU region.
+///
+/// Staging-to-staging overlaps are checked separately because they depend on
+/// the set of all sources.
+fn staging_conflicts(source: &image::ImageSource, config: &Config) -> bool {
+    let (base, len) = (source.base, source.max_len);
+    let reserved = [
+        (
+            HYPERVISOR_ELF_BASE,
+            HYPERVISOR_ELF_END - HYPERVISOR_ELF_BASE,
+        ),
+        (EL2_STACK_BASE, EL2_STACK_END - EL2_STACK_BASE),
+        (SMMU_STE_STAGE2_S2TTB, LOCKED_STAGE2_SIZE),
+    ];
+    if reserved
+        .iter()
+        .any(|&(rbase, rlen)| overlaps(base, len, rbase, rlen))
+    {
+        return true;
+    }
+    for vm in config.vms {
+        if overlaps(base, len, vm.ram_base, vm.ram_size)
+            || overlaps(base, len, vm.uart_base, PAGE_SIZE)
+        {
+            return true;
+        }
+    }
+    for dev in config.virtio {
+        if overlaps(base, len, dev.reg_base, dev.reg_size)
+            || overlaps(base, len, dev.queue_base, dev.queue_size)
+        {
+            return true;
+        }
+    }
+    for ch in config.ipc {
+        if overlaps(base, len, ch.base, IPC_MAP_BYTES as u64) {
+            return true;
+        }
+    }
+    for mmio in config.mmio {
+        if overlaps(base, len, mmio.base, mmio.size) {
+            return true;
+        }
+    }
+    if let Some(pcie) = config.pcie {
+        let windows = [
+            (pcie.ecam_pa, pcie.ecam_size),
+            (pcie.mmio_pa, pcie.mmio_size),
+            (pcie.mmio64_pa, pcie.mmio64_size),
+            (pcie.io_pa, pcie.io_size),
+        ];
+        if windows
+            .iter()
+            .any(|&(wbase, wsize)| overlaps(base, len, wbase, wsize))
+        {
+            return true;
+        }
+    }
+    if let Some(smmu) = config.smmu {
+        if overlaps(base, len, smmu.base, smmu.size)
+            || overlaps(
+                base,
+                len,
+                smmu.stream_table_base,
+                SMMU_STREAM_TABLE_SIZE as u64,
+            )
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Validates the generated configuration.
@@ -807,22 +923,29 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
             }
         }
 
-        // Image format, size, alignment, kind.
-        let info = image::validate(vm.image).map_err(|_| err(ErrorCode::ImageInvalid, i))?;
+        // Staging image descriptor: expected kind must match the VM kind. The
+        // staging bounds themselves are checked after all partitions and
+        // regions are known.
         let want_kind = match vm.kind {
             VmKind::BareMetal => image::IMAGE_KIND_BAREMETAL,
             VmKind::Linux => image::IMAGE_KIND_LINUX,
         };
-        if info.kind != want_kind {
+        if vm.image.kind != want_kind {
             return Err(err(ErrorCode::ImageKind, i));
         }
         if vm.load_offset % PAGE_SIZE != 0 || vm.entry_offset % 4 != 0 {
             return Err(err(ErrorCode::ImageLayout, i));
         }
-        let Some(load_end) = vm.load_offset.checked_add(info.payload.len() as u64) else {
+        // Use the maximum possible payload length (staging bound minus header)
+        // for the static layout checks so every valid image fits.
+        let image_len = vm
+            .image
+            .max_len
+            .saturating_sub(image::IMAGE_HEADER_SIZE as u64);
+        let Some(load_end) = vm.load_offset.checked_add(image_len) else {
             return Err(err(ErrorCode::ImageTooLarge, i));
         };
-        if load_end > vm.ram_size || load_end > image::IMAGE_MAX_PAYLOAD as u64 {
+        if load_end > vm.ram_size || image_len > image::IMAGE_MAX_PAYLOAD as u64 {
             return Err(err(ErrorCode::ImageTooLarge, i));
         }
         if vm.entry_offset >= vm.ram_size {
@@ -839,7 +962,7 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
                     vm.descriptor_base,
                     PAGE_SIZE,
                     vm.ram_base + vm.load_offset,
-                    info.payload.len() as u64,
+                    image_len,
                 )
             {
                 return Err(err(ErrorCode::Descriptor, i));
@@ -1321,20 +1444,20 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
             return Err(err(ErrorCode::Smmu, 1));
         }
 
-        // EL1 shim image: a validated bare-metal Murus image that fits the
-        // owner partition and does not overlap the Linux image, the stream
-        // table, the shim descriptor or the reserved DTB window.
-        let shim_info = match image::validate(shim.image) {
-            Ok(info) => info,
-            Err(_) => return Err(err(ErrorCode::Shim, 0)),
-        };
-        if shim_info.kind != image::IMAGE_KIND_BAREMETAL {
+        // EL1 shim staging descriptor: expected kind BareMetal. The staging
+        // bounds themselves are checked in the staging-layout pass.
+        if shim.image.kind != image::IMAGE_KIND_BAREMETAL {
             return Err(err(ErrorCode::Shim, 0));
         }
-        let shim_len = shim_info.payload.len() as u64;
         if shim.load_offset % PAGE_SIZE != 0 || shim.entry_offset % 4 != 0 {
             return Err(err(ErrorCode::Shim, 0));
         }
+        // Use the maximum payload length allowed by each staging source so
+        // the static placement checks cover every valid image.
+        let shim_len = shim
+            .image
+            .max_len
+            .saturating_sub(image::IMAGE_HEADER_SIZE as u64);
         let Some(shim_end) = shim.load_offset.checked_add(shim_len) else {
             return Err(err(ErrorCode::Shim, 0));
         };
@@ -1344,11 +1467,10 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
         if shim.entry_offset < shim.load_offset || shim.entry_offset >= shim_end {
             return Err(err(ErrorCode::Shim, 0));
         }
-        let linux_info = match image::validate(owner.image) {
-            Ok(info) => info,
-            Err(_) => return Err(err(ErrorCode::Shim, 0)),
-        };
-        let linux_len = linux_info.payload.len() as u64;
+        let linux_len = owner
+            .image
+            .max_len
+            .saturating_sub(image::IMAGE_HEADER_SIZE as u64);
         let Some(linux_end) = owner.load_offset.checked_add(linux_len) else {
             return Err(err(ErrorCode::Shim, 0));
         };
@@ -1394,6 +1516,42 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
                 if overlaps(base, size, obase, osize) {
                     return Err(err(ErrorCode::Shim, 1));
                 }
+            }
+        }
+    }
+
+    // Staging sources: each descriptor is page-aligned, page-multiple, within
+    // platform RAM and the maximum length, and overlaps no VM partition, UART,
+    // device, shared or reserved region.
+    let mut staging_sources: [(u64, u64, usize); MAX_VMS + 1] = [(0, 0, 0); MAX_VMS + 1];
+    let mut staging_count = 0usize;
+    for (i, vm) in vms.iter().enumerate() {
+        if !valid_staging_descriptor(&vm.image, config.ram_base, ram_end) {
+            return Err(err(ErrorCode::Staging, i));
+        }
+        staging_sources[staging_count] = (vm.image.base, vm.image.max_len, i);
+        staging_count += 1;
+    }
+    if let Some(shim) = config.shim {
+        if !valid_staging_descriptor(&shim.image, config.ram_base, ram_end) {
+            return Err(err(ErrorCode::Staging, shim.vm as usize));
+        }
+        staging_sources[staging_count] = (shim.image.base, shim.image.max_len, shim.vm as usize);
+        staging_count += 1;
+    }
+    for s in 0..staging_count {
+        let (base, len, index) = staging_sources[s];
+        let source = image::ImageSource {
+            base,
+            max_len: len,
+            kind: image::IMAGE_KIND_BAREMETAL,
+        };
+        if staging_conflicts(&source, config) {
+            return Err(err(ErrorCode::StagingOverlap, index));
+        }
+        for &(other_base, other_len, _) in &staging_sources[..s] {
+            if overlaps(base, len, other_base, other_len) {
+                return Err(err(ErrorCode::StagingOverlap, index));
             }
         }
     }
@@ -1447,19 +1605,12 @@ mod tests {
         Box::leak(Box::new(value))
     }
 
-    fn valid_image() -> &'static [u8] {
-        let payload = b"test-payload-bytes";
-        let mut image = vec![0u8; image::IMAGE_HEADER_SIZE as usize + payload.len()];
-        image::write_header(
-            &mut image,
-            image::IMAGE_KIND_BAREMETAL,
-            payload.len() as u32,
-            0,
-            0,
-            image::crc32(payload),
-        );
-        image[image::IMAGE_HEADER_SIZE as usize..].copy_from_slice(payload);
-        Box::leak(image.into_boxed_slice())
+    fn staging(kind: u16, base: u64) -> image::ImageSource {
+        image::ImageSource {
+            base,
+            max_len: PAGE_SIZE,
+            kind,
+        }
     }
 
     fn vm(name: &'static str, base: u64, pcpu: u8) -> VmConfig {
@@ -1471,7 +1622,10 @@ mod tests {
             safety: true,
             ram_base: base,
             ram_size: BLOCK_SIZE_2M * 4,
-            image: valid_image(),
+            image: staging(
+                image::IMAGE_KIND_BAREMETAL,
+                0x4800_0000 + (pcpu as u64) * PAGE_SIZE,
+            ),
             entry_offset: 0,
             load_offset: 0,
             uart_base: 0x0A00_0000 + (pcpu as u64) * PAGE_SIZE,
@@ -1572,12 +1726,12 @@ mod tests {
             members: &[0],
         }]);
         let bad = leak([VmConfig {
-            image: &[],
+            image: staging(image::IMAGE_KIND_BAREMETAL, 0x4800_0001),
             ..vm("a", 0x5000_0000, 0)
         }]);
         assert_eq!(
             validate(&with_vms(bad, groups)).unwrap_err().code,
-            ErrorCode::ImageInvalid
+            ErrorCode::Staging
         );
         let wrong = leak([VmConfig {
             kind: VmKind::Linux,
@@ -1821,21 +1975,6 @@ mod tests {
     }
 
     // ---- PCIe/SMMU validation tests ----
-    fn valid_kind_image(kind: u16) -> &'static [u8] {
-        let payload = b"pcie-test-payload";
-        let mut image = vec![0u8; image::IMAGE_HEADER_SIZE as usize + payload.len()];
-        image::write_header(
-            &mut image,
-            kind,
-            payload.len() as u32,
-            0,
-            0,
-            image::crc32(payload),
-        );
-        image[image::IMAGE_HEADER_SIZE as usize..].copy_from_slice(payload);
-        Box::leak(image.into_boxed_slice())
-    }
-
     const HOST_PCIE_DEVICES: &[PcieDevice] = &[
         PcieDevice {
             name: "blk",
@@ -1875,7 +2014,7 @@ mod tests {
             safety: false,
             ram_base: 0x6100_0000,
             ram_size: 0x1000_0000,
-            image: valid_kind_image(image::IMAGE_KIND_LINUX),
+            image: staging(image::IMAGE_KIND_LINUX, 0x4800_0000 + 2 * PAGE_SIZE),
             entry_offset: 0,
             load_offset: 0,
             uart_base: 0x0A00_2000,
@@ -1927,7 +2066,7 @@ mod tests {
         });
         let shim = leak(ShimConfig {
             vm: 2,
-            image: valid_kind_image(image::IMAGE_KIND_BAREMETAL),
+            image: staging(image::IMAGE_KIND_BAREMETAL, 0x4800_8000),
             entry_offset: 0x0800_0000,
             load_offset: 0x0800_0000,
         });
@@ -2125,6 +2264,141 @@ mod tests {
             Err(ConfigError {
                 code: ErrorCode::IpcIrq,
                 index: 0
+            })
+        );
+    }
+    fn pcie_windows(ecam_pa: u64, mmio_pa: u64, mmio64_pa: u64, io_pa: u64) -> PcieConfig {
+        PcieConfig {
+            host_vm: 0,
+            ecam_pa,
+            ecam_ipa: 0xC000_0000,
+            ecam_size: 0x1000,
+            mmio_pa,
+            mmio_size: 0x1000,
+            mmio64_pa,
+            mmio64_ipa: 0xE000_0000,
+            mmio64_size: 0x1000,
+            io_pa,
+            io_size: 0x1000,
+            devices: &[],
+        }
+    }
+
+    #[test]
+    fn staging_conflicts_cover_platform_regions() {
+        let base = with_vms(
+            three_vms(),
+            leak([BootGroup {
+                id: 0,
+                members: GROUP3,
+            }]),
+        );
+        assert!(!staging_conflicts(
+            &staging(image::IMAGE_KIND_BAREMETAL, 0x4400_0000),
+            &base
+        ));
+
+        // VM partition.
+        assert!(staging_conflicts(
+            &staging(image::IMAGE_KIND_BAREMETAL, 0x5000_0000),
+            &base
+        ));
+        // Hypervisor ELF image.
+        assert!(staging_conflicts(
+            &staging(image::IMAGE_KIND_BAREMETAL, HYPERVISOR_ELF_BASE),
+            &base
+        ));
+        // EL2 stack.
+        assert!(staging_conflicts(
+            &staging(image::IMAGE_KIND_BAREMETAL, EL2_STACK_BASE),
+            &base
+        ));
+        // Locked stage-2 pool.
+        assert!(staging_conflicts(
+            &staging(image::IMAGE_KIND_BAREMETAL, SMMU_STE_STAGE2_S2TTB),
+            &base
+        ));
+
+        let mut c = base;
+        c.ipc = leak([IpcChannel {
+            name: "shared",
+            from: 0,
+            to: 1,
+            base: 0xB900_0000,
+            irq: 51,
+        }]);
+        assert!(staging_conflicts(
+            &staging(image::IMAGE_KIND_BAREMETAL, 0xB900_0000),
+            &c
+        ));
+
+        let mut c = base;
+        c.mmio = leak([MmioRange {
+            vm: 0,
+            base: 0x4400_0000,
+            size: 0x1000,
+            device: true,
+        }]);
+        assert!(staging_conflicts(
+            &staging(image::IMAGE_KIND_BAREMETAL, 0x4400_0000),
+            &c
+        ));
+
+        for pcie in [
+            pcie_windows(0x4400_0000, 0x1000_0000, 0x8000_0000_0000, 0x3EFF_0000),
+            pcie_windows(0x4010_0000_0000, 0x4400_0000, 0x8000_0000_0000, 0x3EFF_0000),
+            pcie_windows(0x4010_0000_0000, 0x1000_0000, 0x4400_0000, 0x3EFF_0000),
+            pcie_windows(0x4010_0000_0000, 0x1000_0000, 0x8000_0000_0000, 0x4400_0000),
+        ] {
+            let mut c = base;
+            c.pcie = Some(leak(pcie));
+            assert!(staging_conflicts(
+                &staging(image::IMAGE_KIND_BAREMETAL, 0x4400_0000),
+                &c
+            ));
+        }
+
+        let mut c = base;
+        c.smmu = Some(leak(SmmuConfig {
+            owner_vm: 0,
+            base: 0x4400_0000,
+            size: 0x1000,
+            stream_table_base: 0x5000_0000,
+            stream_table: &[],
+            log2size: 0,
+            hash: 0,
+            state_hash: 0,
+            inject_unauthorized: false,
+        }));
+        assert!(staging_conflicts(
+            &staging(image::IMAGE_KIND_BAREMETAL, 0x4400_0000),
+            &c
+        ));
+    }
+
+    #[test]
+    fn rejects_overlapping_staging_sources() {
+        let vms = leak([
+            VmConfig {
+                image: staging(image::IMAGE_KIND_BAREMETAL, 0x4400_0000),
+                ..vm("a", 0x5000_0000, 0)
+            },
+            VmConfig {
+                image: staging(image::IMAGE_KIND_BAREMETAL, 0x4400_0000),
+                ..vm("b", 0x5100_0000, 1)
+            },
+        ]);
+        assert_eq!(
+            validate(&with_vms(
+                vms,
+                leak([BootGroup {
+                    id: 0,
+                    members: &[0, 1],
+                }])
+            )),
+            Err(ConfigError {
+                code: ErrorCode::StagingOverlap,
+                index: 1
             })
         );
     }

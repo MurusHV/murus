@@ -18,12 +18,21 @@ import testlib as tl
 def validate_metadata() -> None:
     data = tl.metadata()
     names = set()
+    staging = data.get("staging")
+    assert isinstance(staging, dict), "missing config staging map"
+    for config, images in staging.items():
+        assert (tl.REPO / config).is_file(), f"staging: missing config {config}"
+        for image in images:
+            for key in ("image", "vm", "base", "max_len", "kind"):
+                assert key in image, f"staging {config}: missing {key}"
     for item in data["scenarios"]:
         name = item["scenario"]
         assert name not in names, f"duplicate scenario {name}"
         names.add(name)
-        for config in item.get("configs", [item["config"]]):
+        configs = item.get("configs", [item["config"]])
+        for config in configs:
             assert (tl.REPO / config).is_file(), f"{name}: missing config {config}"
+            assert config in staging, f"{name}: missing staging metadata for {config}"
         script = tl.REPO / item["script"]
         assert script.is_file(), f"{name}: missing script {script}"
         for key in (
@@ -136,6 +145,8 @@ def _run_hypervisor(item: dict, action: str, debug: bool = False) -> int:
         "-display",
         "none",
     ]
+    args += tl.loader_args(item["config"])
+    tl.require_staging_images(item)
     special = tl.qemu_special_args(item, hv_uart_log, vm_uart_log, port)
     if special:
         args += special

@@ -33,12 +33,6 @@ fn temp_dir(tag: &str) -> PathBuf {
     dir
 }
 
-fn write_stub(dir: &Path) -> PathBuf {
-    let path = dir.join("stub.bin");
-    fs::write(&path, b"guest-payload").unwrap();
-    path
-}
-
 /// (fixture, expected `Error::code`, expected `Error::numeric`).
 ///
 /// `PARSE` is the loader's stable code for name-resolution failures that occur
@@ -58,16 +52,20 @@ const INVALID: &[(&str, &str, Option<u16>)] = &[
     ("virtio_duplicate_region.toml", "CONFIG", Some(0x014)),
     ("virtio_unknown_vm.toml", "PARSE", None),
     ("virtio_irq_unrouted.toml", "CONFIG", Some(0x019)),
+    ("staging_overlap_vm.toml", "CONFIG", Some(0x02E)),
+    ("staging_overlap_elf.toml", "CONFIG", Some(0x02E)),
+    ("staging_overlap_stack.toml", "CONFIG", Some(0x02E)),
+    ("staging_overlap_locked_stage2.toml", "CONFIG", Some(0x02E)),
+    ("staging_overlap_ipc.toml", "CONFIG", Some(0x02E)),
+    ("staging_overlap_pcie_ecam.toml", "CONFIG", Some(0x02E)),
 ];
 
 #[test]
 fn rejects_every_invalid_fixture() {
     let dir = temp_dir("invalid");
-    let stub = write_stub(&dir);
     for (i, &(name, code, numeric)) in INVALID.iter().enumerate() {
         let config = fixtures_dir().join(name);
-        let err =
-            load(&config, Some(&stub)).expect_err(&format!("fixture {name} should be rejected"));
+        let err = load(&config).expect_err(&format!("fixture {name} should be rejected"));
         assert_eq!(err.code, code, "fixture {name}: unexpected error code");
         assert_eq!(
             err.numeric, numeric,
@@ -90,7 +88,7 @@ fn rejects_every_invalid_fixture() {
         // any output directory or files.
         let out = dir.join(format!("out-{i}"));
         assert!(
-            generate(&config, &stub, &out).is_err(),
+            generate(&config, &out).is_err(),
             "fixture {name}: generate should fail"
         );
         assert!(
@@ -104,10 +102,9 @@ fn rejects_every_invalid_fixture() {
 #[test]
 fn accepts_valid_three_vm_fixture() {
     let dir = temp_dir("valid");
-    let stub = write_stub(&dir);
     let config = fixtures_dir().join("valid_three_vm.toml");
 
-    let loaded = load(&config, Some(&stub)).expect("valid 3-VM fixture must be accepted");
+    let loaded = load(&config).expect("valid 3-VM fixture must be accepted");
     assert_eq!(loaded.config.vms.len(), 3);
     assert_eq!(loaded.config.name, "test");
     assert_eq!(loaded.config.vms[0].name, "vm0");
@@ -116,25 +113,26 @@ fn accepts_valid_three_vm_fixture() {
     assert_ne!(loaded.hash, 0);
 
     let out = dir.join("out");
-    let summary = generate(&config, &stub, &out).expect("valid fixture must generate output");
+    let summary = generate(&config, &out).expect("valid fixture must generate output");
     assert_eq!(summary.vms, 3);
     assert_eq!(summary.hash, loaded.hash);
     assert!(out.join("murus_config.rs").is_file());
+    let code = fs::read_to_string(out.join("murus_config.rs")).unwrap();
+    assert!(code.contains("ImageSource"));
     let images = fs::read_dir(&out)
         .unwrap()
         .filter_map(Result::ok)
         .filter(|entry| entry.path().extension().and_then(|e| e.to_str()) == Some("mimg"))
         .count();
-    assert_eq!(images, 3, "one wrapped image per VM");
+    assert_eq!(images, 0, "config generation must not emit guest images");
 }
 
 #[test]
 fn accepts_valid_four_vm_fixture() {
     let dir = temp_dir("valid-four");
-    let stub = write_stub(&dir);
     let config = fixtures_dir().join("valid_four_vm.toml");
 
-    let loaded = load(&config, Some(&stub)).expect("valid 4-VM fixture must be accepted");
+    let loaded = load(&config).expect("valid 4-VM fixture must be accepted");
     assert_eq!(loaded.config.vms.len(), 4);
     assert_eq!(loaded.config.name, "test");
     assert_eq!(loaded.config.vms[0].name, "primacy");
@@ -148,7 +146,7 @@ fn accepts_valid_four_vm_fixture() {
     assert_ne!(loaded.hash, 0);
 
     let out = dir.join("out");
-    let summary = generate(&config, &stub, &out).expect("valid 4-VM fixture must generate output");
+    let summary = generate(&config, &out).expect("valid 4-VM fixture must generate output");
     assert_eq!(summary.vms, 4);
     assert_eq!(summary.hash, loaded.hash);
     assert!(out.join("murus_config.rs").is_file());

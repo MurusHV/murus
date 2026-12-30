@@ -24,9 +24,12 @@
 //!
 //! # Behavior
 //!
-//! [`validate`] checks magic, version, kind, header size, alignment, the
-//! maximum payload size, the payload bounds, and the CRC-32. Any failure is a
-//! configuration error for that VM and startup must be refused as a whole.
+//! [`validate`] reads a guest image from its staging source in physical
+//! memory and checks magic, version, kind, header size, alignment, the maximum
+//! payload size, the staging bound, the expected kind, and the CRC-32. Any
+//! failure is a configuration error for that VM and startup must be refused as
+//! a whole. The validated payload is returned as a physical address and length,
+//! so the caller decides when and where to copy it.
 
 /// Guest image magic (`"MURU"` in little-endian byte order).
 pub const IMAGE_MAGIC: u32 = 0x5552_554D;
@@ -66,15 +69,32 @@ pub enum ImageError {
     CrcMismatch,
     /// Payload size is zero.
     Empty,
+    /// Header kind does not match the expected kind of the destination.
+    KindMismatch,
+    /// Header and declared payload extend past the staging source bound.
+    BeyondStaging,
 }
 
-/// A validated guest image view.
+/// A guest image staging source: physical address, maximum length, expected kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImageSource {
+    /// Physical base address of the staging buffer.
+    pub base: u64,
+    /// Maximum number of bytes the staging source may contain.
+    pub max_len: u64,
+    /// Expected image kind (`IMAGE_KIND_*`).
+    pub kind: u16,
+}
+
+/// A validated guest image payload location.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ImageInfo {
     /// Image kind (`IMAGE_KIND_*`).
     pub kind: u16,
-    /// Payload bytes (slice into the original image).
-    pub payload: &'static [u8],
+    /// Physical address of the payload in the staging source.
+    pub payload_addr: u64,
+    /// Payload length in bytes.
+    pub payload_len: u64,
 }
 
 impl ImageError {
@@ -96,6 +116,8 @@ impl ImageError {
             ImageError::Truncated => 0x108,
             ImageError::CrcMismatch => 0x109,
             ImageError::Empty => 0x10A,
+            ImageError::KindMismatch => 0x10B,
+            ImageError::BeyondStaging => 0x10C,
         }
     }
 }
@@ -136,72 +158,144 @@ pub fn crc32(data: &[u8]) -> u32 {
     !crc
 }
 
-/// Parses and validates a guest image.
+/// Parsed image header fields after structural validation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ImageHeader {
+    kind: u16,
+    payload_size: u64,
+    crc: u32,
+}
+
+/// Parses and validates the fixed header, including the expected kind and the
+/// staging bound.
+fn parse_header(header: &[u8], expected_kind: u16) -> Result<ImageHeader, ImageError> {
+    if header.len() < IMAGE_HEADER_SIZE as usize {
+        return Err(ImageError::TooSmall);
+    }
+    if le32(header, 0) != IMAGE_MAGIC {
+        return Err(ImageError::BadMagic);
+    }
+    if le16(header, 4) != IMAGE_VERSION {
+        return Err(ImageError::BadVersion);
+    }
+    let kind = le16(header, 6);
+    if kind != IMAGE_KIND_BAREMETAL && kind != IMAGE_KIND_LINUX {
+        return Err(ImageError::BadKind);
+    }
+    if kind != expected_kind {
+        return Err(ImageError::KindMismatch);
+    }
+    if le32(header, 8) != 0 || le32(header, 12) != IMAGE_HEADER_SIZE {
+        return Err(ImageError::BadHeader);
+    }
+    if le32(header, 20) != IMAGE_ALIGN {
+        return Err(ImageError::BadAlignment);
+    }
+    let max_size = le32(header, 24);
+    if max_size > IMAGE_MAX_PAYLOAD {
+        return Err(ImageError::TooLarge);
+    }
+    let payload_size = le32(header, 16) as u64;
+    if payload_size == 0 {
+        return Err(ImageError::Empty);
+    }
+    if payload_size > max_size as u64 || payload_size > IMAGE_MAX_PAYLOAD as u64 {
+        return Err(ImageError::TooLarge);
+    }
+    // Reserved bytes [48..64] must be zero.
+    if header[48..64].iter().any(|&b| b != 0) {
+        return Err(ImageError::BadHeader);
+    }
+    Ok(ImageHeader {
+        kind,
+        payload_size,
+        crc: le32(header, 28),
+    })
+}
+
+/// Validates a guest image in a byte slice.
 ///
-/// # Behavior
-///
-/// Verifies the header fields, payload bounds, and payload CRC-32. On success
-/// returns the payload slice and image kind; the caller still checks the size
-/// against the VM partition.
-///
-/// # Examples
-///
-/// No runnable example: image validation is exercised by the host unit tests
-/// in this module (valid image, bad magic, truncated, CRC mismatch).
+/// Used by the host unit tests in this module (valid image, bad magic,
+/// truncated, CRC mismatch); not part of the EL2 run-time API.
 ///
 /// # Panics
 ///
 /// Does not panic; all invalid inputs return `Err`.
-pub fn validate(_image: &'static [u8]) -> Result<ImageInfo, ImageError> {
-    let image = _image;
-    if image.len() < IMAGE_HEADER_SIZE as usize {
+#[cfg(test)]
+fn validate_bytes(bytes: &[u8], expected_kind: u16, limit: u64) -> Result<ImageInfo, ImageError> {
+    if bytes.len() < IMAGE_HEADER_SIZE as usize {
         return Err(ImageError::TooSmall);
     }
-    if le32(image, 0) != IMAGE_MAGIC {
-        return Err(ImageError::BadMagic);
-    }
-    if le16(image, 4) != IMAGE_VERSION {
-        return Err(ImageError::BadVersion);
-    }
-    let kind = le16(image, 6);
-    if kind != IMAGE_KIND_BAREMETAL && kind != IMAGE_KIND_LINUX {
-        return Err(ImageError::BadKind);
-    }
-    if le32(image, 8) != 0 || le32(image, 12) != IMAGE_HEADER_SIZE {
-        return Err(ImageError::BadHeader);
-    }
-    if le32(image, 20) != IMAGE_ALIGN {
-        return Err(ImageError::BadAlignment);
-    }
-    let max_size = le32(image, 24);
-    if max_size > IMAGE_MAX_PAYLOAD {
-        return Err(ImageError::TooLarge);
-    }
-    let payload_size = le32(image, 16) as usize;
-    if payload_size == 0 {
-        return Err(ImageError::Empty);
-    }
-    if payload_size > max_size as usize || payload_size > IMAGE_MAX_PAYLOAD as usize {
-        return Err(ImageError::TooLarge);
-    }
-    let end = (IMAGE_HEADER_SIZE as usize)
-        .checked_add(payload_size)
+    let hdr = parse_header(&bytes[..IMAGE_HEADER_SIZE as usize], expected_kind)?;
+    let end = (IMAGE_HEADER_SIZE as u64)
+        .checked_add(hdr.payload_size)
         .ok_or(ImageError::Truncated)?;
-    if end > image.len() {
+    if end > bytes.len() as u64 {
         return Err(ImageError::Truncated);
     }
-    // Reserved bytes [48..64] must be zero.
-    if image[48..64].iter().any(|&b| b != 0) {
-        return Err(ImageError::BadHeader);
+    if end > limit {
+        return Err(ImageError::BeyondStaging);
     }
-    let payload = &image[IMAGE_HEADER_SIZE as usize..end];
-    if crc32(payload) != le32(image, 28) {
+    let payload = &bytes[IMAGE_HEADER_SIZE as usize..end as usize];
+    if crc32(payload) != hdr.crc {
         return Err(ImageError::CrcMismatch);
     }
-    // SAFETY-free lifetime extension: the input is `&'static [u8]` and the
-    // payload is a sub-slice of it, so the result is valid for `'static`.
-    let payload: &'static [u8] = payload;
-    Ok(ImageInfo { kind, payload })
+    Ok(ImageInfo {
+        kind: hdr.kind,
+        payload_addr: IMAGE_HEADER_SIZE as u64,
+        payload_len: hdr.payload_size,
+    })
+}
+
+/// Reads and validates a guest image from its staging source in physical
+/// memory.
+///
+/// # Safety
+///
+/// `source.base..source.base + source.max_len` must be readable EL2 memory
+/// that the trusted platform preloaded and that no guest can modify.
+///
+/// # Examples
+///
+/// No runnable example: exercised by the host unit tests through
+/// [`validate_bytes`] and by the boot scenarios through the real staging path.
+///
+/// # Panics
+///
+/// Does not panic; all invalid inputs return `Err`.
+pub unsafe fn validate(source: &ImageSource) -> Result<ImageInfo, ImageError> {
+    if source.max_len < IMAGE_HEADER_SIZE as u64 {
+        return Err(ImageError::TooSmall);
+    }
+    // SAFETY: the caller guarantees that the staging source is readable EL2
+    // memory of at least `source.max_len` bytes.
+    let header = unsafe {
+        core::slice::from_raw_parts(source.base as *const u8, IMAGE_HEADER_SIZE as usize)
+    };
+    let hdr = parse_header(header, source.kind)?;
+    let end = (IMAGE_HEADER_SIZE as u64)
+        .checked_add(hdr.payload_size)
+        .ok_or(ImageError::Truncated)?;
+    if end > source.max_len {
+        return Err(ImageError::BeyondStaging);
+    }
+    let payload_addr = source
+        .base
+        .checked_add(IMAGE_HEADER_SIZE as u64)
+        .ok_or(ImageError::Truncated)?;
+    // SAFETY: the header plus payload fits `max_len` and the caller guarantees
+    // the staging source is readable EL2 memory.
+    let payload = unsafe {
+        core::slice::from_raw_parts(payload_addr as *const u8, hdr.payload_size as usize)
+    };
+    if crc32(payload) != hdr.crc {
+        return Err(ImageError::CrcMismatch);
+    }
+    Ok(ImageInfo {
+        kind: hdr.kind,
+        payload_addr,
+        payload_len: hdr.payload_size,
+    })
 }
 
 /// Returns `(load_offset, entry_offset)` from a validated image header.
@@ -262,8 +356,8 @@ mod tests {
         image
     }
 
-    fn leak(bytes: Vec<u8>) -> &'static [u8] {
-        Box::leak(bytes.into_boxed_slice())
+    fn check(bytes: &[u8], kind: u16) -> Result<ImageInfo, ImageError> {
+        validate_bytes(bytes, kind, bytes.len() as u64)
     }
 
     #[test]
@@ -274,19 +368,22 @@ mod tests {
 
     #[test]
     fn validates_well_formed_image() {
-        let image = leak(build(IMAGE_KIND_BAREMETAL, b"hello"));
-        let info = validate(image).unwrap();
+        let image = build(IMAGE_KIND_BAREMETAL, b"hello");
+        let info = check(&image, IMAGE_KIND_BAREMETAL).unwrap();
         assert_eq!(info.kind, IMAGE_KIND_BAREMETAL);
-        assert_eq!(info.payload, b"hello");
-        assert_eq!(offsets(image), (0, 0));
+        assert_eq!(info.payload_addr, IMAGE_HEADER_SIZE as u64);
+        assert_eq!(info.payload_len, 5);
+        assert_eq!(offsets(&image), (0, 0));
     }
 
     #[test]
     fn rejects_bad_magic() {
         let mut bytes = build(IMAGE_KIND_BAREMETAL, b"hello");
         bytes[0] = 0;
-        let image = leak(bytes);
-        assert_eq!(validate(image), Err(ImageError::BadMagic));
+        assert_eq!(
+            check(&bytes, IMAGE_KIND_BAREMETAL),
+            Err(ImageError::BadMagic)
+        );
     }
 
     #[test]
@@ -294,40 +391,78 @@ mod tests {
         let mut bytes = build(IMAGE_KIND_BAREMETAL, b"hello");
         let last = bytes.len() - 1;
         bytes[last] ^= 1;
-        let image = leak(bytes);
-        assert_eq!(validate(image), Err(ImageError::CrcMismatch));
+        assert_eq!(
+            check(&bytes, IMAGE_KIND_BAREMETAL),
+            Err(ImageError::CrcMismatch)
+        );
     }
 
     #[test]
     fn rejects_truncated() {
         let mut bytes = build(IMAGE_KIND_BAREMETAL, b"hello");
         bytes.truncate(bytes.len() - 1);
-        let image = leak(bytes);
-        assert_eq!(validate(image), Err(ImageError::Truncated));
+        assert_eq!(
+            check(&bytes, IMAGE_KIND_BAREMETAL),
+            Err(ImageError::Truncated)
+        );
     }
 
     #[test]
     fn rejects_short_and_empty() {
-        let image = leak(build(IMAGE_KIND_BAREMETAL, b""));
-        assert_eq!(validate(image), Err(ImageError::Empty));
-        let image = leak(vec![0u8; 16]);
-        assert_eq!(validate(image), Err(ImageError::TooSmall));
+        let bytes = build(IMAGE_KIND_BAREMETAL, b"");
+        assert_eq!(check(&bytes, IMAGE_KIND_BAREMETAL), Err(ImageError::Empty));
+        assert_eq!(
+            check(&[0u8; 16], IMAGE_KIND_BAREMETAL),
+            Err(ImageError::TooSmall)
+        );
     }
 
     #[test]
     fn rejects_bad_version_kind_alignment() {
         let mut bytes = build(IMAGE_KIND_BAREMETAL, b"x");
         bytes[4] = 2;
-        let image = leak(bytes);
-        assert_eq!(validate(image), Err(ImageError::BadVersion));
+        assert_eq!(
+            check(&bytes, IMAGE_KIND_BAREMETAL),
+            Err(ImageError::BadVersion)
+        );
 
         let bytes = build(9, b"x");
-        let image = leak(bytes);
-        assert_eq!(validate(image), Err(ImageError::BadKind));
+        assert_eq!(check(&bytes, 9), Err(ImageError::BadKind));
 
         let mut bytes = build(IMAGE_KIND_BAREMETAL, b"x");
         bytes[21] = 0;
-        let image = leak(bytes);
-        assert_eq!(validate(image), Err(ImageError::BadAlignment));
+        assert_eq!(
+            check(&bytes, IMAGE_KIND_BAREMETAL),
+            Err(ImageError::BadAlignment)
+        );
+    }
+
+    #[test]
+    fn rejects_kind_mismatch() {
+        let bytes = build(IMAGE_KIND_BAREMETAL, b"x");
+        assert_eq!(
+            check(&bytes, IMAGE_KIND_LINUX),
+            Err(ImageError::KindMismatch)
+        );
+    }
+
+    #[test]
+    fn rejects_payload_beyond_staging() {
+        let bytes = build(IMAGE_KIND_BAREMETAL, b"hello");
+        let limit = (IMAGE_HEADER_SIZE as u64) + 4;
+        assert_eq!(
+            validate_bytes(&bytes, IMAGE_KIND_BAREMETAL, limit),
+            Err(ImageError::BeyondStaging)
+        );
+    }
+
+    #[test]
+    fn rejects_payload_over_max() {
+        let mut bytes = build(IMAGE_KIND_BAREMETAL, b"hello");
+        bytes[16..20].copy_from_slice(&(IMAGE_MAX_PAYLOAD + 1).to_le_bytes());
+        assert_eq!(
+            check(&bytes, IMAGE_KIND_BAREMETAL),
+            Err(ImageError::TooLarge)
+        );
     }
 }

@@ -145,6 +145,8 @@ fn code_name(code: ErrorCode) -> &'static str {
         ErrorCode::IpcOverlap => "ipc overlap",
         ErrorCode::IpcIrq => "ipc irq",
         ErrorCode::RestartAllowlist => "restart allowlist",
+        ErrorCode::Staging => "staging",
+        ErrorCode::StagingOverlap => "staging overlap",
     }
 }
 
@@ -366,56 +368,19 @@ fn leak_slice<T>(v: Vec<T>) -> &'static [T] {
     Box::leak(v.into_boxed_slice())
 }
 
-/// Wraps a raw guest payload in the Murus image format, unless it is already a
-/// valid Murus image.
-fn wrap_payload(payload: &[u8], kind: u16, load: u64, entry: u64) -> Result<Vec<u8>, Error> {
-    if payload.len() >= 4 && payload[..4] == image::IMAGE_MAGIC.to_le_bytes() {
-        // Already wrapped: validate it now.
-        let leaked: &'static [u8] = Box::leak(payload.to_vec().into_boxed_slice());
-        image::validate(leaked).map_err(|e| {
-            Error::parse(format!(
-                "pre-wrapped image invalid (code 0x{:03X})",
-                e.as_u16()
-            ))
-        })?;
-        if payload.len() < image::IMAGE_HEADER_SIZE as usize {
-            return Err(Error::parse("pre-wrapped image too short"));
-        }
-        return Ok(payload.to_vec());
-    }
-    if payload.is_empty() {
-        return Err(Error::parse("guest payload is empty"));
-    }
-    if payload.len() > image::IMAGE_MAX_PAYLOAD as usize {
-        return Err(Error::parse("guest payload exceeds 64 MiB limit"));
-    }
-    let mut out = vec![0u8; image::IMAGE_HEADER_SIZE as usize + payload.len()];
-    image::write_header(
-        &mut out,
-        kind,
-        payload.len() as u32,
-        load,
-        entry,
-        image::crc32(payload),
-    );
-    out[image::IMAGE_HEADER_SIZE as usize..].copy_from_slice(payload);
-    Ok(out)
-}
-
 /// Loads and validates a configuration file.
 ///
 /// # Behavior
 ///
-/// Parses TOML, resolves names, reads/wraps guest images (`image = "guest-stub"`
-/// uses `stub`, anything else is a path relative to the config file), computes
-/// the normalized-source FNV-1a hash, and runs the same validator the runtime
+/// Parses TOML, resolves names, computes the normalized-source FNV-1a hash,
+/// records each VM's staging descriptor (base, length bound, expected kind)
+/// without reading any guest image, and runs the same validator the runtime
 /// uses. The returned configuration is leaked so it can be passed to the
 /// validator and used by [`generate`].
 ///
 /// # Arguments
 ///
 /// * `config_path` — TOML file.
-/// * `stub` — raw guest-stub blob path, unless the config supplies its own.
 ///
 /// # Errors
 ///
@@ -429,30 +394,7 @@ fn wrap_payload(payload: &[u8], kind: u16, load: u64, entry: u64) -> Result<Vec<
 ///
 /// No runnable example in documentation; the crate's unit tests call this with
 /// temporary TOML files.
-pub fn load(config_path: &Path, stub: Option<&Path>) -> Result<Loaded, Error> {
-    load_with_shim(config_path, stub, None)
-}
-
-/// Loads and validates a configuration, resolving the `smmu-shim` image from
-/// `shim` when the configuration references it.
-///
-/// # Errors
-///
-/// Returns [`Error`] for parse, I/O, or validation failures.
-///
-/// # Panics
-///
-/// Does not panic for malformed input.
-///
-/// # Examples
-///
-/// No runnable example in documentation; exercised by the crate's unit tests
-/// and the platform build script.
-pub fn load_with_shim(
-    config_path: &Path,
-    stub: Option<&Path>,
-    shim: Option<&Path>,
-) -> Result<Loaded, Error> {
+pub fn load(config_path: &Path) -> Result<Loaded, Error> {
     let text = fs::read_to_string(config_path)
         .map_err(|e| Error::io(format!("cannot read {}: {}", config_path.display(), e)))?;
     let normalized = normalize(&text);
@@ -517,19 +459,7 @@ pub fn load_with_shim(
         .and_then(toml::Value::as_array)
         .ok_or_else(|| Error::parse("missing [[vm]] entries"))?;
     let mut vms: Vec<VmConfig> = Vec::with_capacity(vm_vals.len());
-    let mut inputs = vec![config_path.to_path_buf()];
-    if let Some(s) = stub {
-        inputs.push(s.to_path_buf());
-    }
-    let base_dir = config_path.parent().unwrap_or(Path::new("."));
-
-    // First pass: names, kind, geometry, load raw payloads.
-    struct RawVm {
-        cfg: VmConfig,
-        payload: Vec<u8>,
-        pre_wrapped: bool,
-    }
-    let mut raws: Vec<RawVm> = Vec::with_capacity(vm_vals.len());
+    let inputs = vec![config_path.to_path_buf()];
     for (i, value) in vm_vals.iter().enumerate() {
         let ctx = format!("vm[{}]", i);
         let t = table(value, &ctx)?;
@@ -548,83 +478,49 @@ pub fn load_with_shim(
         let descriptor_base = opt_u64(t, "descriptor_base", &ctx, vm_ram_base + 0x6000)?;
         let boot_group = opt_u64(t, "boot_group", &ctx, 0)? as u8;
         let executable = opt_bool(t, "executable", true)?;
-
-        let image_name = req_str(t, "image", &ctx)?;
-        let image_path = if image_name == "guest-stub" {
-            stub.ok_or_else(|| {
-                Error::parse(format!(
-                    "{}: image `guest-stub` requires --stub / platform stub path",
-                    ctx
-                ))
-            })?
-            .to_path_buf()
-        } else {
-            let p = Path::new(image_name);
-            if p.is_absolute() {
-                p.to_path_buf()
-            } else {
-                base_dir.join(p)
-            }
-        };
-        inputs.push(image_path.clone());
-        let payload = fs::read(&image_path).map_err(|e| {
-            Error::io(format!(
-                "{}: cannot read {}: {}",
-                ctx,
-                image_path.display(),
-                e
-            ))
-        })?;
-        let pre_wrapped = payload.len() >= 4 && payload[..4] == image::IMAGE_MAGIC.to_le_bytes();
-        raws.push(RawVm {
-            cfg: VmConfig {
-                name: vm_name,
-                kind,
-                vcpus,
-                pcpu,
-                safety,
-                ram_base: vm_ram_base,
-                ram_size: vm_ram_size,
-                image: &[],
-                entry_offset,
-                load_offset,
-                uart_base,
-                uart_irq,
-                descriptor_base,
-                boot_group,
-                executable,
-                dtb: &[],
-            },
-            payload,
-            pre_wrapped,
-        });
-    }
-    for raw in &raws {
-        vms.push(raw.cfg);
-    }
-
-    // Second pass: wrap images now that names are known (validation is done by
-    // the validator, which needs the final static config).
-    for raw in &mut raws {
-        let kind = match raw.cfg.kind {
+        // `image` is the scenario artifact name; the payload is loaded into the
+        // staging source before reset, not into the hypervisor image.
+        let _ = req_str(t, "image", &ctx)?;
+        let staging_base = opt_u64(
+            t,
+            "staging_base",
+            &ctx,
+            config::STAGING_REGION_BASE + i as u64 * config::STAGING_SLOT_SIZE,
+        )?;
+        let staging_max_len = opt_u64(
+            t,
+            "staging_max_len",
+            &ctx,
+            config::STAGING_MAX_LEN.min(vm_ram_size),
+        )?;
+        let image_kind = match kind {
             VmKind::BareMetal => image::IMAGE_KIND_BAREMETAL,
             VmKind::Linux => image::IMAGE_KIND_LINUX,
         };
-        let wrapped = if raw.pre_wrapped {
-            // Re-wrap check: already validated by wrap_payload.
-            raw.payload.clone()
-        } else {
-            wrap_payload(
-                &raw.payload,
-                kind,
-                raw.cfg.load_offset,
-                raw.cfg.entry_offset,
-            )?
-        };
-        let leaked: &'static [u8] = Box::leak(wrapped.into_boxed_slice());
-        raw.cfg.image = leaked;
+        vms.push(VmConfig {
+            name: vm_name,
+            kind,
+            vcpus,
+            pcpu,
+            safety,
+            ram_base: vm_ram_base,
+            ram_size: vm_ram_size,
+            image: image::ImageSource {
+                base: staging_base,
+                max_len: staging_max_len,
+                kind: image_kind,
+            },
+            entry_offset,
+            load_offset,
+            uart_base,
+            uart_irq,
+            descriptor_base,
+            boot_group,
+            executable,
+            dtb: &[],
+        });
     }
-    let vm_static = leak_slice(raws.iter().map(|r| r.cfg).collect());
+    let vm_static = leak_slice(vms);
 
     // Interrupt routes.
     let mut routes: Vec<IrqRoute> = Vec::new();
@@ -881,39 +777,30 @@ pub fn load_with_shim(
         };
 
         let shim_vm = find_vm(vm_static, req_str(shim_t, "vm", "[shim]")?, "[shim]")?;
-        let shim_image_name = req_str(shim_t, "image", "[shim]")?;
-        let shim_image_path = if shim_image_name == "smmu-shim" {
-            shim.ok_or_else(|| {
-                Error::parse("[shim]: image `smmu-shim` requires the platform shim blob path")
-            })?
-            .to_path_buf()
-        } else {
-            let p = Path::new(shim_image_name);
-            if p.is_absolute() {
-                p.to_path_buf()
-            } else {
-                base_dir.join(p)
-            }
-        };
-        inputs.push(shim_image_path.clone());
-        let shim_payload = fs::read(&shim_image_path).map_err(|e| {
-            Error::io(format!(
-                "[shim]: cannot read {}: {}",
-                shim_image_path.display(),
-                e
-            ))
-        })?;
+        // `image` is the scenario artifact name; the shim payload is loaded into
+        // its staging source before reset.
+        let _ = req_str(shim_t, "image", "[shim]")?;
         let shim_load = opt_u64(shim_t, "load_offset", "[shim]", 0x0800_0000)?;
         let shim_entry = opt_u64(shim_t, "entry_offset", "[shim]", shim_load)?;
-        let shim_wrapped = wrap_payload(
-            &shim_payload,
-            image::IMAGE_KIND_BAREMETAL,
-            shim_load,
-            shim_entry,
+        let shim_staging_base = opt_u64(
+            shim_t,
+            "staging_base",
+            "[shim]",
+            config::STAGING_REGION_BASE + vm_static.len() as u64 * config::STAGING_SLOT_SIZE,
+        )?;
+        let shim_staging_max_len = opt_u64(
+            shim_t,
+            "staging_max_len",
+            "[shim]",
+            config::STAGING_MAX_LEN.min(vm_static[shim_vm as usize].ram_size),
         )?;
         let shim_cfg = ShimConfig {
             vm: shim_vm,
-            image: Box::leak(shim_wrapped.into_boxed_slice()),
+            image: image::ImageSource {
+                base: shim_staging_base,
+                max_len: shim_staging_max_len,
+                kind: image::IMAGE_KIND_BAREMETAL,
+            },
             entry_offset: shim_entry,
             load_offset: shim_load,
         };
@@ -968,15 +855,15 @@ pub fn load_with_shim(
     })
 }
 
-/// Loads, validates, wraps images, and writes `murus_config.rs` plus one image
-/// file per VM into `out_dir`.
+/// Loads and validates a configuration and writes `murus_config.rs` into
+/// `out_dir`.
 ///
 /// # Behavior
 ///
-/// Reads the images named by [`load`] so outputs can be written without
-/// re-reading the TOML; `images/<index>.mimg` is created for each VM in config
-/// order (the image bytes are those validated by [`load`]). The generated Rust
-/// module defines `MURUS_CONFIG` and one `MURUS_IMAGE_<i>` static per VM.
+/// The generated Rust module defines `MURUS_CONFIG` plus the DTBs and static
+/// tables derived from it. Guest image payloads are not read or embedded here;
+/// each VM receives a staging descriptor that the loader populates before
+/// reset.
 ///
 /// # Errors
 ///
@@ -989,43 +876,12 @@ pub fn load_with_shim(
 /// # Examples
 ///
 /// No runnable example in documentation; covered by the crate's unit tests.
-pub fn generate(config_path: &Path, stub: &Path, out_dir: &Path) -> Result<Summary, Error> {
-    generate_with_shim(config_path, stub, None, out_dir)
-}
-
-/// Like [`generate`], but also resolves the `smmu-shim` image from `shim` when
-/// the configuration references it.
-///
-/// # Errors
-///
-/// Returns [`Error`] on parse, validation, or I/O failure.
-///
-/// # Panics
-///
-/// Does not panic for valid inputs.
-///
-/// # Examples
-///
-/// No runnable example; covered by the crate's unit tests and the platform
-/// build script.
-pub fn generate_with_shim(
-    config_path: &Path,
-    stub: &Path,
-    shim: Option<&Path>,
-    out_dir: &Path,
-) -> Result<Summary, Error> {
-    let loaded = load_with_shim(config_path, Some(stub), shim)?;
+pub fn generate(config_path: &Path, out_dir: &Path) -> Result<Summary, Error> {
+    let loaded = load(config_path)?;
     fs::create_dir_all(out_dir)
         .map_err(|e| Error::io(format!("cannot create {}: {}", out_dir.display(), e)))?;
     let config = loaded.config;
-    let mut image_files: Vec<PathBuf> = Vec::with_capacity(config.vms.len());
-    for (i, vm) in config.vms.iter().enumerate() {
-        let path = out_dir.join(format!("vm{}_{}.mimg", i, vm.name));
-        fs::write(&path, vm.image)
-            .map_err(|e| Error::io(format!("cannot write {}: {}", path.display(), e)))?;
-        image_files.push(path);
-    }
-    let code = generate_code(config, &image_files);
+    let code = generate_code(config);
     let cfg_path = out_dir.join("murus_config.rs");
     fs::write(&cfg_path, code)
         .map_err(|e| Error::io(format!("cannot write {}: {}", cfg_path.display(), e)))?;
@@ -1042,15 +898,9 @@ pub fn generate_with_shim(
 ///
 /// No runnable example: code generation is covered by the crate's unit tests
 /// (which compile the generated text through `cargo build`).
-pub fn generate_code(config: &Config, image_files: &[PathBuf]) -> String {
+pub fn generate_code(config: &Config) -> String {
     let mut s = String::new();
     s.push_str("// @generated by murus-config -- do not edit.\n");
-    for (i, path) in image_files.iter().enumerate() {
-        s.push_str(&format!(
-            "pub static MURUS_IMAGE_{i}: &[u8] = include_bytes!({:?});\n",
-            path.display().to_string()
-        ));
-    }
     // DTBs are generated here, at host build time, and embedded as const
     // bytes. The runtime only copies the slice into the guest partition.
     for (i, vm) in config.vms.iter().enumerate() {
@@ -1079,9 +929,14 @@ pub fn generate_code(config: &Config, image_files: &[PathBuf]) -> String {
             VmKind::BareMetal => "murus_hv_core::config::VmKind::BareMetal",
             VmKind::Linux => "murus_hv_core::config::VmKind::Linux",
         };
+        let image_kind = match vm.image.kind {
+            image::IMAGE_KIND_BAREMETAL => "IMAGE_KIND_BAREMETAL",
+            _ => "IMAGE_KIND_LINUX",
+        };
         s.push_str(&format!(
-            "    murus_hv_core::config::VmConfig {{ name: {:?}, kind: {}, vcpus: {}, pcpu: {}, safety: {}, ram_base: {:#x}, ram_size: {:#x}, image: MURUS_IMAGE_{i}, entry_offset: {:#x}, load_offset: {:#x}, uart_base: {:#x}, uart_irq: {}, descriptor_base: {:#x}, boot_group: {}, executable: {}, dtb: MURUS_DTB_{i} }},\n",
+            "    murus_hv_core::config::VmConfig {{ name: {:?}, kind: {}, vcpus: {}, pcpu: {}, safety: {}, ram_base: {:#x}, ram_size: {:#x}, image: murus_hv_core::image::ImageSource {{ base: {:#x}, max_len: {:#x}, kind: murus_hv_core::image::{} }}, entry_offset: {:#x}, load_offset: {:#x}, uart_base: {:#x}, uart_irq: {}, descriptor_base: {:#x}, boot_group: {}, executable: {}, dtb: MURUS_DTB_{i} }},\n",
             vm.name, kind, vm.vcpus, vm.pcpu, vm.safety, vm.ram_base, vm.ram_size,
+            vm.image.base, vm.image.max_len, image_kind,
             vm.entry_offset, vm.load_offset, vm.uart_base, vm.uart_irq, vm.descriptor_base,
             vm.boot_group, vm.executable
         ));
@@ -1241,22 +1096,8 @@ pub fn generate_code(config: &Config, image_files: &[PathBuf]) -> String {
             smmu.inject_unauthorized
         ));
         s.push_str(&format!(
-            "static MURUS_SHIM_IMAGE: [u8; {}] = [\n",
-            shim.image.len()
-        ));
-        for (i, b) in shim.image.iter().enumerate() {
-            if i % 16 == 0 {
-                s.push_str("    ");
-            }
-            s.push_str(&format!("{:#04x}, ", b));
-            if i % 16 == 15 {
-                s.push('\n');
-            }
-        }
-        s.push_str("\n];\n");
-        s.push_str(&format!(
-            "static MURUS_SHIM: murus_hv_core::config::ShimConfig = murus_hv_core::config::ShimConfig {{ vm: {}, image: &MURUS_SHIM_IMAGE, entry_offset: {:#x}, load_offset: {:#x} }};\n",
-            shim.vm, shim.entry_offset, shim.load_offset
+            "static MURUS_SHIM: murus_hv_core::config::ShimConfig = murus_hv_core::config::ShimConfig {{ vm: {}, image: murus_hv_core::image::ImageSource {{ base: {:#x}, max_len: {:#x}, kind: murus_hv_core::image::IMAGE_KIND_BAREMETAL }}, entry_offset: {:#x}, load_offset: {:#x} }};\n",
+            shim.vm, shim.image.base, shim.image.max_len, shim.entry_offset, shim.load_offset
         ));
         host_pcie_fields = "    pcie: Some(&MURUS_PCIE),\n    smmu: Some(&MURUS_SMMU),\n    shim: Some(&MURUS_SHIM),\n".to_string();
     } else {
@@ -1313,18 +1154,10 @@ mod tests {
         dir
     }
 
-    fn write_payload(dir: &Path, name: &str, bytes: &[u8]) -> PathBuf {
-        let p = dir.join(name);
-        fs::write(&p, bytes).unwrap();
-        p
-    }
-
     /// Base TOML for the four-VM reference layout; `extra` replaces nothing and
     /// is appended verbatim before the TDM/boot group section if provided.
-    fn base_toml(dir: &Path) -> String {
-        let stub = write_payload(dir, "stub.bin", b"guest-payload");
-        format!(
-            r#"
+    fn base_toml() -> String {
+        r#"
 [hypervisor]
 name = "test"
 version = 1
@@ -1342,7 +1175,8 @@ pcpu = 0
 safety = true
 ram_base = 0x50000000
 ram_size = 0x00800000
-image = "{}"
+image = "guest-stub.mimg"
+staging_max_len = 0x00006000
 entry_offset = 0
 load_offset = 0
 uart_base = 0x0a000000
@@ -1359,7 +1193,8 @@ pcpu = 1
 safety = false
 ram_base = 0x58000000
 ram_size = 0x10000000
-image = "{}"
+image = "guest-stub.mimg"
+staging_max_len = 0x00006000
 entry_offset = 0
 load_offset = 0
 uart_base = 0x0a001000
@@ -1376,7 +1211,8 @@ pcpu = 2
 safety = false
 ram_base = 0x68000000
 ram_size = 0x10000000
-image = "{}"
+image = "guest-stub.mimg"
+staging_max_len = 0x00006000
 entry_offset = 0
 load_offset = 0
 uart_base = 0x0a002000
@@ -1393,7 +1229,8 @@ pcpu = 3
 safety = false
 ram_base = 0x78000000
 ram_size = 0x40000000
-image = "{}"
+image = "guest-stub.mimg"
+staging_max_len = 0x00006000
 entry_offset = 0
 load_offset = 0
 uart_base = 0x0a003000
@@ -1410,12 +1247,8 @@ vcpu = 0
 [[boot_group]]
 id = 0
 members = ["primacy", "service", "guest1", "guest2"]
-"#,
-            stub.display(),
-            stub.display(),
-            stub.display(),
-            stub.display()
-        )
+"#
+        .to_string()
     }
 
     fn write_config(dir: &Path, text: &str) -> PathBuf {
@@ -1427,35 +1260,35 @@ members = ["primacy", "service", "guest1", "guest2"]
     #[test]
     fn accepts_valid_config() {
         let dir = temp_dir("ok");
-        let cfg = write_config(&dir, &base_toml(&dir));
-        let loaded = load(&cfg, None).unwrap();
+        let cfg = write_config(&dir, &base_toml());
+        let loaded = load(&cfg).unwrap();
         assert_eq!(loaded.config.vms.len(), 4);
         assert_eq!(loaded.config.vms[0].name, "primacy");
         assert!(loaded.config.vms.len() == 4);
         assert_ne!(loaded.hash, 0);
         // Deterministic hash of the same text.
-        let loaded2 = load(&cfg, None).unwrap();
+        let loaded2 = load(&cfg).unwrap();
         assert_eq!(loaded.hash, loaded2.hash);
     }
 
     #[test]
     fn rejects_duplicate_name() {
         let dir = temp_dir("dup");
-        let text = base_toml(&dir)
+        let text = base_toml()
             .replace("name = \"service\"", "name = \"primacy\"")
             .replace(
                 "members = [\"primacy\", \"service\", \"guest1\", \"guest2\"]",
                 "members = [\"primacy\", \"primacy\", \"guest1\", \"guest2\"]",
             );
         let cfg = write_config(&dir, &text);
-        let err = load(&cfg, None).unwrap_err();
+        let err = load(&cfg).unwrap_err();
         assert_eq!(err.numeric, Some(ErrorCode::DuplicateName.as_u16()));
     }
 
     #[test]
     fn rejects_safety_vm_in_tdm_and_unknown_vm() {
         let dir = temp_dir("tdm");
-        let mut text = base_toml(&dir);
+        let mut text = base_toml();
         text.push_str(
             r#"
 [[tdm]]
@@ -1465,55 +1298,45 @@ slots = [{ vm = "guest2", vcpu = 0, budget_us = 5000 }]
 "#,
         );
         let cfg = write_config(&dir, &text);
-        assert!(load(&cfg, None).is_ok());
+        assert!(load(&cfg).is_ok());
 
         let bad = text.replace("vm = \"guest2\"", "vm = \"primacy\"");
         let cfg = write_config(&dir, &bad);
-        let err = load(&cfg, None).unwrap_err();
+        let err = load(&cfg).unwrap_err();
         assert_eq!(err.numeric, Some(ErrorCode::TdmSafety.as_u16()));
 
         let bad = text.replace("vm = \"guest2\"", "vm = \"nope\"");
         let cfg = write_config(&dir, &bad);
-        assert_eq!(load(&cfg, None).unwrap_err().code, "PARSE");
+        assert_eq!(load(&cfg).unwrap_err().code, "PARSE");
     }
 
     #[test]
-    fn rejects_bad_image_crc() {
-        let dir = temp_dir("crc");
-        let text = base_toml(&dir);
-        let cfg = write_config(&dir, &text);
-        let loaded = load(&cfg, None).unwrap();
-        // Regenerate with a corrupted image file.
-        let stub = write_payload(&dir, "stub.bin", b"guest-payloadX");
-        let _ = stub;
-        let mut img = loaded.config.vms[0].image.to_vec();
-        *img.last_mut().unwrap() ^= 1;
-        let img_path = write_payload(&dir, "bad.mimg", &img);
-        // A pre-wrapped image is validated by wrap_payload.
-        let bad_text = text.replace(
-            &dir.join("stub.bin").display().to_string(),
-            &img_path.display().to_string(),
+    fn rejects_staging_overlap() {
+        let dir = temp_dir("staging");
+        let text = base_toml().replace(
+            "ram_base = 0x50000000",
+            "ram_base = 0x50000000\nstaging_base = 0x50000000",
         );
-        let cfg = write_config(&dir, &bad_text);
+        let cfg = write_config(&dir, &text);
         assert_eq!(
-            load(&cfg, None).unwrap_err().numeric,
-            Some(ErrorCode::ImageInvalid.as_u16())
+            load(&cfg).unwrap_err().numeric,
+            Some(ErrorCode::StagingOverlap.as_u16())
         );
     }
 
     #[test]
-    fn generates_code_and_images() {
+    fn generates_code_from_staging_descriptors() {
         let dir = temp_dir("gen");
-        let text = base_toml(&dir);
+        let text = base_toml();
         let cfg = write_config(&dir, &text);
-        let stub = dir.join("stub.bin");
         let out = dir.join("out");
-        let summary = generate(&cfg, &stub, &out).unwrap();
+        let summary = generate(&cfg, &out).unwrap();
         assert_eq!(summary.vms, 4);
         let code = fs::read_to_string(out.join("murus_config.rs")).unwrap();
         assert!(code.contains("MURUS_CONFIG"));
-        assert!(code.contains("MURUS_IMAGE_0"));
-        assert_eq!(fs::read_dir(&out).unwrap().count(), 5);
+        assert!(code.contains("ImageSource"));
+        assert!(!code.contains("MURUS_IMAGE_0"));
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 1);
     }
 
     #[test]

@@ -33,3 +33,4 @@ murus-hv-core = { path = "../hv-core" }
 
 [build-dependencies]
 murus-config = { path = "../config-tool" }
+murus-hv-core = { path = "../hv-core" }

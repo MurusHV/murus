@@ -800,6 +800,189 @@ fn config_failure(platform: &dyn Platform, err: ConfigError) -> ! {
     platform.exit(6)
 }
 
+/// Reports a staging image validation failure and terminates deterministically.
+fn image_failure(platform: &dyn Platform, code: u16, index: usize) -> ! {
+    platform.puts("[Murus] config error code=");
+    put_hex(platform, code as u64);
+    platform.puts(" index=");
+    put_dec(platform, index as u64);
+    platform.putc(b'\n');
+    platform.exit(6)
+}
+
+/// Validates a staged image and checks its payload placement against the
+/// destination partition. Returns the payload bytes already copied only in the
+/// loading variant.
+///
+/// # Safety
+/// `source` must describe readable EL2 staging memory; the destination range
+/// is only touched by the loading variant and must be writable EL2 memory.
+unsafe fn validate_staged_image(
+    source: &image::ImageSource,
+    partition_base: u64,
+    partition_size: u64,
+    load_offset: u64,
+    tail_reserve: u64,
+    descriptor: Option<u64>,
+) -> Result<image::ImageInfo, u16> {
+    let info = unsafe { image::validate(source) }.map_err(|e| e.as_u16())?;
+    if tail_reserve > partition_size {
+        return Err(config::ErrorCode::ImageTooLarge.as_u16());
+    }
+    let Some(load_end) = load_offset.checked_add(info.payload_len) else {
+        return Err(config::ErrorCode::ImageTooLarge.as_u16());
+    };
+    if load_end > partition_size - tail_reserve
+        || info.payload_len > image::IMAGE_MAX_PAYLOAD as u64
+    {
+        return Err(config::ErrorCode::ImageTooLarge.as_u16());
+    }
+    if let Some(desc) = descriptor {
+        let Some(payload_start) = partition_base.checked_add(load_offset) else {
+            return Err(config::ErrorCode::ImageTooLarge.as_u16());
+        };
+        let Some(payload_end) = payload_start.checked_add(info.payload_len) else {
+            return Err(config::ErrorCode::ImageTooLarge.as_u16());
+        };
+        let Some(desc_end) = desc.checked_add(config::PAGE_SIZE) else {
+            return Err(config::ErrorCode::Descriptor.as_u16());
+        };
+        if payload_start < desc_end && desc < payload_end {
+            return Err(config::ErrorCode::Descriptor.as_u16());
+        }
+    }
+    Ok(info)
+}
+
+/// Validates a staged image and copies its payload into its partition.
+///
+/// # Safety
+/// See [`validate_staged_image`]; the destination partition range must be
+/// writable EL2 memory.
+unsafe fn load_staged_image(
+    source: &image::ImageSource,
+    partition_base: u64,
+    partition_size: u64,
+    load_offset: u64,
+    tail_reserve: u64,
+    descriptor: Option<u64>,
+) -> Result<u64, u16> {
+    let info = unsafe {
+        validate_staged_image(
+            source,
+            partition_base,
+            partition_size,
+            load_offset,
+            tail_reserve,
+            descriptor,
+        )
+    }?;
+    let Some(dest) = partition_base.checked_add(load_offset) else {
+        return Err(config::ErrorCode::ImageTooLarge.as_u16());
+    };
+    // SAFETY: the helper above validated the payload range and the caller
+    // guarantees that partition memory is writable EL2 memory.
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            info.payload_addr as *const u8,
+            dest as *mut u8,
+            info.payload_len as usize,
+        );
+    }
+    Ok(info.payload_len)
+}
+
+/// Validates a VM's staged image against its partition layout.
+///
+/// # Safety
+/// The configured staging source must be readable EL2 memory.
+unsafe fn validate_vm_image(vm_cfg: &config::VmConfig) -> Result<image::ImageInfo, u16> {
+    let partition = vm_cfg.partition();
+    let linux = vm_cfg.kind == VmKind::Linux;
+    let descriptor = if linux {
+        None
+    } else {
+        Some(vm_cfg.descriptor_base)
+    };
+    let tail_reserve = if linux { FDT_MAX_SIZE as u64 } else { 0 };
+    unsafe {
+        validate_staged_image(
+            &vm_cfg.image,
+            partition.base,
+            partition.size,
+            vm_cfg.load_offset,
+            tail_reserve,
+            descriptor,
+        )
+    }
+}
+
+/// Validates and copies a VM's staged image into its partition.
+///
+/// # Safety
+/// The configured staging source must be readable and the partition writable
+/// EL2 memory.
+unsafe fn load_vm_image(vm_cfg: &config::VmConfig) -> Result<u64, u16> {
+    let partition = vm_cfg.partition();
+    let linux = vm_cfg.kind == VmKind::Linux;
+    let descriptor = if linux {
+        None
+    } else {
+        Some(vm_cfg.descriptor_base)
+    };
+    let tail_reserve = if linux { FDT_MAX_SIZE as u64 } else { 0 };
+    unsafe {
+        load_staged_image(
+            &vm_cfg.image,
+            partition.base,
+            partition.size,
+            vm_cfg.load_offset,
+            tail_reserve,
+            descriptor,
+        )
+    }
+}
+
+/// Validates the SMMU shim's staged image against its owner partition.
+///
+/// # Safety
+/// The configured staging source must be readable EL2 memory.
+unsafe fn validate_shim_image(
+    shim: &config::ShimConfig,
+    owner: &config::VmConfig,
+) -> Result<image::ImageInfo, u16> {
+    let partition = owner.partition();
+    unsafe {
+        validate_staged_image(
+            &shim.image,
+            partition.base,
+            partition.size,
+            shim.load_offset,
+            FDT_MAX_SIZE as u64,
+            Some(owner.descriptor_base),
+        )
+    }
+}
+
+/// Validates and copies the SMMU shim's staged image into its owner partition.
+///
+/// # Safety
+/// The configured staging source must be readable and the owner partition
+/// writable EL2 memory.
+unsafe fn load_shim_image(shim: &config::ShimConfig, owner: &config::VmConfig) -> Result<u64, u16> {
+    let partition = owner.partition();
+    unsafe {
+        load_staged_image(
+            &shim.image,
+            partition.base,
+            partition.size,
+            shim.load_offset,
+            FDT_MAX_SIZE as u64,
+            Some(owner.descriptor_base),
+        )
+    }
+}
+
 /// Boots the hypervisor from the platform-provided configuration.
 ///
 /// # Safety
@@ -912,18 +1095,25 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
         }
     }
 
-    // 3. Build every VM (image, partition, descriptor, stage-2 table, context).
+    // 3a. Validate every staged image before any guest runs. The SMMU owner's
+    // Linux image is validated here but copied only after the lock (below and
+    // in `smmu_handle_probe_fault`).
+    for (index, vm_cfg) in config.vms.iter().enumerate() {
+        if let Err(code) = unsafe { validate_vm_image(vm_cfg) } {
+            image_failure(platform, code, index);
+        }
+    }
+    if let Some(shim) = config.shim {
+        let owner = &config.vms[shim.vm as usize];
+        if let Err(code) = unsafe { validate_shim_image(shim, owner) } {
+            image_failure(platform, code, shim.vm as usize);
+        }
+    }
+
+    // 3b. Build every VM (image, partition, descriptor, stage-2 table, context).
     for (index, vm_cfg) in config.vms.iter().enumerate() {
         let id = VmId::from_index(index);
         let partition = vm_cfg.partition();
-
-        let info = match image::validate(vm_cfg.image) {
-            Ok(info) => info,
-            Err(_) => {
-                platform.puts("[Murus] config error: invalid image\n");
-                platform.exit(6);
-            }
-        };
 
         let linux = vm_cfg.kind == VmKind::Linux;
         let shim_vm = config.shim.is_some_and(|shim| shim.vm as usize == index);
@@ -931,11 +1121,6 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
         let dtb_size = if linux {
             if vm_cfg.dtb.is_empty() || vm_cfg.dtb.len() > FDT_MAX_SIZE {
                 platform.puts("[Murus] config error: missing build-time DTB\n");
-                platform.exit(6);
-            }
-            if vm_cfg.load_offset + info.payload.len() as u64 > partition.size - FDT_MAX_SIZE as u64
-            {
-                platform.puts("[Murus] config error: Linux image overlaps DTB\n");
                 platform.exit(6);
             }
             dtb_addr = partition.base + partition.size - FDT_MAX_SIZE as u64;
@@ -950,13 +1135,13 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
         // `smmu_handle_probe_fault`), so an unvalidated SMMU configuration
         // can never reach the Linux kernel image.
         if !shim_vm {
-            unsafe {
-                core::ptr::copy_nonoverlapping(
-                    info.payload.as_ptr(),
-                    (partition.base + vm_cfg.load_offset) as *mut u8,
-                    info.payload.len(),
-                );
-                if dtb_size != 0 {
+            if let Err(code) = unsafe { load_vm_image(vm_cfg) } {
+                image_failure(platform, code, index);
+            }
+            if dtb_size != 0 {
+                // SAFETY: the DTB window at the partition end is reserved and
+                // the build-time DTB length was checked above.
+                unsafe {
                     core::ptr::copy_nonoverlapping(
                         vm_cfg.dtb.as_ptr(),
                         dtb_addr as *mut u8,
@@ -989,19 +1174,10 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
         // descriptor page and the staged stream-table source page.
         if shim_vm {
             if let (Some(shim), Some(smmu_cfg)) = (config.shim, config.smmu) {
-                let shim_info = match image::validate(shim.image) {
-                    Ok(info) => info,
-                    Err(_) => {
-                        platform.puts("[Murus] config error: invalid shim image\n");
-                        platform.exit(6);
-                    }
-                };
+                if let Err(code) = unsafe { load_shim_image(shim, vm_cfg) } {
+                    image_failure(platform, code, index);
+                }
                 unsafe {
-                    core::ptr::copy_nonoverlapping(
-                        shim_info.payload.as_ptr(),
-                        (partition.base + shim.load_offset) as *mut u8,
-                        shim_info.payload.len(),
-                    );
                     core::ptr::copy_nonoverlapping(
                         smmu_cfg.stream_table.as_ptr(),
                         (vm_cfg.descriptor_base + config::PAGE_SIZE) as *mut u8,
@@ -1860,13 +2036,25 @@ unsafe fn handle_psci(ctx: *mut GuestContext, id: u64) -> u64 {
             switch_next(core);
         },
         // CPU_ON: bring a configured secondary vCPU online at the entry and
-        // context_id supplied by the guest (PSCI 1.0 semantics).
+        // context_id supplied by the guest (PSCI 1.0 semantics). The image
+        // was copied at cold boot or reset_vm; re-validate the staging source
+        // through the same helper on this path instead of overwriting the
+        // running VM's memory. A tampered staging image fails the call.
         0x0003 => unsafe {
             let core = arch::sysregs::current_core();
             let current = sched_ref(core).current();
             let vm = &mut *vm_ptr(current.index());
             let config = platform().config();
             let cfg = &config.vms[current.index()];
+            if let Err(code) = validate_vm_image(cfg) {
+                let p = platform();
+                p.puts("[Murus] image error code=");
+                put_hex(p, code as u64);
+                p.puts(" index=");
+                put_dec(p, current.index() as u64);
+                p.putc(b'\n');
+                return (-6i64) as u64;
+            }
             let target = arg1;
             if target >= cfg.vcpus as u64 {
                 (-2i64) as u64
@@ -2244,6 +2432,18 @@ unsafe fn reset_vm(index: usize) -> bool {
         let vm_cfg = &config.vms[index];
         let linux = vm_cfg.kind == VmKind::Linux;
         let shim_vm = config.shim.is_some_and(|shim| shim.vm as usize == index);
+        // Validate the image(s) this reset will reload before touching any VM
+        // state or hardware. An invalid staged image fails the reset instead
+        // of silently skipping the copy and reporting success.
+        if shim_vm {
+            if let Some(shim) = config.shim {
+                if validate_shim_image(shim, vm_cfg).is_err() {
+                    return false;
+                }
+            }
+        } else if validate_vm_image(vm_cfg).is_err() {
+            return false;
+        }
         if shim_vm {
             if let Some(smmu_cfg) = config.smmu {
                 if !smmu_enumerate(p, smmu_cfg, false) {
@@ -2317,48 +2517,36 @@ unsafe fn reset_vm(index: usize) -> bool {
         }
         if shim_vm {
             if let (Some(shim), Some(smmu_cfg)) = (config.shim, config.smmu) {
-                if let Ok(info) = image::validate(shim.image) {
-                    core::ptr::copy_nonoverlapping(
-                        info.payload.as_ptr(),
-                        (partition.base + shim.load_offset) as *mut u8,
-                        info.payload.len(),
-                    );
-                    core::ptr::copy_nonoverlapping(
-                        smmu_cfg.stream_table.as_ptr(),
-                        (vm_cfg.descriptor_base + config::PAGE_SIZE) as *mut u8,
-                        smmu_cfg.stream_table.len(),
-                    );
-                    let desc = vm_cfg.descriptor_base as *mut u64;
-                    core::ptr::write_volatile(desc.add(0), smmu::SHIM_MAGIC);
-                    core::ptr::write_volatile(desc.add(1), index as u64);
-                    core::ptr::write_volatile(desc.add(2), smmu_cfg.base);
-                    core::ptr::write_volatile(
-                        desc.add(3),
-                        vm_cfg.descriptor_base + config::PAGE_SIZE,
-                    );
-                    core::ptr::write_volatile(desc.add(4), smmu_cfg.stream_table_base);
-                    core::ptr::write_volatile(
-                        desc.add(5),
-                        smmu_cfg.stream_table_base & 0xFFFF_FFFF,
-                    );
-                    core::ptr::write_volatile(desc.add(6), smmu_cfg.stream_table_base >> 32);
-                    core::ptr::write_volatile(
-                        desc.add(7),
-                        (smmu::STRTAB_CFG_FMT_LINEAR | smmu_cfg.log2size as u32) as u64,
-                    );
-                    core::ptr::write_volatile(desc.add(8), smmu::SHIM_CR0 as u64);
-                    core::ptr::write_volatile(desc.add(9), u64::from(smmu_cfg.inject_unauthorized));
-                    core::ptr::write_volatile(desc.add(10), partition.guest_stack_addr());
-                    core::ptr::write_volatile(desc.add(11), smmu::UNAUTHORIZED_SID as u64);
-                    core::ptr::write_volatile(desc.add(12), smmu_cfg.stream_table.len() as u64);
+                if load_shim_image(shim, vm_cfg).is_err() {
+                    return false;
                 }
+                core::ptr::copy_nonoverlapping(
+                    smmu_cfg.stream_table.as_ptr(),
+                    (vm_cfg.descriptor_base + config::PAGE_SIZE) as *mut u8,
+                    smmu_cfg.stream_table.len(),
+                );
+                let desc = vm_cfg.descriptor_base as *mut u64;
+                core::ptr::write_volatile(desc.add(0), smmu::SHIM_MAGIC);
+                core::ptr::write_volatile(desc.add(1), index as u64);
+                core::ptr::write_volatile(desc.add(2), smmu_cfg.base);
+                core::ptr::write_volatile(desc.add(3), vm_cfg.descriptor_base + config::PAGE_SIZE);
+                core::ptr::write_volatile(desc.add(4), smmu_cfg.stream_table_base);
+                core::ptr::write_volatile(desc.add(5), smmu_cfg.stream_table_base & 0xFFFF_FFFF);
+                core::ptr::write_volatile(desc.add(6), smmu_cfg.stream_table_base >> 32);
+                core::ptr::write_volatile(
+                    desc.add(7),
+                    (smmu::STRTAB_CFG_FMT_LINEAR | smmu_cfg.log2size as u32) as u64,
+                );
+                core::ptr::write_volatile(desc.add(8), smmu::SHIM_CR0 as u64);
+                core::ptr::write_volatile(desc.add(9), u64::from(smmu_cfg.inject_unauthorized));
+                core::ptr::write_volatile(desc.add(10), partition.guest_stack_addr());
+                core::ptr::write_volatile(desc.add(11), smmu::UNAUTHORIZED_SID as u64);
+                core::ptr::write_volatile(desc.add(12), smmu_cfg.stream_table.len() as u64);
             }
-        } else if let Ok(info) = image::validate(vm_cfg.image) {
-            core::ptr::copy_nonoverlapping(
-                info.payload.as_ptr(),
-                (partition.base + vm_cfg.load_offset) as *mut u8,
-                info.payload.len(),
-            );
+        } else {
+            if load_vm_image(vm_cfg).is_err() {
+                return false;
+            }
             if dtb_size != 0 {
                 core::ptr::copy_nonoverlapping(vm_cfg.dtb.as_ptr(), dtb_addr as *mut u8, dtb_size);
             }
@@ -2654,25 +2842,17 @@ unsafe fn smmu_handle_probe_fault(core: usize, esr: u64) -> bool {
     // the SMMU MMIO mapping.
     let vm_cfg = &config.vms[current.index()];
     let partition = vm_cfg.partition();
-    let info = match image::validate(vm_cfg.image) {
-        Ok(info) => info,
-        Err(_) => {
-            p.puts("[smmu] LOCK FAILED: invalid service Linux image\n");
-            p.exit(2);
-        }
-    };
     if vm_cfg.dtb.is_empty() || vm_cfg.dtb.len() > FDT_MAX_SIZE {
         p.puts("[smmu] LOCK FAILED: missing service Linux DTB\n");
         p.exit(2);
     }
     let linux_entry = partition.base + vm_cfg.entry_offset;
     let dtb_addr = partition.base + partition.size - FDT_MAX_SIZE as u64;
+    if unsafe { load_vm_image(vm_cfg) }.is_err() {
+        p.puts("[smmu] LOCK FAILED: invalid service Linux image\n");
+        p.exit(2);
+    }
     unsafe {
-        core::ptr::copy_nonoverlapping(
-            info.payload.as_ptr(),
-            (partition.base + vm_cfg.load_offset) as *mut u8,
-            info.payload.len(),
-        );
         core::ptr::copy_nonoverlapping(vm_cfg.dtb.as_ptr(), dtb_addr as *mut u8, vm_cfg.dtb.len());
     }
     SMMU_PROBE_DONE.store(true, Ordering::SeqCst);

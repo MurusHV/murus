@@ -456,6 +456,7 @@ def print_plan(item: dict, action: str, script_args: Sequence[str] = ()) -> None
 
 def precheck(item: dict) -> None:
     require_artifacts(item)
+    require_staging_images(item, allow_generated_missing=item["build_hypervisor"])
     require_gdb(item)
     qemu()
     version = qemu_version()
@@ -543,6 +544,7 @@ def start_qemu(
     paused: bool = False,
     serial_args: Optional[Sequence[str]] = None,
     extra_args: Optional[Sequence[str]] = None,
+    staging_args: Optional[Sequence[str]] = None,
     stdin_pipe: bool = False,
 ) -> subprocess.Popen:
     args = [
@@ -560,6 +562,7 @@ def start_qemu(
         "-display",
         "none",
     ]
+    args += list(staging_args) if staging_args is not None else loader_args(item["config"])
     if serial_args is None:
         args += ["-monitor", "none", "-serial", f"file:{stdio}"]
         if uart is not None:
@@ -592,6 +595,134 @@ def first_vm_ram_base(config: str) -> int:
     if not match:
         raise PrecheckError(f"cannot find first VM ram_base in {config}")
     return int(match.group(1).replace("_", ""), 0)
+
+
+def _toml_sections(config: str) -> List[dict]:
+    """Returns the [[vm]] and [shim] tables of a TOML config, flattened."""
+    sections: List[dict] = []
+    current: Optional[dict] = None
+    for raw in (REPO / config).read_text().splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        if line == "[[vm]]":
+            current = {"_kind": "vm"}
+            sections.append(current)
+            continue
+        if line == "[shim]":
+            current = {"_kind": "shim"}
+            sections.append(current)
+            continue
+        if line.startswith("["):
+            current = {"_kind": "other"}
+            continue
+        if current is None or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        current[key.strip()] = value.strip().strip('"')
+    return sections
+
+
+def _staging_int(table: dict, key: str, default: int) -> int:
+    value = table.get(key)
+    if value is None:
+        return default
+    return int(str(value).replace("_", "").strip().strip('"'), 0)
+
+
+def _image_path(name: str, config: str) -> Path:
+    generated = Path(os.environ.get("CARGO_TARGET_DIR", str(REPO / "target")))
+    generated = generated / "murus-images"
+    if name in ("guest-stub", "guest-stub.mimg"):
+        return generated / "guest-stub.mimg"
+    if name in ("smmu-shim", "smmu-shim.mimg"):
+        return generated / "smmu-shim.mimg"
+    path = Path(name)
+    if path.is_absolute():
+        return path
+    if name == "guest-linux.img":
+        return REPO / metadata()["artifact_dir"] / name
+    return (REPO / config).parent / path
+
+
+def staging_images(config: str) -> List[dict]:
+    """Returns per-image staging descriptors (path, base, max_len, kind)."""
+    sections = _toml_sections(config)
+    vms = [s for s in sections if s["_kind"] == "vm"]
+    shim = next((s for s in sections if s["_kind"] == "shim"), None)
+    region = 0x4400_0000
+    slot = 0x0200_0000
+    limit = 0x0200_0000
+    images: List[dict] = []
+    for index, vm in enumerate(vms):
+        ram_size = _staging_int(vm, "ram_size", 0)
+        base = _staging_int(vm, "staging_base", region + index * slot)
+        max_len = _staging_int(vm, "staging_max_len", min(limit, ram_size))
+        kind = 3 if vm.get("kind") in ("linux",) else 2
+        images.append(
+            {
+                "path": _image_path(vm["image"], config),
+                "base": base,
+                "max_len": max_len,
+                "kind": kind,
+                "vm": vm.get("name", f"vm{index}"),
+            }
+        )
+    if shim is not None:
+        owner = next((v for v in vms if v.get("name") == shim.get("vm")), {})
+        ram_size = _staging_int(owner, "ram_size", 0)
+        base = _staging_int(shim, "staging_base", region + len(vms) * slot)
+        max_len = _staging_int(shim, "staging_max_len", min(limit, ram_size))
+        images.append(
+            {
+                "path": _image_path(shim["image"], config),
+                "base": base,
+                "max_len": max_len,
+                "kind": 2,
+                "vm": "shim",
+            }
+        )
+    return images
+
+
+def require_staging_images(item: dict, allow_generated_missing: bool = False) -> None:
+    config = item["config"]
+    missing = []
+    for image in staging_images(config):
+        path = image["path"]
+        generated = path.parent.name == "murus-images"
+        if not path.is_file():
+            if allow_generated_missing and generated:
+                continue
+            missing.append(path)
+            continue
+        if path.stat().st_size > image["max_len"]:
+            raise PrecheckError(
+                f"image {path} is {path.stat().st_size} bytes, "
+                f"staging source {image['vm']} allows {image['max_len']}"
+            )
+    if missing:
+        lines = "\n".join(f"  {p}" for p in missing)
+        raise PrecheckError(
+            f"scenario {item['scenario']}: missing guest images:\n{lines}\n"
+            "build generated images with: make build\n"
+            f"guest artifacts: {metadata()['artifact_build_command']}"
+        )
+
+
+def loader_args(config: str) -> List[str]:
+    args: List[str] = []
+    for image in staging_images(config):
+        if not image["path"].is_file():
+            raise PrecheckError(
+                f"missing guest image {image['path']} for {image['vm']} "
+                "(run make build to generate it)"
+            )
+        args += [
+            "-device",
+            f"loader,file={image['path']},addr=0x{image['base']:x},force-raw=on",
+        ]
+    return args
 
 
 def symbol_address(elf: Path, symbol: str) -> int:

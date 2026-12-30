@@ -205,8 +205,11 @@ def check_configs() -> None:
                 if name == "primacy":
                     if kind not in ("stub", "linux"):
                         errors.append(f"{path.name}: primacy kind {kind!r} invalid")
-                elif kind != "linux" or "tarball/artifacts/Image" not in image:
+                elif kind != "linux" or "guest-linux.img" not in image:
                     errors.append(f"{path.name}: {name} must be a Linux guest artifact")
+            for key in ("staging_base", "staging_max_len"):
+                if not isinstance(vm.get(key), int):
+                    errors.append(f"{path.name}: {name}.{key} must be an integer staging descriptor")
         groups = cfg.get("boot_group", [])
         if not isinstance(groups, list) or len(groups) != 1:
             errors.append(f"{path.name}: expected exactly one boot_group")

@@ -115,6 +115,7 @@ def run(mode: str, scenario_name) -> int:
         path.write_text("")
     net_port = tl.free_port()
     rootfs = tl.ARTIFACTS / "rootfs.ext2"
+    tl.require_staging_images(item)
     proc = subprocess.Popen(
         [
             tl.qemu(),
@@ -130,6 +131,7 @@ def run(mode: str, scenario_name) -> int:
             str(kernel),
             "-display",
             "none",
+            *tl.loader_args(item["config"]),
             "-monitor",
             "none",
             "-serial",

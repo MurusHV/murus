@@ -755,21 +755,14 @@ pub fn build_linux_dtb(config: &Config, index: usize, buf: &mut [u8]) -> Option<
 mod tests {
     use super::*;
     use murus_hv_core::config::*;
+    use murus_hv_core::image::ImageSource;
 
     fn test_config() -> Config {
-        // Reuse a tiny valid image built at test time.
-        let payload = b"linux-payload";
-        let mut image = vec![0u8; murus_hv_core::image::IMAGE_HEADER_SIZE as usize + payload.len()];
-        murus_hv_core::image::write_header(
-            &mut image,
-            murus_hv_core::image::IMAGE_KIND_LINUX,
-            payload.len() as u32,
-            0x40,
-            0,
-            murus_hv_core::image::crc32(payload),
-        );
-        image[murus_hv_core::image::IMAGE_HEADER_SIZE as usize..].copy_from_slice(payload);
-        let image = Box::leak(image.into_boxed_slice());
+        let image = ImageSource {
+            base: 0x4400_0000,
+            max_len: 0x0200_0000,
+            kind: murus_hv_core::image::IMAGE_KIND_LINUX,
+        };
         let vms = Box::leak(
             vec![VmConfig {
                 name: "linux",

@@ -6,11 +6,12 @@
 //! 1. The Ferrocene probe (same as every other crate).
 //! 2. On `aarch64-unknown-none`, link the final hypervisor image with the
 //!    absolute path of `linker.ld` (only for the `murus` bin, not the lib).
-//! 3. On `aarch64-unknown-none`, build the `murus-guest-stub` blob and flatten
-//!    it with `llvm-objcopy -O binary` into `$OUT_DIR/guest-stub.bin`, which the
-//!    library embeds via `include_bytes!`.
+//! 3. On `aarch64-unknown-none`, build the `murus-guest-stub` blob, flatten
+//!    it with `llvm-objcopy -O binary`, and wrap it in the Murus image format
+//!    at `target/murus-images/guest-stub.mimg`.
 //! 4. On `aarch64-unknown-none`, build the `murus-smmu-shim` blob the same way
-//!    (`$OUT_DIR/smmu-shim.bin`) and pass it to the config generator.
+//!    and wrap it at `target/murus-images/smmu-shim.mimg`. Scenario tooling
+//!    loads these images into the configured staging sources before reset.
 //!
 //! The stub build is a nested `cargo build` into a private target directory so
 //! it never contends with the parent build's lock. Both `$CARGO` and `$RUSTC`
@@ -65,11 +66,39 @@ fn main() {
 
     let stub = build_guest_stub(&manifest_dir);
     let shim = build_smmu_shim(&manifest_dir);
-    generate_config(&manifest_dir, &stub, &shim, &config_path);
+    let images = images_dir(&manifest_dir);
+    fs::create_dir_all(&images).expect("failed to create murus images directory");
+    wrap_image(&stub, &images.join("guest-stub.mimg"));
+    wrap_image(&shim, &images.join("smmu-shim.mimg"));
+    generate_config(&manifest_dir, &config_path);
 }
 
-/// Generates the embedded configuration + guest images from the selected config.
-fn generate_config(manifest_dir: &str, stub: &Path, shim: &Path, config: &Path) {
+/// Returns the stable directory where scenario tooling finds generated images.
+fn images_dir(manifest_dir: &str) -> PathBuf {
+    let target = env::var("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| Path::new(manifest_dir).join("../..").join("target"));
+    target.join("murus-images")
+}
+
+/// Wraps a raw EL1 payload in the Murus image format.
+fn wrap_image(raw: &Path, out: &Path) {
+    let payload = fs::read(raw).expect("failed to read raw EL1 payload");
+    let mut bytes = vec![0u8; murus_hv_core::image::IMAGE_HEADER_SIZE as usize + payload.len()];
+    murus_hv_core::image::write_header(
+        &mut bytes,
+        murus_hv_core::image::IMAGE_KIND_BAREMETAL,
+        payload.len() as u32,
+        0,
+        0,
+        murus_hv_core::image::crc32(&payload),
+    );
+    bytes[murus_hv_core::image::IMAGE_HEADER_SIZE as usize..].copy_from_slice(&payload);
+    fs::write(out, bytes).expect("failed to write wrapped EL1 image");
+}
+
+/// Generates the embedded configuration from the selected config.
+fn generate_config(manifest_dir: &str, config: &Path) {
     let out_dir = env::var("OUT_DIR").expect("OUT_DIR is not set");
     let config = if config.is_absolute() {
         config.to_path_buf()
@@ -79,11 +108,10 @@ fn generate_config(manifest_dir: &str, stub: &Path, shim: &Path, config: &Path) 
         Path::new(manifest_dir).join("../..").join(config)
     };
     let gen_dir = PathBuf::from(&out_dir).join("generated");
-    let summary = murus_config::generate_with_shim(&config, stub, Some(shim), &gen_dir)
+    let summary = murus_config::generate(&config, &gen_dir)
         .expect("failed to generate embedded guest configuration");
-    // The generated code embeds guest images with include_bytes!, but Cargo's
-    // build-script dependency set must name those images explicitly so a new
-    // guest Image or initramfs rebuilds the hypervisor.
+    // Guest images are no longer embedded in the hypervisor image, so only
+    // generated inputs need to trigger a rebuild.
     for input in &summary.inputs {
         println!("cargo:rerun-if-changed={}", input.display());
     }
