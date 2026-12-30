@@ -197,26 +197,26 @@ def run(mode: str, scenario_name) -> int:
 
     def require(text: str, what: str) -> None:
         nonlocal failed
-        if text not in both:
+        if not tl.has_marker(both, text):
             print(f"{name}: MISSING {what}: {text}", file=sys.stderr)
             failed = True
 
     def forbid(text: str, what: str) -> None:
         nonlocal failed
-        if text in both:
+        if tl.has_marker(both, text):
             print(f"{name}: UNEXPECTED {what}: {text}", file=sys.stderr)
             failed = True
 
     def order(before: str, after: str) -> None:
         nonlocal failed
-        first, second = both.find(before), both.find(after)
+        first, second = tl.find_marker(both, before), tl.find_marker(both, after)
         if first < 0 or second < 0 or first >= second:
             print(f"{name}: ORDER VIOLATION {before} < {after}", file=sys.stderr)
             failed = True
 
     def exactly_once(text: str, what: str) -> None:
         nonlocal failed
-        count = both.count(text)
+        count = tl.count_marker(both, text)
         if count != 1:
             print(
                 f"{name}: EXPECTED ONE {what}: {text} (found {count})",

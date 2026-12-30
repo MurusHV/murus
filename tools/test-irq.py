@@ -31,6 +31,7 @@ OVERFLOW = re.compile(r"^\[irq\] overflow count=(\d+)$", re.M)
 def split_vm_logs(text: str) -> dict[str, str]:
     """Extracts each VM's own tagged lines from the interleaved console."""
     out = {name: [] for name in VM_NAMES}
+    text = tl.normalize_kernel_log(text)
     for match in TAGGED.finditer(text):
         out[match.group(1)].append(match.group(2))
     return {name: "\n".join(lines) for name, lines in out.items()}

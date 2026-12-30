@@ -62,6 +62,11 @@ def main() -> int:
         "continue\n"
         "set $x19 = 0x10000000\n"
         "delete breakpoints\n"
+        # Execute the counter load before any EL2 timer preemption can
+        # restore the saved guest context.  A bare continue after deleting
+        # the software breakpoint races with that preemption and can let the
+        # old x19 re-enter, making this regression flaky.
+        "stepi\n"
         "continue\n"
     )
     print(f"{name}: injecting at guest_loop={hex(loop)}", flush=True)

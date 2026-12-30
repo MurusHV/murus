@@ -20,6 +20,7 @@ The scenario asserts every batch 1-4 acceptance in one boot:
 from __future__ import annotations
 
 import argparse
+import re
 import subprocess
 import sys
 import threading
@@ -150,21 +151,21 @@ def wait_combined(
         uart1 = link.history.decode(errors="replace")
         both = hv + uart1
         if proc.poll() is not None:
-            missing = [marker for marker in markers if marker not in both]
+            missing = [marker for marker in markers if not tl.has_marker(both, marker)]
             raise AssertionError(
                 f"{label}: QEMU exited with {proc.returncode} before markers; "
                 f"missing={missing}; tail={both[-2000:]!r}"
             )
         for bad in FORBIDDEN:
-            if bad in both:
+            if tl.has_marker(both, bad):
                 raise AssertionError(f"{label}: unexpected marker {bad!r}")
-        if all(marker in both for marker in markers):
+        if all(tl.has_marker(both, marker) for marker in markers):
             return hv, uart1
         time.sleep(0.05)
     hv = hv_log.read_text(errors="replace") if hv_log.exists() else ""
     uart1 = link.history.decode(errors="replace")
     both = hv + uart1
-    missing = [marker for marker in markers if marker not in both]
+    missing = [marker for marker in markers if not tl.has_marker(both, marker)]
     raise AssertionError(
         f"{label}: timeout after {timeout:.0f}s; missing={missing}; "
         f"tail={both[-2000:]!r}"
@@ -240,27 +241,35 @@ def main() -> int:
 
         def require(haystack: str, text: str, what: str) -> None:
             nonlocal failed
-            if text not in haystack:
+            if not tl.has_marker(haystack, text):
                 print(f"{name}: MISSING {what}: {text}", file=sys.stderr)
                 failed = True
 
         def forbid(haystack: str, text: str, what: str) -> None:
             nonlocal failed
-            if text in haystack:
+            if tl.has_marker(haystack, text):
                 print(f"{name}: FORBIDDEN {what}: {text}", file=sys.stderr)
                 failed = True
 
         def exactly_once(haystack: str, text: str, what: str) -> None:
             nonlocal failed
-            count = haystack.count(text)
+            count = tl.count_marker(haystack, text)
             if count != 1:
                 print(f"{name}: expected once {what}: {text} (saw {count})", file=sys.stderr)
                 failed = True
 
         def order(text: str, first: str, second: str) -> None:
             nonlocal failed
-            if not (0 <= text.find(first) < text.find(second)):
+            if not (0 <= tl.find_marker(text, first) < tl.find_marker(text, second)):
                 print(f"{name}: ORDER {first} -> {second}", file=sys.stderr)
+                failed = True
+
+        # CONFIG_PRINTK_TIME puts a timestamp ahead of each kernel message
+        # while the platform tag stays first. Keep at least one timestamped
+        # line per Linux VM as a regression check for the defconfig option.
+        for vm_tag in ("service", "guest1", "guest2"):
+            if not re.search(rf"\[{vm_tag}\] \[\s*\d+\.\d+\] ", uart1):
+                print(f"{name}: MISSING printk timestamp in [{vm_tag}] output", file=sys.stderr)
                 failed = True
 
         # Four-VM coordinates and SMMU/PCIe evidence are EL2 output on UART0.
@@ -366,6 +375,13 @@ def main() -> int:
         stop.set()
         if proc.poll() is None:
             tl.stop(proc)
+        # Keep the raw UART1 history for both pass and fail runs so timestamp
+        # and console-mux evidence can be inspected after a successful test.
+        if link is not None:
+            try:
+                (logs / "uart1.log").write_bytes(link.history)
+            except Exception:
+                pass
     if failed:
         print(f"{name}: FAIL", file=sys.stderr)
         return tl.finish(name, 1)

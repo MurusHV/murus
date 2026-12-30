@@ -104,25 +104,25 @@ def run_gdb(gdb: str, script_text: str, path: Path, timeout: int = 40) -> None:
 
 def wait_added(paths, base_text, markers, timeout, label, proc, forbidden=()) -> str:
     logs = list(paths)
-    base = {marker: base_text.count(marker) for marker in markers}
+    base = {marker: tl.count_marker(base_text, marker) for marker in markers}
     start = time.monotonic()
     deadline = start + timeout
     while time.monotonic() < deadline:
         text = text_of(logs)
         for bad in forbidden:
-            if bad in text:
+            if tl.has_marker(text, bad):
                 tl.print_tail(logs, label)
                 raise AssertionError(f"{label}: unexpected marker {bad!r}")
         if proc.poll() is not None:
             tl.print_tail(logs, label)
             raise AssertionError(f"{label}: QEMU exited with {proc.returncode}")
-        if all(text.count(marker) > base[marker] for marker in markers):
+        if all(tl.count_marker(text, marker) > base[marker] for marker in markers):
             print(f"{label}: condition met in {time.monotonic() - start:.1f}s", flush=True)
             return text
         time.sleep(0.25)
     tl.print_tail(logs, label)
     text = text_of(logs)
-    missing = [marker for marker in markers if text.count(marker) <= base[marker]]
+    missing = [marker for marker in markers if tl.count_marker(text, marker) <= base[marker]]
     raise AssertionError(f"{label}: timeout after {timeout:.0f}s; missing={missing}")
 
 

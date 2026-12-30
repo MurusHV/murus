@@ -29,6 +29,28 @@ METADATA = REPO / "scenarios.json"
 ARTIFACTS = WORKSPACE / "tarball" / "artifacts"
 CONSOLE_PORT = 4444
 
+# Linux's default CONFIG_PRINTK_TIME prefix, seen after the platform's
+# `[vmname] ` tag: `[service] [    0.123456] virtio_blk ...`.  Assertions keep
+# the original kernel text but match it with an optional timestamp prefix.
+_KERNEL_TIMESTAMP = re.compile(r"(?m)^(\[[^\]\s]+\]) \[\s*\d+\.\d+\] ")
+
+
+def normalize_kernel_log(text: str) -> str:
+    """Remove only the printk timestamp after a VM log tag for matching."""
+    return _KERNEL_TIMESTAMP.sub(r"\1 ", text)
+
+
+def has_marker(text: str, marker: str) -> bool:
+    return marker in normalize_kernel_log(text)
+
+
+def count_marker(text: str, marker: str) -> int:
+    return normalize_kernel_log(text).count(marker)
+
+
+def find_marker(text: str, marker: str) -> int:
+    return normalize_kernel_log(text).find(marker)
+
 
 # Mirrors `murus_hv_core::config::console_escape_name`; tests and Plan output
 # must use the effective prefix rather than hard-coding Ctrl-A.
@@ -487,16 +509,18 @@ def wait_for(
         text = "".join(
             p.read_text(errors="replace") if p.exists() else "" for p in logs
         )
-        if all(m in text for m in markers):
+        normalized = normalize_kernel_log(text)
+        if all(m in normalized for m in markers):
             print(f"{label}: condition met in {time.monotonic() - start:.1f}s", flush=True)
             return text
+        normalized = normalize_kernel_log(text)
         for bad in forbidden:
-            if bad in text:
+            if bad in normalized:
                 print_tail(logs, label)
                 raise AssertionError(f"{label}: unexpected marker {bad!r}")
         now = time.monotonic()
         if now - last_report >= 10:
-            missing = [m for m in markers if m not in text]
+            missing = [m for m in markers if m not in normalized]
             print(
                 f"{label}: waiting ({now - start:.0f}s/{timeout:.0f}s), missing: {missing}",
                 flush=True,
@@ -504,7 +528,8 @@ def wait_for(
             last_report = now
         time.sleep(interval)
     text = "".join(p.read_text(errors="replace") if p.exists() else "" for p in logs)
-    missing = [m for m in markers if m not in text]
+    normalized = normalize_kernel_log(text)
+    missing = [m for m in markers if m not in normalized]
     print_tail(logs, label)
     raise TestTimeout(f"{label}: timeout after {timeout:.0f}s; missing: {missing}")
 

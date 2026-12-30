@@ -34,7 +34,7 @@ def assert_freeing_once(log_text, label: str) -> None:
             f"(one per Linux VM), saw {count}"
         )
     for vm in ("service", "guest1", "guest2"):
-        n = log_text().count(f"[{vm}] Freeing unused kernel memory")
+        n = tl.count_marker(log_text(), f"[{vm}] Freeing unused kernel memory")
         if n != 1:
             raise AssertionError(
                 f"{label}: expected exactly one '{vm}' boot printk, saw {n}"

@@ -84,6 +84,9 @@ def main() -> int:
         "[guest1] linux booted",
         "[guest2] linux booted",
         "[primacy] guest",
+        # The IPC stub must retain the same periodic liveness heartbeat as the
+        # other stub roles; its first period is five seconds.
+        "[primacy] stub alive uptime=5s",
         "[guest1] linux ipc test exit 0",
         "[guest2] linux ipc test exit 0",
     ]
@@ -103,7 +106,7 @@ def main() -> int:
         tl.stop(proc)
 
     text = uart.read_text(errors="replace")
-    if "[service] [ipc-linux]" in text or "[service] linux ipc test" in text:
+    if tl.has_marker(text, "[service] [ipc-linux]") or "[service] linux ipc test" in text:
         print_tail = "\n".join(text.splitlines()[-40:])
         raise AssertionError(
             "service VM must have no IPC endpoints and must not run the IPC test\n"
@@ -111,7 +114,7 @@ def main() -> int:
         )
     for label, (sender, receiver) in CHANNELS.items():
         for marker in (sender, receiver):
-            count = text.count(marker)
+            count = tl.count_marker(text, marker)
             if count != 1:
                 raise AssertionError(
                     f"{name}: {label}: expected exactly one {marker!r}, saw {count}"
