@@ -8,6 +8,13 @@
 
 ## [Unreleased]
 
+### Added / Changed (2026-12-30 按角色独立镜像与日志可观测性)
+
+- 镜像产物：`guests/scripts/build-all.sh` 产出 4 份独立 MURU 包装镜像——kind-3 `service-linux.img`、`guest1-linux.img`、`guest2-linux.img` 与 kind-2 `primacy-stub.img`（来自 `guest-stub`，构建后检查小于 `0x1000`）；兼容 `guest-linux.img`/`Image` 继续保留用于当前场景过渡。角色镜像分别只含该角色的 `/init`、根文件系统和载荷：service 含后端与 service rootfs、不含 guest 测试；guest1/guest2 含 guest 测试与 rootfs、不含 service overlay/后端。
+- 角色身份与构建：每个角色镜像及 rootfs 带 `/etc/murus-role`，`/init` 启动时打印 `murus-role: <role>`；`build-rootfs.sh`/`build-initramfs.sh` 按 `compat|service|guest1|guest2` 参数化，`build-kernel.sh` 为每个角色独立嵌入 initramfs 生成 `Image.service`/`Image.guest1`/`Image.guest2`，`verify-artifacts.py` 校验角色标记、交叉角色载荷缺失、各 rootfs 与包装头/CRC/kind，并将边界产物纳入 `SHA256SUMS`（22 个工件 + `SHA256SUMS`）。
+- 日志可观测性：`guest-stub` 的 `guest_loop` 基于 `CNTVCT_EL0`/`CNTFRQ_EL0` 每 5 秒经虚拟 PL011 输出 `stub alive uptime=<n>s`（不新增 HVC/EL2 接口，保留 `guest_loop`/`x19`/`stub_print` 语义与镜像小于 `0x1000` 的约束）；guest 内核 defconfig 启用 `CONFIG_PRINTK_TIME=y`，Linux 日志在 VM 标签后带 `[   x.yyyyyy]` 时间戳；`tools/test*.py` 在不弱化原断言的前提下兼容时间戳前缀，并在 `qemu-4vm-full` 校验三台 Linux VM 均有时间戳行。
+- 文档：`guests/README.md`、`guests/kernel/README.md`、`service-vm` README/rootfs 说明同步按角色镜像、transitional 共享镜像与 printk 必选项；`doc/user/scenarios.md` 登记角色产物；docs 仓库更新实现证据、AOU-042 与本批报告（本批未新增 Rust 需求 ID，E1 计数不变）。
+
 ### Added / Changed (2026-12-30 镜像外置：staging 镜像源与启动期校验)
 
 - `hv-core`：`VmConfig.image` 与 `ShimConfig.image` 从 `&'static [u8]` 改为静态 `image::ImageSource { base, max_len, kind }`（运行时仍无 TOML 解析，INV-3）；`image::validate` 改为从 staging 物理地址校验并返回 `ImageInfo { payload_addr, payload_len, kind }`，`ImageInfo.payload` 不再返回内嵌 slice；新增 `ImageError::KindMismatch`（`0x10B`）与 `ImageError::BeyondStaging`（`0x10C`），保留 `0x101`–`0x10A` 语义；配置校验新增 `ErrorCode::Staging`（`0x02D`）与 `ErrorCode::StagingOverlap`（`0x02E`），拒绝 staging 与 hypervisor ELF、EL2 栈、locked stage-2、VM 分区/UART、virtio、IPC 共享区、MMIO、PCIe 物理窗口及 SMMU 表的重叠，并校验互不重叠、对齐、上限与 RAM 预算。

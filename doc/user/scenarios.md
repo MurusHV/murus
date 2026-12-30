@@ -6,6 +6,15 @@
 “工件”列“是”表示需先在工作区根运行一次 `guests/scripts/build-all.sh`；
 “否”表示只需 hypervisor 与（故障注入场景所需的）aarch64 gdb。
 
+`guests/scripts/build-all.sh` 现在额外产出按角色独立的 kind-3 镜像
+`service-linux.img`、`guest1-linux.img`、`guest2-linux.img`（各自带
+`/etc/murus-role` 标记及独立 initramfs/rootfs），以及 kind-2 的
+`primacy-stub.img`；角色镜像的 SHA-256 互不相同。当前 22 个场景的
+`guest-linux.img` 仍是兼容共享镜像，角色镜像在后续配置切换批次接入，
+本批不改场景配置。bare-metal stub 串口每 5 秒输出
+`stub alive uptime=<n>s`；Linux 内核日志在 VM 标签之后带
+`[   x.yyyyyy]` printk 时间戳，测试已按前缀容忍并保留原有断言。
+
 | 场景 | 配置 | 工件 | 入口 | 断言 / 通过判据（日志在 `target/test-<scenario>-logs/`） |
 | --- | --- | --- | --- | --- |
 | `qemu-4vm` | `qemu-4vm.toml` | 否 | 默认交互/冒烟（`make run` 或 `make test SCENARIO=qemu-4vm`） | 4 个 VM banner/Plan；`TEST PASS` 且 12 次切换；脚本 `tools/test-smoke.py` |
