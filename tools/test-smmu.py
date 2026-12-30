@@ -114,7 +114,7 @@ def run(mode: str, scenario_name) -> int:
     for path in (stdio, uart):
         path.write_text("")
     net_port = tl.free_port()
-    rootfs = tl.ARTIFACTS / "rootfs.ext2"
+    rootfs = tl.ARTIFACTS / "rootfs.guest1.ext2"
     tl.require_staging_images(item)
     proc = subprocess.Popen(
         [
@@ -179,6 +179,7 @@ def run(mode: str, scenario_name) -> int:
                     "[smmu] lock ok",
                     "[smmu] lock probe fault",
                     "[smmu] shim->linux switch",
+                    *tl.role_wait_markers(item["config"]),
                     "[service] linux booted",
                     "PCI host bridge to bus 0000:00",
                     "[service] virtio_blk virtio0: [vda]",

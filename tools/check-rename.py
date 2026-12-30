@@ -40,6 +40,14 @@ OLD_CONFIGS = [
     "m4.toml", "m4-sa003.toml", "m5.toml", "m5-measure.toml", "ipc.toml",
     "ipc-linux.toml",
 ]
+ROLE_IMAGES = {
+    "service": "service-linux.img",
+    "guest1": "guest1-linux.img",
+    "guest2": "guest2-linux.img",
+}
+PRIMACY_STUB_IMAGE = "primacy-stub.img"
+IRQ_PRIMACY_IMAGE = "guest1-linux.img"
+LEGACY_SHARED_IMAGES = ("guest-linux.img", "Image")
 ROLE_WHITELIST = (
     "doc/user/quickstart.md", "CHANGELOG.md",
     "NOTES.md", "tools/check-rename.py",
@@ -202,14 +210,38 @@ def check_configs() -> None:
                 if kind != "stub" or "guest-stub" not in image:
                     errors.append(f"{path.name}: {name} must be a guest-stub payload")
             else:
+                if image in LEGACY_SHARED_IMAGES:
+                    errors.append(f"{path.name}: {name} still uses legacy shared image {image}")
                 if name == "primacy":
-                    if kind not in ("stub", "linux"):
-                        errors.append(f"{path.name}: primacy kind {kind!r} invalid")
-                elif kind != "linux" or "guest-linux.img" not in image:
-                    errors.append(f"{path.name}: {name} must be a Linux guest artifact")
+                    if path.name == "qemu-4vm-irq.toml":
+                        # Route A needs a Linux primacy that can run the guest
+                        # IRQ selftest; guest1 is the only single-vCPU Linux
+                        # role image.  This exception is recorded in 05-report.
+                        if kind != "linux" or image != IRQ_PRIMACY_IMAGE:
+                            errors.append(
+                                f"{path.name}: primacy must be linux with {IRQ_PRIMACY_IMAGE}"
+                            )
+                    elif kind != "stub" or image != PRIMACY_STUB_IMAGE:
+                        errors.append(
+                            f"{path.name}: primacy must be stub with {PRIMACY_STUB_IMAGE}"
+                        )
+                else:
+                    expected = ROLE_IMAGES.get(name)
+                    if kind != "linux" or image != expected:
+                        errors.append(
+                            f"{path.name}: {name} must be linux with {expected} (got {kind!r} {image!r})"
+                        )
             for key in ("staging_base", "staging_max_len"):
                 if not isinstance(vm.get(key), int):
                     errors.append(f"{path.name}: {name}.{key} must be an integer staging descriptor")
+        if path.name != "qemu-4vm.toml":
+            role_images = {
+                vm["name"]: str(vm.get("image", "")) for vm in vms if vm["name"] in ROLE_IMAGES
+            }
+            if len(set(role_images.values())) != len(ROLE_IMAGES):
+                errors.append(
+                    f"{path.name}: service/guest1/guest2 must use distinct role images"
+                )
         groups = cfg.get("boot_group", [])
         if not isinstance(groups, list) or len(groups) != 1:
             errors.append(f"{path.name}: expected exactly one boot_group")
@@ -328,6 +360,49 @@ def check_scenarios() -> None:
         errors.append("qemu-4vm-full scenario is not registered")
     if data.get("default") != "qemu-4vm":
         errors.append("default scenario must remain qemu-4vm")
+    # Scenario metadata must not resurrect shared compatibility images, and its
+    # staging table must stay in lockstep with the configuration files.
+    artifact_files = set(data.get("artifact_files", []))
+    for legacy in ("Image", "guest-linux.img", "initramfs.cpio.gz", "rootfs.ext2"):
+        if legacy in artifact_files:
+            errors.append(f"artifact_files still lists legacy shared artifact {legacy}")
+    staging = data.get("staging", {})
+    for path in CONFIG_DIR.glob("*.toml"):
+        rel = str(path.relative_to(REPO))
+        if rel not in staging:
+            errors.append(f"staging metadata missing config {rel}")
+    for cfg_rel, entries in staging.items():
+        cfg_path = REPO / cfg_rel
+        if not cfg_path.is_file():
+            errors.append(f"staging metadata references missing config {cfg_rel}")
+            continue
+        cfg = cfg_parse(cfg_path)
+        cfg_images = {
+            vm.get("name"): Path(str(vm.get("image", ""))).name for vm in cfg.get("vm", [])
+        }
+        shim = cfg.get("shim")
+        if isinstance(shim, dict) and shim.get("image"):
+            cfg_images["shim"] = Path(str(shim["image"])).name
+        seen = set()
+        for entry in entries:
+            vm_name = entry.get("vm")
+            image = Path(str(entry.get("image", ""))).name
+            seen.add(vm_name)
+            if vm_name not in cfg_images:
+                errors.append(f"{cfg_rel}: staging has unknown VM {vm_name!r}")
+            elif image != cfg_images[vm_name]:
+                errors.append(
+                    f"{cfg_rel}: staging image for {vm_name} is {image!r}, config uses {cfg_images[vm_name]!r}"
+                )
+            if image in ("Image", "guest-linux.img", "initramfs.cpio.gz", "rootfs.ext2"):
+                errors.append(f"{cfg_rel}: staging still references legacy artifact {image}")
+        if seen != set(cfg_images):
+            errors.append(f"{cfg_rel}: staging VMs differ from config VMs")
+        for image in cfg_images.values():
+            if image in ("guest-stub.mimg", "smmu-shim.mimg"):
+                continue
+            if image not in artifact_files:
+                errors.append(f"{cfg_rel}: image {image} is not listed in artifact_files")
     # make help is generated from the metadata; check both directions.
     proc = subprocess.run(
         [sys.executable, "tools/scenario.py", "help"], cwd=REPO,

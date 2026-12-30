@@ -198,7 +198,7 @@ def main() -> int:
     port = tl.console_port()
     net_port = tl.free_port()
     fields = {
-        "rootfs_artifact": tl.ARTIFACTS / "rootfs.ext2",
+        "rootfs_artifact": tl.ARTIFACTS / "rootfs.guest1.ext2",
         "net_port": net_port,
         "serial_sock": serial_sock,
     }
@@ -233,6 +233,11 @@ def main() -> int:
             "[guest2] smp: Brought up 1 node, 2 CPUs",
             "[guest2] CPU1: Booted secondary processor",
         ]
+        role_markers = tl.role_markers(item["config"])
+        for role in role_markers:
+            markers.append(role["marker"])
+            if role["stub"]:
+                markers.append(role["heartbeat"])
         for sender, receiver in CHANNELS.values():
             markers += [sender, receiver]
         hv, uart1 = wait_combined(
@@ -263,6 +268,14 @@ def main() -> int:
             if not (0 <= tl.find_marker(text, first) < tl.find_marker(text, second)):
                 print(f"{name}: ORDER {first} -> {second}", file=sys.stderr)
                 failed = True
+
+        # Each VM must report the identity of its staged role image: the Linux
+        # role marker from /etc/murus-role, or the bare-metal stub marker plus
+        # its heartbeat for primacy.
+        for role in role_markers:
+            require(uart1, role["marker"], f"{role['vm']} role marker")
+            if role["stub"]:
+                require(uart1, role["heartbeat"], f"{role['vm']} stub heartbeat")
 
         # CONFIG_PRINTK_TIME puts a timestamp ahead of each kernel message
         # while the platform tag stays first. Keep at least one timestamped

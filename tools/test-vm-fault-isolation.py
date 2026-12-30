@@ -99,6 +99,7 @@ def main() -> int:
             [stdio, uart],
             [
                 "vms=4",
+                *tl.role_wait_markers(item["config"]),
                 "[service] linux booted",
                 "[guest1] linux booted",
                 "[guest1] net test: PASS",

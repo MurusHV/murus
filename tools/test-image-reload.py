@@ -160,7 +160,7 @@ def main() -> int:
         "-monitor", "none",
         "-serial", f"file:{hv_log}",
         "-serial", f"file:{vm_log}",
-        "-drive", f"file={tl.ARTIFACTS / 'rootfs.ext2'},if=none,id=svcblk,format=raw,snapshot=on",
+        "-drive", f"file={tl.ARTIFACTS / 'rootfs.guest1.ext2'},if=none,id=svcblk,format=raw,snapshot=on",
         "-device", "virtio-blk-pci,drive=svcblk",
         "-netdev", f"socket,id=svcnet,listen=127.0.0.1:{net_port}",
         "-device", "virtio-net-pci,netdev=svcnet",
@@ -192,6 +192,7 @@ def main() -> int:
             logs_list,
             [
                 "vms=4",
+                *tl.role_wait_markers(item["config"]),
                 "[smmu] audit ok",
                 "[smmu] lock ok",
                 "[smmu] lock probe fault",

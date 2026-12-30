@@ -370,6 +370,18 @@ pub fn build_linux_dtb(config: &Config, index: usize, buf: &mut [u8]) -> Option<
     if config.irq_test && !append_bytes(args, &mut args_len, b" murus.irq_test=1") {
         return None;
     }
+    // A guest switches to /dev/vda only when the platform supplies its own
+    // role rootfs through the service VM's host block device (the PCIe blk
+    // device driven by the QEMU fixture). Without that backend the
+    // virtio-mmio blk device is backed by the service VM's RAM disk, which is
+    // the service role's rootfs, not a guest rootfs; such guests keep running
+    // from their own embedded initramfs instead of switching into another
+    // role's rootfs.
+    let host_guest_rootfs = config.pcie.is_some_and(|pcie| {
+        pcie.devices
+            .iter()
+            .any(|dev| dev.name == "blk" && !dev.bypass)
+    });
     if vm.name == "service" {
         if !append_bytes(args, &mut args_len, b" murus.role=service") {
             return None;
@@ -394,10 +406,8 @@ pub fn build_linux_dtb(config: &Config, index: usize, buf: &mut [u8]) -> Option<
                 return None;
             }
         }
-    } else {
-        if !append_bytes(args, &mut args_len, b" root=/dev/vda") {
-            return None;
-        }
+    } else if host_guest_rootfs && !append_bytes(args, &mut args_len, b" root=/dev/vda") {
+        return None;
     }
     // Phase 1 has no vGIC ITS/LPI model. Guest PCIe devices use legacy INTx
     // (SPIs 35..38); do not force pci=nomsi globally.

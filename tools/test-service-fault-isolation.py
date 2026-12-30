@@ -57,6 +57,7 @@ def main() -> int:
             [stdio, uart],
             [
                 "vms=4",
+                *tl.role_wait_markers(item["config"]),
                 "[service] linux booted",
                 "[murus-service] test halt control ready",
                 "[guest1] linux booted",

@@ -3,10 +3,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Four-VM virtual interrupt admission scenario (batch 6, ADR-017 INV-7).
 
-Route A: all four VMs are Linux placeholders.  primacy owns a virtio-mmio net
-device (SPI 49) and guest2 owns a virtio-mmio blk device (SPI 48); service and
-guest1 have no virtio device and demonstrate that those SPIs are not
-misdelivered.  The guest interrupt program checks GIC priority order, active
+Route A: all four VMs run Linux role images.  primacy uses the single-vCPU
+guest1 role image (the only one that carries the guest IRQ selftest), service
+and guest2 use their own role images.  primacy owns a virtio-mmio net device
+(SPI 49) and guest2 owns a virtio-mmio blk device (SPI 48); service and guest1
+have no virtio device and demonstrate that those SPIs are not misdelivered.  The guest interrupt program checks GIC priority order, active
 preemption and EOI on single-vCPU guests, exercises the HVC #6 negative
 boundaries, and exchanges one SGI in each direction between guest2's two
 vCPUs.  Every assertion below is made on a complete per-VM logical log, never
@@ -23,17 +24,30 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import testlib as tl
 
 VM_NAMES = ("primacy", "service", "guest1", "guest2")
-TAGGED = re.compile(r"^\[(primacy|service|guest1|guest2)\] (.*)$", re.M)
+TAGGED = re.compile(r"\[(primacy|service|guest1|guest2)\] ")
 SPI_ROUTE = re.compile(r"^\[irq\] spi route vm=(\w+) intid=(\d+) count=(\d+)$", re.M)
 OVERFLOW = re.compile(r"^\[irq\] overflow count=(\d+)$", re.M)
 
 
 def split_vm_logs(text: str) -> dict[str, str]:
-    """Extracts each VM's own tagged lines from the interleaved console."""
+    """Extracts each VM's own tagged lines from the interleaved console.
+
+    A VM line longer than the EL2 line buffer is flushed in two chunks without
+    a leading newline for the second chunk, and another VM's tagged line can
+    therefore begin mid-physical-line.  Scan every tag occurrence rather than
+    only tags at the start of a line; a line's content ends at the next VM tag
+    or newline so a split neighbor is never attributed to the previous VM.
+    """
     out = {name: [] for name in VM_NAMES}
     text = tl.normalize_kernel_log(text)
-    for match in TAGGED.finditer(text):
-        out[match.group(1)].append(match.group(2))
+    tags = list(TAGGED.finditer(text))
+    for index, match in enumerate(tags):
+        start = match.end()
+        end = tags[index + 1].start() if index + 1 < len(tags) else len(text)
+        newline = text.find("\n", start, end)
+        if newline != -1:
+            end = newline
+        out[match.group(1)].append(text[start:end].rstrip("\r"))
     return {name: "\n".join(lines) for name, lines in out.items()}
 
 
@@ -164,11 +178,13 @@ def main() -> int:
     for path in (stdio, uart):
         path.write_text("")
     proc = tl.start_qemu(kernel, item, stdio, uart)
+    role_markers = tl.role_markers(item["config"])
     try:
         tl.wait_for(
             [stdio, uart],
             [
                 "vms=4",
+                *[role["marker"] for role in role_markers],
                 "[service] linux booted",
                 "[primacy] linux booted",
                 "[guest1] linux booted",
@@ -197,6 +213,13 @@ def main() -> int:
 
     text = "".join(p.read_text(errors="replace") for p in (stdio, uart))
     per_vm = split_vm_logs(text)
+    for role in role_markers:
+        expected = (
+            "primacy" if role["stub"] else f"murus-role: {role['role']}"
+        )
+        require(per_vm[role["vm"]], expected, f"{role['vm']} role identity")
+        if role["stub"]:
+            require(per_vm[role["vm"]], "stub alive uptime=", f"{role['vm']} stub heartbeat")
     assert_single_vcpu_vm(per_vm["primacy"], "primacy")
     assert_single_vcpu_vm(per_vm["guest1"], "guest1")
     assert_guest2(per_vm["guest2"])

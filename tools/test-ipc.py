@@ -79,6 +79,7 @@ def main() -> int:
 
     markers = [
         "vms=4",
+        *tl.role_wait_markers(item["config"]),
         "[service] linux booted",
         "[service] service VM staying alive",
         "[guest1] linux booted",

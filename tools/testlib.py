@@ -379,7 +379,7 @@ def qemu_special_args(
     }
     # Defaults for optional product-form device fields used by qemu-4vm-full.
     if "rootfs_artifact" not in fields:
-        fields["rootfs_artifact"] = str(ARTIFACTS / "rootfs.ext2")
+        fields["rootfs_artifact"] = str(ARTIFACTS / "rootfs.guest1.ext2")
     if "net_port" not in fields:
         fields["net_port"] = str(free_port())
     if "serial_sock" not in fields:
@@ -665,7 +665,10 @@ def _image_path(name: str, config: str) -> Path:
     path = Path(name)
     if path.is_absolute():
         return path
-    if name == "guest-linux.img":
+    # Artifact images (role Linux wrappers, the primacy stub wrapper, the
+    # compatibility wrapper) live in the shared artifact directory listed in
+    # scenarios.json.  Everything else is a config-relative image path.
+    if name in set(metadata()["artifact_files"]):
         return REPO / metadata()["artifact_dir"] / name
     return (REPO / config).parent / path
 
@@ -708,6 +711,66 @@ def staging_images(config: str) -> List[dict]:
             }
         )
     return images
+
+
+_ROLE_ARTIFACT_ROLES = {
+    "service-linux.img": "service",
+    "guest1-linux.img": "guest1",
+    "guest2-linux.img": "guest2",
+}
+
+
+def role_markers(config: str) -> List[dict]:
+    """Identity markers expected from each VM's staged role artifact.
+
+    Linux role images report their role from /etc/murus-role; a bare-metal
+    stub reports the primacy identity plus a heartbeat.  The markers are
+    prefixed by the platform with the VM tag from the configuration.
+    """
+    sections = _toml_sections(config)
+    markers: List[dict] = []
+    for vm in [s for s in sections if s["_kind"] == "vm"]:
+        name = vm.get("name", "")
+        image = Path(vm.get("image", "")).name
+        entry = {"vm": name, "image": image}
+        if image in _ROLE_ARTIFACT_ROLES:
+            role = _ROLE_ARTIFACT_ROLES[image]
+            entry.update(
+                role=role,
+                marker=f"[{name}] murus-role: {role}",
+                stub=False,
+            )
+        else:
+            entry.update(
+                role="stub",
+                marker=f"[{name}] primacy",
+                stub=True,
+                heartbeat=f"[{name}] stub alive uptime=",
+            )
+        markers.append(entry)
+    return markers
+
+
+def role_wait_markers(config: str) -> List[str]:
+    """Markers that prove every VM staged and ran its expected role image."""
+    markers: List[str] = []
+    for role in role_markers(config):
+        markers.append(role["marker"])
+        if role["stub"]:
+            markers.append(role["heartbeat"])
+    return markers
+
+
+def assert_role_markers(text: str, config: str) -> None:
+    missing = [
+        marker
+        for marker in role_wait_markers(config)
+        if not has_marker(text, marker)
+    ]
+    if missing:
+        raise AssertionError(
+            "missing role identity markers: " + ", ".join(repr(m) for m in missing)
+        )
 
 
 def require_staging_images(item: dict, allow_generated_missing: bool = False) -> None:

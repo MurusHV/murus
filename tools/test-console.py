@@ -151,6 +151,7 @@ def main() -> int:
             log_text,
             [
                 "vms=4",
+                *tl.role_wait_markers(item["config"]),
                 f"escape prefix={escape_name} (0x{escape:02x}) dual-uart",
                 "[primacy] guest",
                 "[service] linux booted",

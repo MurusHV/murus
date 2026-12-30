@@ -4,12 +4,8 @@
   "config_dir": "crates/platform-qemu-virt/config",
   "artifact_dir": "../tarball/artifacts",
   "artifact_files": [
-    "Image",
-    "guest-linux.img",
-    "initramfs.cpio.gz",
     "busybox",
     "murus-service",
-    "rootfs.ext2",
     "vsock-test",
     "murus-ipc-test",
     "murus-irq-test",
@@ -120,7 +116,7 @@
         "-monitor",
         "none",
         "-serial",
-        "tcp:127.0.0.1:{console_port},server=on,wait=off"
+        "tcp:127.0.0.1:{console_port},server=on,wait=on"
       ],
       "console": "single",
       "console_port": 4444,
@@ -757,28 +753,28 @@
     ],
     "crates/platform-qemu-virt/config/qemu-4vm-console.toml": [
       {
-        "image": "target/murus-images/guest-stub.mimg",
+        "image": "../tarball/artifacts/primacy-stub.img",
         "vm": "primacy",
         "base": "0x44000000",
         "max_len": "0x6000",
         "kind": 2
       },
       {
-        "image": "../tarball/artifacts/guest-linux.img",
+        "image": "../tarball/artifacts/service-linux.img",
         "vm": "service",
         "base": "0x46000000",
         "max_len": "0x2000000",
         "kind": 3
       },
       {
-        "image": "../tarball/artifacts/guest-linux.img",
+        "image": "../tarball/artifacts/guest1-linux.img",
         "vm": "guest1",
         "base": "0x48000000",
         "max_len": "0x2000000",
         "kind": 3
       },
       {
-        "image": "../tarball/artifacts/guest-linux.img",
+        "image": "../tarball/artifacts/guest2-linux.img",
         "vm": "guest2",
         "base": "0x4a000000",
         "max_len": "0x2000000",
@@ -787,28 +783,28 @@
     ],
     "crates/platform-qemu-virt/config/qemu-4vm-single-uart.toml": [
       {
-        "image": "target/murus-images/guest-stub.mimg",
+        "image": "../tarball/artifacts/primacy-stub.img",
         "vm": "primacy",
         "base": "0x44000000",
         "max_len": "0x6000",
         "kind": 2
       },
       {
-        "image": "../tarball/artifacts/guest-linux.img",
+        "image": "../tarball/artifacts/service-linux.img",
         "vm": "service",
         "base": "0x46000000",
         "max_len": "0x2000000",
         "kind": 3
       },
       {
-        "image": "../tarball/artifacts/guest-linux.img",
+        "image": "../tarball/artifacts/guest1-linux.img",
         "vm": "guest1",
         "base": "0x48000000",
         "max_len": "0x2000000",
         "kind": 3
       },
       {
-        "image": "../tarball/artifacts/guest-linux.img",
+        "image": "../tarball/artifacts/guest2-linux.img",
         "vm": "guest2",
         "base": "0x4a000000",
         "max_len": "0x2000000",
@@ -817,28 +813,28 @@
     ],
     "crates/platform-qemu-virt/config/qemu-4vm-ipc.toml": [
       {
-        "image": "target/murus-images/guest-stub.mimg",
+        "image": "../tarball/artifacts/primacy-stub.img",
         "vm": "primacy",
         "base": "0x44000000",
         "max_len": "0x6000",
         "kind": 2
       },
       {
-        "image": "../tarball/artifacts/guest-linux.img",
+        "image": "../tarball/artifacts/service-linux.img",
         "vm": "service",
         "base": "0x46000000",
         "max_len": "0x2000000",
         "kind": 3
       },
       {
-        "image": "../tarball/artifacts/guest-linux.img",
+        "image": "../tarball/artifacts/guest1-linux.img",
         "vm": "guest1",
         "base": "0x48000000",
         "max_len": "0x2000000",
         "kind": 3
       },
       {
-        "image": "../tarball/artifacts/guest-linux.img",
+        "image": "../tarball/artifacts/guest2-linux.img",
         "vm": "guest2",
         "base": "0x4a000000",
         "max_len": "0x2000000",
@@ -847,28 +843,28 @@
     ],
     "crates/platform-qemu-virt/config/qemu-4vm-virtio.toml": [
       {
-        "image": "target/murus-images/guest-stub.mimg",
+        "image": "../tarball/artifacts/primacy-stub.img",
         "vm": "primacy",
         "base": "0x44000000",
         "max_len": "0x6000",
         "kind": 2
       },
       {
-        "image": "../tarball/artifacts/guest-linux.img",
+        "image": "../tarball/artifacts/service-linux.img",
         "vm": "service",
         "base": "0x46000000",
         "max_len": "0x2000000",
         "kind": 3
       },
       {
-        "image": "../tarball/artifacts/guest-linux.img",
+        "image": "../tarball/artifacts/guest1-linux.img",
         "vm": "guest1",
         "base": "0x48000000",
         "max_len": "0x2000000",
         "kind": 3
       },
       {
-        "image": "../tarball/artifacts/guest-linux.img",
+        "image": "../tarball/artifacts/guest2-linux.img",
         "vm": "guest2",
         "base": "0x4a000000",
         "max_len": "0x2000000",
@@ -877,28 +873,28 @@
     ],
     "crates/platform-qemu-virt/config/qemu-4vm-irq.toml": [
       {
-        "image": "../tarball/artifacts/guest-linux.img",
+        "image": "../tarball/artifacts/guest1-linux.img",
         "vm": "primacy",
         "base": "0x44000000",
         "max_len": "0x2000000",
         "kind": 3
       },
       {
-        "image": "../tarball/artifacts/guest-linux.img",
+        "image": "../tarball/artifacts/service-linux.img",
         "vm": "service",
         "base": "0x46000000",
         "max_len": "0x2000000",
         "kind": 3
       },
       {
-        "image": "../tarball/artifacts/guest-linux.img",
+        "image": "../tarball/artifacts/guest1-linux.img",
         "vm": "guest1",
         "base": "0x48000000",
         "max_len": "0x2000000",
         "kind": 3
       },
       {
-        "image": "../tarball/artifacts/guest-linux.img",
+        "image": "../tarball/artifacts/guest2-linux.img",
         "vm": "guest2",
         "base": "0x4a000000",
         "max_len": "0x2000000",
@@ -907,28 +903,28 @@
     ],
     "crates/platform-qemu-virt/config/qemu-4vm-service-fault-isolation.toml": [
       {
-        "image": "target/murus-images/guest-stub.mimg",
+        "image": "../tarball/artifacts/primacy-stub.img",
         "vm": "primacy",
         "base": "0x44000000",
         "max_len": "0x6000",
         "kind": 2
       },
       {
-        "image": "../tarball/artifacts/guest-linux.img",
+        "image": "../tarball/artifacts/service-linux.img",
         "vm": "service",
         "base": "0x46000000",
         "max_len": "0x2000000",
         "kind": 3
       },
       {
-        "image": "../tarball/artifacts/guest-linux.img",
+        "image": "../tarball/artifacts/guest1-linux.img",
         "vm": "guest1",
         "base": "0x48000000",
         "max_len": "0x2000000",
         "kind": 3
       },
       {
-        "image": "../tarball/artifacts/guest-linux.img",
+        "image": "../tarball/artifacts/guest2-linux.img",
         "vm": "guest2",
         "base": "0x4a000000",
         "max_len": "0x2000000",
@@ -937,28 +933,28 @@
     ],
     "crates/platform-qemu-virt/config/qemu-4vm-smmu-pcie.toml": [
       {
-        "image": "target/murus-images/guest-stub.mimg",
+        "image": "../tarball/artifacts/primacy-stub.img",
         "vm": "primacy",
         "base": "0x44000000",
         "max_len": "0x6000",
         "kind": 2
       },
       {
-        "image": "../tarball/artifacts/guest-linux.img",
+        "image": "../tarball/artifacts/service-linux.img",
         "vm": "service",
         "base": "0x46000000",
         "max_len": "0x2000000",
         "kind": 3
       },
       {
-        "image": "../tarball/artifacts/guest-linux.img",
+        "image": "../tarball/artifacts/guest1-linux.img",
         "vm": "guest1",
         "base": "0x48000000",
         "max_len": "0x2000000",
         "kind": 3
       },
       {
-        "image": "../tarball/artifacts/guest-linux.img",
+        "image": "../tarball/artifacts/guest2-linux.img",
         "vm": "guest2",
         "base": "0x4a000000",
         "max_len": "0x2000000",
@@ -974,28 +970,28 @@
     ],
     "crates/platform-qemu-virt/config/qemu-4vm-smmu-audit-reject.toml": [
       {
-        "image": "target/murus-images/guest-stub.mimg",
+        "image": "../tarball/artifacts/primacy-stub.img",
         "vm": "primacy",
         "base": "0x44000000",
         "max_len": "0x6000",
         "kind": 2
       },
       {
-        "image": "../tarball/artifacts/guest-linux.img",
+        "image": "../tarball/artifacts/service-linux.img",
         "vm": "service",
         "base": "0x46000000",
         "max_len": "0x2000000",
         "kind": 3
       },
       {
-        "image": "../tarball/artifacts/guest-linux.img",
+        "image": "../tarball/artifacts/guest1-linux.img",
         "vm": "guest1",
         "base": "0x48000000",
         "max_len": "0x2000000",
         "kind": 3
       },
       {
-        "image": "../tarball/artifacts/guest-linux.img",
+        "image": "../tarball/artifacts/guest2-linux.img",
         "vm": "guest2",
         "base": "0x4a000000",
         "max_len": "0x2000000",
@@ -1011,28 +1007,28 @@
     ],
     "crates/platform-qemu-virt/config/qemu-4vm-tdm.toml": [
       {
-        "image": "target/murus-images/guest-stub.mimg",
+        "image": "../tarball/artifacts/primacy-stub.img",
         "vm": "primacy",
         "base": "0x44000000",
         "max_len": "0x6000",
         "kind": 2
       },
       {
-        "image": "../tarball/artifacts/guest-linux.img",
+        "image": "../tarball/artifacts/service-linux.img",
         "vm": "service",
         "base": "0x46000000",
         "max_len": "0x2000000",
         "kind": 3
       },
       {
-        "image": "../tarball/artifacts/guest-linux.img",
+        "image": "../tarball/artifacts/guest1-linux.img",
         "vm": "guest1",
         "base": "0x48000000",
         "max_len": "0x2000000",
         "kind": 3
       },
       {
-        "image": "../tarball/artifacts/guest-linux.img",
+        "image": "../tarball/artifacts/guest2-linux.img",
         "vm": "guest2",
         "base": "0x4a000000",
         "max_len": "0x2000000",
@@ -1041,28 +1037,28 @@
     ],
     "crates/platform-qemu-virt/config/qemu-4vm-tdm-budget.toml": [
       {
-        "image": "target/murus-images/guest-stub.mimg",
+        "image": "../tarball/artifacts/primacy-stub.img",
         "vm": "primacy",
         "base": "0x44000000",
         "max_len": "0x6000",
         "kind": 2
       },
       {
-        "image": "../tarball/artifacts/guest-linux.img",
+        "image": "../tarball/artifacts/service-linux.img",
         "vm": "service",
         "base": "0x46000000",
         "max_len": "0x2000000",
         "kind": 3
       },
       {
-        "image": "../tarball/artifacts/guest-linux.img",
+        "image": "../tarball/artifacts/guest1-linux.img",
         "vm": "guest1",
         "base": "0x48000000",
         "max_len": "0x2000000",
         "kind": 3
       },
       {
-        "image": "../tarball/artifacts/guest-linux.img",
+        "image": "../tarball/artifacts/guest2-linux.img",
         "vm": "guest2",
         "base": "0x4a000000",
         "max_len": "0x2000000",
@@ -1071,28 +1067,28 @@
     ],
     "crates/platform-qemu-virt/config/qemu-4vm-full.toml": [
       {
-        "image": "target/murus-images/guest-stub.mimg",
+        "image": "../tarball/artifacts/primacy-stub.img",
         "vm": "primacy",
         "base": "0x44000000",
         "max_len": "0x6000",
         "kind": 2
       },
       {
-        "image": "../tarball/artifacts/guest-linux.img",
+        "image": "../tarball/artifacts/service-linux.img",
         "vm": "service",
         "base": "0x46000000",
         "max_len": "0x2000000",
         "kind": 3
       },
       {
-        "image": "../tarball/artifacts/guest-linux.img",
+        "image": "../tarball/artifacts/guest1-linux.img",
         "vm": "guest1",
         "base": "0x48000000",
         "max_len": "0x2000000",
         "kind": 3
       },
       {
-        "image": "../tarball/artifacts/guest-linux.img",
+        "image": "../tarball/artifacts/guest2-linux.img",
         "vm": "guest2",
         "base": "0x4a000000",
         "max_len": "0x2000000",

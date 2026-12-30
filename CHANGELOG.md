@@ -8,6 +8,13 @@
 
 ## [Unreleased]
 
+### Changed (2026-12-31 M8 场景配置全面切换到角色镜像)
+
+- 10 份含 Linux 的配置切换到独立角色镜像：`service`/`guest1`/`guest2` 分别使用 `service-linux.img`/`guest1-linux.img`/`guest2-linux.img`，`primacy` 使用 `primacy-stub.img`；`qemu-4vm.toml` 保持 4 个 stub（`guest-stub.mimg`）。`qemu-4vm-irq` 因 route A 需要可在 guest 内运行 IRQ 自测的 Linux primacy，使用单 vCPU 且带自测载荷的 `guest1-linux.img`（不新增第 5 份角色镜像），该例外在 docs 05 报告中记录。
+- `scenarios.json` 的每配置 staging 表与各配置镜像保持一致，`artifact_files` 不再列出兼容共享 `Image`/`guest-linux.img`/`initramfs.cpio.gz`/`rootfs.ext2`；适配层 `testlib._image_path` 对 `artifact_files` 中任意角色镜像解析到 `../tarball/artifacts/`，测试进程默认 rootfs 改用 `rootfs.guest1.ext2`（`test-full`/`test-vm-restart`/`test-image-reload`/`test-smmu`）。
+- 测试新增每 VM 角色身份断言（Linux `murus-role: <role>`；primacy stub `primacy` 身份与 `stub alive uptime=` 心跳），覆盖 full、irq、console、single-uart、ipc、virtio、smmu-pcie、service-fault-isolation、tdm、vm-fault-isolation、vm-restart、image-reload；`check-rename.py` 机判角色镜像映射、`qemu-4vm-irq` 例外、禁止旧共享路径及 staging 元数据与配置一致；缺角色镜像时 precheck 清晰失败。
+- 文档：`doc/user/scenarios.md` 与 `README.md` 更新角色镜像/irq 例外说明；文档仓库回填实现证据并新增 M8 报告。
+
 ### Added / Changed (2026-12-30 按角色独立镜像与日志可观测性)
 
 - 镜像产物：`guests/scripts/build-all.sh` 产出 4 份独立 MURU 包装镜像——kind-3 `service-linux.img`、`guest1-linux.img`、`guest2-linux.img` 与 kind-2 `primacy-stub.img`（来自 `guest-stub`，构建后检查小于 `0x1000`）；兼容 `guest-linux.img`/`Image` 继续保留用于当前场景过渡。角色镜像分别只含该角色的 `/init`、根文件系统和载荷：service 含后端与 service rootfs、不含 guest 测试；guest1/guest2 含 guest 测试与 rootfs、不含 service overlay/后端。

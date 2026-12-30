@@ -44,6 +44,7 @@ def _run_boot(item: dict, name: str) -> int:
             [stdio, uart],
             [
                 "vms=4",
+                *tl.role_wait_markers(item["config"]),
                 "[guest2] smp: Brought up 1 node, 2 CPUs",
                 "[guest2] CPU1: Booted secondary processor",
                 "[guest1] net test: PASS",

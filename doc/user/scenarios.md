@@ -6,14 +6,22 @@
 “工件”列“是”表示需先在工作区根运行一次 `guests/scripts/build-all.sh`；
 “否”表示只需 hypervisor 与（故障注入场景所需的）aarch64 gdb。
 
-`guests/scripts/build-all.sh` 现在额外产出按角色独立的 kind-3 镜像
+`guests/scripts/build-all.sh` 产出按角色独立的 kind-3 镜像
 `service-linux.img`、`guest1-linux.img`、`guest2-linux.img`（各自带
 `/etc/murus-role` 标记及独立 initramfs/rootfs），以及 kind-2 的
-`primacy-stub.img`；角色镜像的 SHA-256 互不相同。当前 22 个场景的
-`guest-linux.img` 仍是兼容共享镜像，角色镜像在后续配置切换批次接入，
-本批不改场景配置。bare-metal stub 串口每 5 秒输出
-`stub alive uptime=<n>s`；Linux 内核日志在 VM 标签之后带
-`[   x.yyyyyy]` printk 时间戳，测试已按前缀容忍并保留原有断言。
+`primacy-stub.img`；角色镜像的 SHA-256 互不相同。除 `qemu-4vm.toml`
+（4 个 stub，镜像由 hypervisor 构建生成 `guest-stub.mimg`）外，全部
+11 份配置已切换到角色镜像：`service`/`guest1`/`guest2` 分别使用
+`service-linux.img`/`guest1-linux.img`/`guest2-linux.img`，
+`primacy` 默认使用 `primacy-stub.img`。唯一例外是 `qemu-4vm-irq`：
+该场景的 primacy 必须运行 Linux 才能在 guest 内跑 IRQ 自测，因此使用
+单 vCPU 且带 IRQ 自测载荷的 `guest1-linux.img`（不新增第 5 份角色镜像）。
+旧共享 `guest-linux.img` 不再被任何配置、`scenarios.json` 或 precheck
+引用；它仅作为 guests 构建的兼容产物保留，murus 场景不消费。
+每个场景的测试断言对应 VM 的角色身份：Linux 角色输出
+`murus-role: <role>`，bare-metal stub 输出 `primacy` 身份标记并每 5 秒
+输出 `stub alive uptime=<n>s`。Linux 内核日志在 VM 标签之后带
+`[   x.yyyyyy]` printk 时间戳，测试按前缀容忍并保留原有断言。
 
 | 场景 | 配置 | 工件 | 入口 | 断言 / 通过判据（日志在 `target/test-<scenario>-logs/`） |
 | --- | --- | --- | --- | --- |
@@ -28,7 +36,7 @@
 | `qemu-4vm-single-uart` | `qemu-4vm-single-uart.toml` | 是 | 自动（默认前缀与 `CONSOLE_ESCAPE=0x02`） | 单物理 UART 共享通道：EL2/VM 带标签日志、焦点原始输出、log-only、可配置 escape、有界 TX 环丢弃计数；`tools/test-single-uart.py` |
 | `qemu-4vm-ipc` | `qemu-4vm-ipc.toml` | 是 | 自动 | 4-VM 启动；6 条单向 IPC 通道逐条 send/recv 配对且各出现一次；`tools/test-ipc.py` |
 | `qemu-4vm-virtio` | `qemu-4vm-virtio.toml` | 是 | 自动 | 通用 guest 标签；net 测试与 vsock 测试均 PASS；无 guest fault；`tools/test-virtio.py` |
-| `qemu-4vm-irq` | `qemu-4vm-irq.toml` | 是 | 自动 | 4-VM Linux 占位；vGIC 优先级/抢占/EOI；HVC #6 越界/INTID>15→INVALID、未 live→NOT_READY；guest2 双 vCPU 双向 SGI 各处理一次；SPI 48/49 分别只投递到 guest2/primacy；零溢出；`tools/test-irq.py` |
+| `qemu-4vm-irq` | `qemu-4vm-irq.toml` | 是 | 自动 | 4-VM Linux 角色镜像（primacy 用 guest1 镜像跑 IRQ 自测）；vGIC 优先级/抢占/EOI；HVC #6 越界/INTID>15→INVALID、未 live→NOT_READY；guest2 双 vCPU 双向 SGI 各处理一次；SPI 48/49 分别只投递到 guest2/primacy；零溢出；`tools/test-irq.py` |
 | `qemu-4vm-service-fault-isolation` | `qemu-4vm-service-fault-isolation.toml` | 是 | 自动 | 服务 VM halt 被观测；其他 guest 存活；无越权写成功；`tools/test-service-fault-isolation.py` |
 | `qemu-4vm-smmu-pcie` | `qemu-4vm-smmu-pcie.toml` | 是 | 自动 | SMMU 五步顺序、表/状态哈希与 ID 快照；PCIe/virtio 绑定；guest1 net/vsock PASS；`tools/test-smmu.py` |
 | `qemu-4vm-smmu-audit-reject` | `qemu-4vm-smmu-audit-reject.toml` | 是 | 自动 | 审计失败并拒绝锁定（`audit failed: refusing to lock`），服务 VM Linux 不进入；`tools/test-smmu.py` |

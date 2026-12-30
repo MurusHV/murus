@@ -54,6 +54,12 @@ Murus 的核心思路是**配置先行，EL2 执行**：
 
 表中的“智驾/座舱”只是当前验证形态的占位映射，不是 Murus 对车载 OS 或产品形态的选型。`qemu-4vm-full` 是启用了 TDM、IPC、virtio、SMMU/PCIe 与 console 的产品形态累积参考场景；单功能配置用于定位和回归分解。
 
+含 Linux 的配置按 VM 角色选择独立镜像：`service`/`guest1`/`guest2`
+分别使用 `service-linux.img`/`guest1-linux.img`/`guest2-linux.img`，
+`primacy` 在 10 份配置中是 `primacy-stub.img`；`qemu-4vm-irq` 的
+primacy 需要运行 Linux IRQ 自测，使用 `guest1-linux.img`。
+`qemu-4vm.toml` 保持 4 个 stub，使用构建生成的 `guest-stub.mimg`。
+
 ### 仓库结构
 
 | 路径 | 内容 |
