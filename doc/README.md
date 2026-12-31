@@ -18,7 +18,7 @@
 **开发与维护**：
 
 - [../CONTRIBUTING.md](../CONTRIBUTING.md)：门禁与 CI 两个逻辑 job。
-- [../NOTES.md](../NOTES.md)：架构要点与 Phase 1 实测结论（含历史记录）。
+- [../NOTES.md](../NOTES.md)：架构要点与 Phase 1/Phase 1.5 实测结论（含历史记录）。
 - [../CHANGELOG.md](../CHANGELOG.md)：版本、命令/配置改名与迁移对照。
 
 ## 仓库外文档

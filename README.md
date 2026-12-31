@@ -5,7 +5,7 @@
 
 **Murus 是一个用 Rust 编写的车载 Type-1 Hypervisor**，运行在 ARMv8-A 的 EL2。它把一颗 SoC 的 CPU 核、内存、中断和设备访问静态划分给多个虚拟机（VM），让安全关键域和通用域在同一颗芯片上共存，同时保留清晰的隔离边界和可追溯的证据。
 
-当前代码完成 **Phase 1（QEMU 4-VM 参考形态，M1–M5）** 与 2026-12-22 重构批次 1–7；真板平台、真实安全岛与车规认证属于 Phase 2。当前交付是 **QEMU 参考实现**，不是可装车的车机产品。
+当前代码完成 **Phase 1（QEMU 4-VM 参考形态，M1–M5）**、2026-12-22 重构批次 1–7 与 **Phase 1.5 的 4-VM 独立系统镜像（ADR-019 / M6–M9）**；真板平台、真实安全岛与车规认证属于 Phase 2。当前交付是 **QEMU 参考实现**，不是可装车的车机产品。
 
 本文件是项目入口：先说明 Murus 是什么、为什么做、怎么工作，再给出最小运行路径。使用细节见 [`doc/user/`](./doc/user/)，完整文档地图见 [`doc/README.md`](./doc/README.md)。
 
@@ -20,6 +20,7 @@ Murus 当前提供：
 - **静态分区**：每个 vCPU 绑定到指定物理核（pCPU），需要多个 vCPU 的通用 VM 使用固定时间预算的 TDM；
 - **硬件隔离**：stage-2 页表隔离内存，SMMU 约束外设 DMA，vGIC/vTimer 管理虚拟中断和定时器；
 - **设备共享**：guest 使用 virtio 前端，服务 VM 提供后端，设备通知经 hypervisor 转发；
+- **独立系统镜像**：4 个 VM 各自使用独立构建/包装的镜像，经静态 staging 区装载并由 EL2 启动期校验；hypervisor ELF 不再内嵌 guest 镜像；
 - **认证就绪的工程方式**：声明式配置、构建期校验、需求与测试的双向追踪、故障注入和可追溯证据；
 - **QEMU 参考形态**：4 个 VM 的完整组合，用于验证产品形态的代码路径与组合不退化。
 
@@ -135,7 +136,8 @@ stty raw -echo; nc 127.0.0.1 4444; stty sane
 ## 当前状态
 
 - Phase 1（M1–M5）已完成：QEMU 4-VM 参考形态可运行；2026-12-22 重构的批次 1–7 已完成，覆盖 SMMU、IPC 多端点、console/单 UART、CI 与文档收口、中断准入（INV-7）、故障遏制（INV-9）、复位一致性（INV-10）和外部单 VM 重启接口（ADR-018）。
-- 目前可验证的能力包括：4-VM 启动与切换、5 vCPU / 4 pCPU 的固定 TDM、stage-2 故障隔离、SMMU/PCIe、virtio blk/net/serial、6 条 IPC 通道、双 UART 与单 UART console、故障注入与单 VM 重启。
+- Phase 1.5（M6–M9，2026-12-31 收口）已完成：4 个 VM 各自独立的角色镜像（`primacy-stub.img`/`service-linux.img`/`guest1-linux.img`/`guest2-linux.img`）经静态 staging 区装载，hypervisor ELF 由 12,781,480 字节降至 290,328 字节（约 97.73%）；冷启动、PSCI `CPU_ON`、`reset_vm` 与 SMMU 锁定后装载共用镜像校验/装载 helper；11 份含 Linux 配置已切到角色镜像，22 个 QEMU 场景通过（含 staging 缺陷拒绝、重载拒绝与 staging 不映射证据）。真板引导器/保留内存/安全启动链与真板实测数字保持「真板待验」。
+- 目前可验证的能力包括：4-VM 启动与切换、5 vCPU / 4 pCPU 的固定 TDM、stage-2 故障隔离、SMMU/PCIe、virtio blk/net/serial、6 条 IPC 通道、双 UART 与单 UART console、故障注入与单 VM 重启、4 个 VM 各自独立的角色镜像与 staging 校验/重载证据。
 - CI 有两个逻辑 job：`build-and-test`（所有 PR/push/手动/nightly，运行主机门禁与免工件场景）和 `qemu-guest-scenarios`（push `develop`/nightly/手动，构建一次 guest 工件后运行全部需工件场景）。
 - Phase 2 仍待完成：真板平台（含 RK3588S 目标）、真实安全岛传输/认证、安全手册与证据包、自动恢复策略。登记见 [`phase2-preflight.md`](https://github.com/MurusHV/docs/blob/develop/murus-archive/design/phase2-preflight.md)。
 
