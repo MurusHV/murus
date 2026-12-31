@@ -8,6 +8,11 @@
 
 ## [Unreleased]
 
+### Changed (2026-12-31 M9 真板前研契约与证据收口)
+
+- 收口文档：`docs/murus-archive/design/phase2-preflight.md` 新增「真板引导器/分区加载契约」节并追加两项未勾选的真板前置项（启动期校验/拷贝开销实测、staging 常驻占用在完整平台内存图中的 2 GiB/`RAM_SIZE_MIB` 预算复核）；`architecture-decisions.md` ADR-019 追加 2026-12-31 实现说明（staging 布局/字段/错误码、四条装载路径、场景装载元数据、角色产物命名、验收结果）；`aou-assumptions.md` AOU-038–042 补齐 2026-12-31 当前状态；`requirements.md` 追加 E1 对账（无新增需求 ID，保持 95 项 = 26 doctest + 69 书面降级）；`platform-trait-freeze.md`/`architecture-freeze.md` 追加现行确认（`Platform` trait 保持 `platform-trait-1.3.0` 未变更）。
+- 复核证据：`make -C murus check` 全绿；QEMU 场景 `qemu-4vm`、`qemu-4vm-full`、`qemu-4vm-vm-restart`、`qemu-4vm-vm-fault-isolation`、`qemu-4vm-image-reject`、`qemu-4vm-image-reload-reject`、`qemu-4vm-staging-hidden`、`qemu-4vm-irq` 复跑通过；hypervisor ELF 290,328 字节（M6 前 12,781,480 字节，约 97.73% 缩减）；QEMU 11.1.3 TCG 下 `qemu-4vm-full` 冷启动 staging 校验 1.26–1.33 s（4 次，CNTPCT 62.5 MHz），仅作参考、非真板结论；真板引导器/保留内存/安全启动链与实测数字保持「真板待验」。详见 `docs/murus-distinct-images/run/06-report.md`。
+
 ### Changed (2026-12-31 M8 场景配置全面切换到角色镜像)
 
 - 10 份含 Linux 的配置切换到独立角色镜像：`service`/`guest1`/`guest2` 分别使用 `service-linux.img`/`guest1-linux.img`/`guest2-linux.img`，`primacy` 使用 `primacy-stub.img`；`qemu-4vm.toml` 保持 4 个 stub（`guest-stub.mimg`）。`qemu-4vm-irq` 因 route A 需要可在 guest 内运行 IRQ 自测的 Linux primacy，使用单 vCPU 且带自测载荷的 `guest1-linux.img`（不新增第 5 份角色镜像），该例外在 docs 05 报告中记录。

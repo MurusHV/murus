@@ -172,3 +172,11 @@ b.ne not_el2       // 非 EL2 → 打印错误 + 停机
 - ADR-018：外部安全岛单 VM 重启走 `Platform` 事件通道（`platform-trait-1.3.0` 的 `poll_platform_command`/`publish_vm_state`/`wait_for_idle` 默认方法），不是 guest hypercall；静态 `restart_allowlist` 默认空、`qemu-4vm-full` 仅允许 `service`/`guest1`；EL2 校验动作/目标/允许列表/seq/目标已 halted，非法/陈旧/重复命令拒绝且不影响其它 VM；QEMU 控制/状态夹具不映射任何 guest stage-2；EL2 不内建看门狗/健康策略/自动重启。
 - 新场景 `qemu-4vm-vm-fault-isolation`（复用 `qemu-4vm-virtio.toml`）与 `qemu-4vm-vm-restart`（复用 `qemu-4vm-full.toml`）均需 aarch64 gdb 投递真实 Group-0 FIQ/平台命令；命令与复位仍走共享 EL2 产品路径，没有 test-only 绕过。
 - 遗留：真板安全岛物理传输/命令源认证/FTTI、自动恢复策略、SMMU 真板失败处置/回退与累积参考配置属 Phase 2（`https://github.com/MurusHV/docs/blob/develop/murus-archive/design/phase2-preflight.md`）。
+
+## Phase 1.5 镜像外置与按角色镜像补充（2026-12-31）
+
+- ADR-019 已在 QEMU 产品形态实现并收口：guest 镜像不再 `include_bytes!` 进 hypervisor ELF；每个 VM/shim 从静态 staging 物理区读取（QEMU `-device loader,file=<img>,addr=<pa>,force-raw=on`），EL2 在冷启动首个 VM 进入前校验全部镜像（magic/version/kind/边界/CRC）并对失败整机拒绝；四条装载路径共用 `validate_staged_image`/`load_staged_image` 等 helper。
+- staging 布局（QEMU virt 2 GiB）：hypervisor 保留 `0x40000000–0x44000000`；staging 基址 `0x44000000`、槽距 32 MiB，4 个 VM 槽 `0x44000000/0x46000000/0x48000000/0x4a000000`，shim 槽 `0x4c000000`；最坏预留 160 MiB，`qemu-4vm-full` 实际 128 MiB+24 KiB；`RAM_SIZE_MIB` 保持 2048，VM 分区不变。真板引导器/保留内存/安全启动链待 Phase 2 复核（真板待验）。
+- 镜像产物与校验：`guests/scripts/build-all.sh` 产出 `service-linux.img`/`guest1-linux.img`/`guest2-linux.img`/`primacy-stub.img`（tarball/artifacts）；QEMU 平台 stub/shim 包装产物在 `target/murus-images/{guest-stub,smmu-shim}.mimg`；11 份含 Linux 场景切到角色镜像，`qemu-4vm` 仍 4 stub，`qemu-4vm-irq` 的 primacy 用 `guest1-linux.img` 为例外。镜像校验新增 `KindMismatch=0x10B`/`BeyondStaging=0x10C`，配置布局错误 `Staging=0x02D`/`StagingOverlap=0x02E`。
+- ELF 由 12,781,480 字节降至 290,328 字节；QEMU TCG 实测（i5-5257U、QEMU 11.1.3）`qemu-4vm-full` 冷启动校验 1.26–1.33 s（4 次，CNTPCT 62.5 MHz），stub 基线约 0.0009 s；数字仅作开发机参考，真板须用板载定时器复测。22 个 QEMU 场景在本机全部通过；CI 10.2.1 结果以 CI 日志为准。
+- `Platform` trait 未变更（保持 1.3.0）；AOU-038–042、需求 E1（95=26+69）、unsafe/fp-audit/traceability 与边界检查在 `make check` 中验证；证据链见 `docs/murus-distinct-images/run/06-report.md`。
