@@ -37,20 +37,21 @@ feature/*         ●──────●
 
 ### 当前状态
 
-* 已发布：`v0.1.0`（Phase 0 初始骨架）、`v0.2.0`（Phase 0 收口）、`v0.2.1`（CI 修复）。
+* 已发布：`v0.1.0`（Phase 0 初始骨架）、`v0.2.0`（Phase 0 收口）、`v0.2.1`（CI 修复）、`v0.3.0`（Phase 1 / 1.5 集成发布）。
 * 版本号记录在 `Cargo.toml` 的 `[workspace.package] version`；发布时在 `release/<semver>` 上递增，并在 `main` 的发布合并提交上打 `v<semver>` tag。
 * 日常开发在 `develop`；`main` 只承载 release/hotfix 合并提交并打 tag。
 
-### 新增仓库的分支治理（2026-12-21）
+### 配套仓库的分支治理（2027-01-02）
 
-Phase 1 新增的 `guests`、`service-vm`、`manifest`、`docs` 在首个发布前只有 `develop`，而 `review` 的评审交付固定在 `main`。为避免长期依赖「孤立 main」，这些仓库在首次稳定发布时按以下流程建立 `main`：
+`murus` 使用本文件的完整 git-flow；配套仓库按发布职责采用以下规则：
 
-1. 确认 `develop` 已通过该仓库/集成测试；
-2. 直接从 `develop` 当前提交创建 `main`（共享历史，不使用空根提交），在 GitHub/Gitee 双远端推送；
-3. `main` 设受保护，只接受 release/hotfix 合并；后续按本文件 git-flow 打 `v<semver>` tag；
-4. `manifest/default.xml` 与 workspace quickstart 记录默认分支；迁移在 `manifest` 仓库公告并同步 `review` 分支定位。
+| 仓库 | 长期分支 | 规则 |
+| --- | --- | --- |
+| `guests`、`service-vm`、`manifest` | `develop`、`main` | 跟随 Murus 的发布节奏。首次稳定发布可直接由 `develop` 当前提交建立/快进 `main`（共享历史，不使用空根提交）；后续按本文件 release/hotfix 流程合并并打 `v<semver>` tag。 |
+| `docs` | `develop`、`main` | 日常提交在 `develop`；`main` 只能通过 `git merge --ff-only develop` 跟随，不做 `release/*`、`hotfix/*`，也不单独要求版本 tag。 |
+| `review` | `main` | 评审交付只需 `main`，不设 `develop`；快照用 `review-YYYYMMDD-roundN` tag 固化。 |
 
-仓库清单、检出与 CI 同步方式见 [`manifest/README.md`](https://github.com/MurusHV/manifest) 与本文件 §分支模型；不要把 `main` 的缺失当作可长期忽略的仓库状态。
+2027-01-02 的 `v0.3.0` 发布是 `guests`、`service-vm`、`manifest` 首次建立 `main`。仓库清单与检出方式见 [`manifest/README.md`](https://github.com/MurusHV/manifest)：`review` 为 `notdefault`，`docs` 保留在默认组；`repo init -b main`/`-b develop` 分别检出各仓库的对应长期分支。
 
 ## 提交约定
 
