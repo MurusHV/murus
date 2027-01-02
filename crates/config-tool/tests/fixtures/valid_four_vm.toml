@@ -1,0 +1,96 @@
+# SPDX-FileCopyrightText: 2026 Murus contributors
+# SPDX-License-Identifier: Apache-2.0
+#
+# Positive fixture: the 4-VM baseline (primacy + service + guest1 + guest2)
+# must be accepted by the validator. `image = "guest-stub"` makes
+# `murus_config::load` use the stub path supplied by the test.
+
+[hypervisor]
+name = "test"
+version = 1
+smp = false
+
+[memory]
+base = 0x40000000
+size = 0x80000000
+
+[[vm]]
+name = "primacy"
+kind = "stub"
+vcpus = 1
+pcpu = 0
+safety = true
+ram_base = 0x50000000
+ram_size = 0x00800000
+image = "guest-stub"
+staging_max_len = 0x00006000
+entry_offset = 0
+load_offset = 0
+uart_base = 0x0a000000
+uart_irq = 32
+descriptor_base = 0x50006000
+boot_group = 0
+executable = true
+
+[[vm]]
+name = "service"
+kind = "stub"
+vcpus = 1
+pcpu = 1
+safety = false
+ram_base = 0x58000000
+ram_size = 0x00800000
+image = "guest-stub"
+staging_max_len = 0x00006000
+entry_offset = 0
+load_offset = 0
+uart_base = 0x0a001000
+uart_irq = 33
+descriptor_base = 0x58006000
+boot_group = 0
+executable = true
+
+[[vm]]
+name = "guest1"
+kind = "stub"
+vcpus = 1
+pcpu = 2
+safety = false
+ram_base = 0x68000000
+ram_size = 0x00800000
+image = "guest-stub"
+staging_max_len = 0x00006000
+entry_offset = 0
+load_offset = 0
+uart_base = 0x0a002000
+uart_irq = 34
+descriptor_base = 0x68006000
+boot_group = 0
+executable = true
+
+[[vm]]
+name = "guest2"
+kind = "stub"
+vcpus = 1
+pcpu = 3
+safety = false
+ram_base = 0x70000000
+ram_size = 0x00800000
+image = "guest-stub"
+staging_max_len = 0x00006000
+entry_offset = 0
+load_offset = 0
+uart_base = 0x0a003000
+uart_irq = 39
+descriptor_base = 0x70006000
+boot_group = 0
+executable = true
+
+[[irq]]
+intid = 32
+vm = "primacy"
+vcpu = 0
+
+[[boot_group]]
+id = 0
+members = ["primacy", "service", "guest1", "guest2"]

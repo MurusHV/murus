@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Build script for `murus-hv-core`.
 //!
-//! This script performs the Ferrocene probe (see doc/ferrocene-certified-subset.md
+//! This script performs the Ferrocene probe (see https://github.com/MurusHV/docs/blob/develop/murus-archive/design/ferrocene-certified-subset.md
 //! §7): it tries to compile a snippet using the `ferrocene::unvalidated` lint and,
 //! on success, emits `cargo:rustc-cfg=ferrocene` so that every crate can opt into
 //! `#![cfg_attr(ferrocene, deny(warnings))]` and

@@ -1,162 +1,170 @@
 <!-- SPDX-FileCopyrightText: 2026 Murus contributors -->
 <!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # Murus
 
-Murus 是一个面向车载 ARM 平台的 **Type-1（裸机、EL2 常驻）Hypervisor**，采用**静态分区分离内核**路线，以 Rust `no_std` 实现，许可证 [Apache-2.0](./LICENSE)。
+**Murus 是一个用 Rust 编写的车载 Type-1 Hypervisor**，运行在 ARMv8-A 的 EL2。它把一颗 SoC 的 CPU 核、内存、中断和设备访问静态划分给多个虚拟机（VM），让安全关键域和通用域在同一颗芯片上共存，同时保留清晰的隔离边界和可追溯的证据。
 
-本仓库当前处于 **Phase 0**：在 QEMU（aarch64 `virt` 机型）上验证「EL2 启动 + 静态分区双 VM + 最小虚拟化核心」这条最小架构链路的可行性，**不实现设备虚拟化**。长期目标是 certification-ready 的开源项目（对齐 [Ferrocene](https://ferrocene.dev/) 认证子集，见 [`doc/ferrocene-certified-subset.md`](./doc/ferrocene-certified-subset.md)）。
+当前代码完成 **Phase 1（QEMU 4-VM 参考形态，M1–M5）**、2026-12-22 重构批次 1–7 与 **Phase 1.5 的 4-VM 独立系统镜像（ADR-019 / M6–M9）**；真板平台、真实安全岛与车规认证属于 Phase 2。当前交付是 **QEMU 参考实现**，不是可装车的车机产品。
 
-版本号以 `Cargo.toml` 的 `[workspace.package] version` 与 git tag 为准；`main` 只接收 `release/*` 与 `hotfix/*` 的合并，日常开发在 `develop`（流程见 [`CONTRIBUTING.md`](./CONTRIBUTING.md)）。
+本文件是项目入口：先说明 Murus 是什么、为什么做、怎么工作，再给出最小运行路径。使用细节见 [`doc/user/`](./doc/user/)，完整文档地图见 [`doc/README.md`](./doc/README.md)。
 
-## 架构一句话图
+## Murus 是什么
 
+Hypervisor（虚拟机监控器）是运行在硬件和客户机操作系统之间的隔离层。**Type-1** 指它直接运行在处理器虚拟化扩展上，不需要先启动一个宿主操作系统。在 ARM 上，Murus 运行于 EL2，客户机的内核运行在 EL1。
+
+对不熟悉虚拟化的读者，可以把它理解为一块 SoC 上的“隔断”：每个 VM 在独立的 CPU 时间、内存和中断环境中运行，任何跨 VM 的内存访问、设备访问或中断投递都必须经过 hypervisor 显式放行。
+
+Murus 当前提供：
+
+- **静态分区**：每个 vCPU 绑定到指定物理核（pCPU），需要多个 vCPU 的通用 VM 使用固定时间预算的 TDM；
+- **硬件隔离**：stage-2 页表隔离内存，SMMU 约束外设 DMA，vGIC/vTimer 管理虚拟中断和定时器；
+- **设备共享**：guest 使用 virtio 前端，服务 VM 提供后端，设备通知经 hypervisor 转发；
+- **独立系统镜像**：4 个 VM 各自使用独立构建/包装的镜像，经静态 staging 区装载并由 EL2 启动期校验；hypervisor ELF 不再内嵌 guest 镜像；
+- **认证就绪的工程方式**：声明式配置、构建期校验、需求与测试的双向追踪、故障注入和可追溯证据；
+- **QEMU 参考形态**：4 个 VM 的完整组合，用于验证产品形态的代码路径与组合不退化。
+
+## 为什么需要 Murus
+
+现代汽车电子正在从“多个物理 ECU 盒子”走向“一颗 SoC 承载多个域”。智驾、座舱和基础服务共享 CPU、内存、网络与存储，但安全关键功能仍然要求：**通用域的崩溃、越界访问或错误 DMA，不能延迟、阻塞或破坏安全域**。这种免干扰（freedom from interference）不能只靠软件约定，需要硬件隔离、hypervisor 强制执行，以及一套能被人和工具检查的论证。
+
+Murus 的设计判断是：
+
+- **静态分区优先于通用调度**：固定 pCPU 绑定和固定 TDM 预算牺牲了部分灵活性，换取可预测性和更小的认证论证面；项目明确不做动态调度、超分（overcommit）、live migration 和多核负载均衡；
+- **内存安全前置**：hypervisor 核心用 Rust `no_std` 编写，`unsafe` 被限制在明确的架构/平台边界，工具链按 Ferrocene 基线约束，目标是把一部分安全证据从“事后测试”前移到编译期；
+- **证据与代码同等重要**：需求编号进入模块和测试，测试可生成追踪矩阵，故障注入、平台边界检查和 unsafe 清单都进入门禁；认证准备不是交付后再补的材料；
+- **接口跟随行业收敛**：设备模型以 virtio 和 SOAFEE/GENIVI 的 AVP（Automotive Virtual Platform Specification）接口为合同，平台差异隔离在 `platform-*` crate，不进入 hypervisor 核心策略；
+- **QEMU 先行**：先在 QEMU virt 上固化机制、场景和证据，再走向真板；这条路线避免把“能启动”误当成“已证明隔离”。
+
+## Murus 怎么工作
+
+Murus 的核心思路是**配置先行，EL2 执行**：
+
+1. **构建期**：`murus-config` 解析声明式 TOML，检查 VM 的 CPU 绑定、内存区间、staging 镜像区间、TDM 预算、设备与中断配置；通过校验后，把配置编译进 hypervisor。各 VM 镜像在构建期包装为 MURU 格式，由 QEMU 加载器（真板由引导器）预置到静态配置的 staging 区；hypervisor ELF 不再内嵌 guest 镜像。
+2. **启动期**：Murus 从 EL2 启动，先校验全部 VM（含 shim）的 staging 镜像，再按配置建立 VM、stage-2 页表和 vGIC/vTimer 状态，把各 vCPU 绑定到 pCPU，然后进入客户机；校验失败整机拒绝启动。冷启动、PSCI `CPU_ON` 二次拉起、`reset_vm` 重建与 SMMU 锁定后的现场装载共用同一套镜像校验/装载 helper（冷启动、重置与 SMMU 路径校验并拷贝；CPU_ON 只重新校验，不覆盖运行中的 VM 内存）。
+3. **运行期**：客户机处理自己的业务；只有发生异常陷入、中断、VM 切换、设备通知或跨 VM 访问时，才进入 EL2。越界内存访问、未授权 MMIO 和错误 DMA 会在这里变成可观测的 fault，而不是影响其他 VM 的任意行为。
+
+当前的 4-VM 参考配置如下（`qemu-4vm` / `qemu-4vm-full`；全 stub 冒烟与含 Linux 占位 guest 的产品形态场景共用这个角色划分）：
+
+| VM | 角色（验证占位） | vCPU / pCPU | 说明 |
+| --- | --- | --- | --- |
+| `primacy` | 安全关键域 | 1 / pCPU0 独占 | stub；安全目标是 ASIL-D，当前不是认证状态 |
+| `service` | 服务域、设备后端 | 1 / pCPU1 独占 | Linux；提供 virtio/SMMU 后端与审计通路 |
+| `guest1` | 通用负载（智驾占位） | 1 / pCPU2 独占 | Linux（产品形态场景） |
+| `guest2` | 通用负载（座舱占位） | 2 / pCPU3 TDM | Linux；2 个 vCPU 静态分时 |
+
+表中的“智驾/座舱”只是当前验证形态的占位映射，不是 Murus 对车载 OS 或产品形态的选型。`qemu-4vm-full` 是启用了 TDM、IPC、virtio、SMMU/PCIe 与 console 的产品形态累积参考场景；单功能配置用于定位和回归分解。
+
+含 Linux 的配置按 VM 角色选择独立镜像：`service`/`guest1`/`guest2`
+分别使用 `service-linux.img`/`guest1-linux.img`/`guest2-linux.img`，
+`primacy` 在 10 份配置中是 `primacy-stub.img`；`qemu-4vm-irq` 的
+primacy 需要运行 Linux IRQ 自测，使用 `guest1-linux.img`。
+`qemu-4vm.toml` 保持 4 个 stub，使用构建生成的 `guest-stub.mimg`。
+
+### 仓库结构
+
+| 路径 | 内容 |
+| --- | --- |
+| `crates/hv-core` | 平台无关的 hypervisor 核心：VM 与调度、stage-2、vGIC/vTimer、IPC、SMMU 状态机等 |
+| `crates/platform-qemu-virt` | QEMU virt 平台适配与 `qemu-4vm*.toml` 参考配置 |
+| `crates/config-tool` | 构建期 TOML 解析、校验与代码生成（`murus-config`） |
+| `crates/guest-stub`、`crates/smmu-shim` | 免工件冒烟用的 guest 桩；服务 VM 的 SMMU 初始化 shim |
+| `doc/user/`、`tools/`、`scenarios.json` | 用户文档、场景测试与门禁工具、场景真值 |
+
+## 怎么运行 Murus
+
+### 前置
+
+- **主机**：Linux 或 macOS；本机开发环境实测 QEMU 11.1.3，CI 固定并断言 10.2.1。
+- **Rust**：`rust-toolchain.toml` 固定 1.99.1（Ferrocene 基线），`cargo` 在 `~/.cargo/bin`。
+- **基础工具**：Python 3、GNU make、QEMU（`qemu-system-aarch64`）。
+- **clang**：`guest-stub` / `smmu-shim` 的 EL1 入口汇编要求 clang 兼容汇编器；仅装普通 GCC `cc` 不够。
+- **Linux guest 场景**：与 `murus` 同级检出 `guests` 和 `service-vm`，并在工作区根执行一次 `guests/scripts/build-all.sh`（脚本不依赖当前目录，也可在 `murus/` 下调用）；该命令生成 `../tarball/artifacts/` 与 `SHA256SUMS`（构建产物，不提交 Git）。musl 交叉工具链与 guest 工件构建链见 [toolchain-setup.md](https://github.com/MurusHV/docs/blob/develop/murus-archive/design/toolchain-setup.md)。
+- **故障注入场景**：另需 aarch64 gdb（CI 使用 `gdb-multiarch`）。
+
+### 最短路径：先确认 hypervisor 能启动
+
+以下命令都在 `murus/` 下执行。`qemu-4vm-smoke` 不需要 guest 工件：
+
+```sh
+make help                                  # 从 scenarios.json 列出场景与判据
+make test SCENARIO=qemu-4vm-smoke          # 4 VM 全 stub 冒烟，期望 TEST PASS
 ```
-+-------------------------------------------------------------+
-|  guest-stub (EL1)          guest-stub (EL1)                 |
-|  VM0 @ 0x50000000          VM1 @ 0x60000000                 |
-|  （各自独立分区 + 计数器）   （各自独立分区 + 计数器）          |
-+-------------------------------------------------------------+
-        ^  ERET 进入             ^  ERET 进入
-        |  hvc / 定时器中断陷入   |  hvc / 定时器中断陷入
-+-------------------------------------------------------------+
-|  murus-hv-core（架构层，板级无关）                            |
-|    入口、stage-2 页表构建器、VM 抽象、EL1 上下文切换、调度、    |
-|    IPC 布局、Platform trait                                  |
-+-------------------------------------------------------------+
-|  murus-platform-qemu-virt（平台层，QEMU virt 板级）           |
-|    PL011、GICv3（物理侧）、EL2 物理定时器、内存布局常量        |
-+-------------------------------------------------------------+
-|  QEMU virt (aarch64, EL2, GICv3, PL011)                     |
-+-------------------------------------------------------------+
+
+`make help` 才是可执行场景的单一真值；`make test` 会在失败时打印日志尾部，日志在 `target/test-<scenario>-logs/`。
+
+### 完整产品形态：构建 guest 工件后验证组合
+
+```sh
+# 在工作区根（与 murus/ 同级）执行一次；也可在 murus/ 下调用 ../guests/scripts/build-all.sh
+guests/scripts/build-all.sh
+
+# 回到 murus/
+make test SCENARIO=qemu-4vm-full          # TDM + IPC + virtio + SMMU/PCIe + console
 ```
 
-crate 边界原则：`murus-hv-core` **不包含任何 MMIO 地址与平台寄存器细节**，板级信息全部由 `murus-platform-qemu-virt` 通过 `Platform` trait 注入。
+`make build` 只交叉编译 hypervisor，不构建 guest 工件；`make run` / `make test SCENARIO=<scenario>` 也不会自动重建 guest 工件。需要 Linux guest 的场景必须先把 `tarball/artifacts/` 准备好。
 
-## 构建与运行
+### 交互 console
 
-> 前置：`cargo`/`rustc` 位于 `~/.cargo/bin`（见 [`doc/toolchain-setup.md`](./doc/toolchain-setup.md)）；QEMU 位于 `~/.local/qemu/bin/qemu-system-aarch64`（或 PATH 上）。Makefile 已按绝对路径探测，无需手动改 PATH。
+`qemu-4vm-console` 也需要 guest 工件。先在一个终端启动：
+
+```sh
+make run SCENARIO=qemu-4vm-console
+```
+
+再开一个终端连接 console。`stty raw -echo` 关闭本终端的行缓冲、回显和信号处理，避免 escape 前缀或控制字符被本地终端吞掉；`stty opost onlcr` 单独恢复输出侧的 CR/LF 转换，使只发送 LF 的输出（如 primacy 裸机 stub 的心跳）也能回到行首，macOS 上尤其需要；`nc` 结束后用 `stty sane` 恢复终端：
+
+```sh
+stty raw -echo; stty opost onlcr; nc 127.0.0.1 4444; stty sane
+```
+
+端口默认是 4444，可用 `CONSOLE_PORT` 覆盖（例如 `CONSOLE_PORT=5555 make run SCENARIO=qemu-4vm-console`，连接时也改用 5555）。运行 QEMU 的第一个终端同时是 QEMU monitor，输入 `quit` 退出 QEMU；退出连接后若第二个终端仍处于 raw 模式，可在其中手动执行 `stty sane`。console 焦点、escape 前缀和日志开关见 [`doc/user/console.md`](./doc/user/console.md)。
+
+### 其他常用命令
 
 | 命令 | 作用 |
 | --- | --- |
-| `make build` | 构建 hypervisor（`aarch64-unknown-none`，release） |
-| `make run` | QEMU 交互运行：打印 EL2 banner + 双 VM 调度行，Ctrl-A 后按 `x` 退出 |
-| `make test` | 主机侧单元测试（`cargo test -p murus-hv-core`） |
-| `make debug` | QEMU 挂起并启动 GDB stub（`localhost:1234`） |
-| `make test-run` | 确定性运行：切换 12 次后 semihosting 退出并输出 `TEST PASS`（CI 用） |
-| `make test-inject` | 故障注入回归：用 gdb 破坏 VM0 的计数器基址，断言 stage-2 fault 被隔离并输出 `TEST FAIL (vm halted = 0x1, …)`、QEMU 以 guest 退出码 4 结束（需 aarch64 版 gdb，自动探测或 `GDB=/path/to/gdb` 指定） |
-| `make clean` | 清理构建产物 |
+| `make check` | 主机门禁：fmt、clippy、单测、doctest、场景元数据、追溯、平台边界、FP/unsafe 等；不启动 QEMU，也不构建 guest 工件 |
+| `make test` | 只跑主机单元测试（`murus-hv-core` 与 `murus-config`） |
+| `make build` | 交叉编译 release hypervisor（`aarch64-unknown-none`） |
+| `make debug SCENARIO=<scenario>` | 以 gdb stub 暂停启动 QEMU（需要 aarch64 gdb） |
+| `make clean` | 删除 Cargo 构建输出，不删除 `tarball/artifacts/` |
 
-`make run` 的预期输出（计数器与 CNTPCT 数值随运行时刻变化）：
+`make check` 在缺少 `cargo-deny`、`cargo-geiger` 或 `reuse` 时会打印 `SKIP`；PR 前以 CI 或安装工具后的完整结果为准。每个命令的构建范围、连接方式、日志和失败后下一步，见 [`doc/user/quickstart.md`](./doc/user/quickstart.md)。
 
-```
-[Murus] Type-1 hypervisor booting (Phase 0)
-[Murus] running at EL2 on aarch64
-[Murus] entering VM0 (timer-driven preemption every 1ms)
-[hypercall] vm0 LOG 0x50001000
-[switch 1] vm=0 counter=461088 cntpct=0x23258f reload=0x0..0x0
-[hypercall] vm1 LOG 0x60001000
-[switch 2] vm=1 counter=397404 cntpct=0x25f4a2 reload=0x25f1d8..0x25f1df
-...
-```
+## 当前状态
 
-`[switch N]` 行字段：`vm`（刚被切出的 VM）、`counter`（该 VM 计数器读数）、`cntpct`（切换时刻 `CNTPCT_EL0`）、`reload`（上一次切换时 `CNTHP_CVAL_EL2` 重装前后的物理计数器读数，`before..after`）。`make run` **不会**打印 `TEST PASS` 也不会自行退出；`TEST PASS` 只出现在 `make test-run` 的确定性运行里（12 次切换后 semihosting `SYS_EXIT(0)`）。
+- Phase 1（M1–M5）已完成：QEMU 4-VM 参考形态可运行；2026-12-22 重构的批次 1–7 已完成，覆盖 SMMU、IPC 多端点、console/单 UART、CI 与文档收口、中断准入（INV-7）、故障遏制（INV-9）、复位一致性（INV-10）和外部单 VM 重启接口（ADR-018）。
+- Phase 1.5（M6–M9，2026-12-31 收口）已完成：4 个 VM 各自独立的角色镜像（`primacy-stub.img`/`service-linux.img`/`guest1-linux.img`/`guest2-linux.img`）经静态 staging 区装载，hypervisor ELF 由 12,781,480 字节降至 290,328 字节（约 97.73%）；冷启动、PSCI `CPU_ON`、`reset_vm` 与 SMMU 锁定后装载共用镜像校验/装载 helper；11 份含 Linux 配置已切到角色镜像，22 个 QEMU 场景通过（含 staging 缺陷拒绝、重载拒绝与 staging 不映射证据）。真板引导器/保留内存/安全启动链与真板实测数字保持「真板待验」。
+- 目前可验证的能力包括：4-VM 启动与切换、5 vCPU / 4 pCPU 的固定 TDM、stage-2 故障隔离、SMMU/PCIe、virtio blk/net/serial、6 条 IPC 通道、双 UART 与单 UART console、故障注入与单 VM 重启、4 个 VM 各自独立的角色镜像与 staging 校验/重载证据。
+- CI 有两个逻辑 job：`build-and-test`（所有 PR/push/手动/nightly，运行主机门禁与免工件场景）和 `qemu-guest-scenarios`（push `develop`/nightly/手动，构建一次 guest 工件后运行全部需工件场景）。
+- Phase 2 仍待完成：真板平台（含 RK3588S 目标）、真实安全岛传输/认证、安全手册与证据包、自动恢复策略。登记见 [`phase2-preflight.md`](https://github.com/MurusHV/docs/blob/develop/murus-archive/design/phase2-preflight.md)。
 
-## 质量门禁
+## 范围与限制
 
-CI（[`.github/workflows/ci.yml`](./.github/workflows/ci.yml)）与本机命令一一对应，全部通过才允许合并：
+- 当前是 **QEMU 验证/预览形态**，不是可量产或可装车的产品；QEMU 上的结果只说明机制与组合关系，不等同于真板实时性结论。
+- 除明确的 Linux guest 场景外，guest 内容是占位镜像；角色到车载业务位的映射只是验证占位，不代表 OS/显示栈选型。
+- ASIL-D 是安全目标，不是认证状态；安全 VM 的 OS 和显示栈由集成方选择，属于 Murus 范围之外。
+- Murus 只做静态分区和固定 TDM，不做动态调度、overcommit、live migration、多核负载均衡或 x86；这是项目定位，不是待补功能。
+- 工具链当前按 Ferrocene 基线约束，但“可认证/认证就绪”不等于已经取得任何车规证书；真板工作、SMMU 真板攻击面、真实用户态集成和认证证据包的最终状态属于 Phase 2。
 
-| 门禁 | 命令 | 判据 |
-| --- | --- | --- |
-| 构建 | `make build` | 交叉编译零警告（`missing_docs` 由 workspace lints 强制） |
-| 单元测试 | `cargo test -p murus-hv-core` | 24 项通过（stage-2 构建器、调度、布局、IPC 等纯函数） |
-| doctest | `cargo test --doc --workspace` | 19 项示例全部通过 |
-| Clippy（交叉） | `cargo clippy --target aarch64-unknown-none --workspace --lib --bins -- -D warnings` | rc=0 |
-| Clippy（主机） | `cargo clippy -p murus-hv-core --all-targets -- -D warnings` | rc=0 |
-| FP/SIMD 静态审计 | `tools/fp-audit.sh` | 可执行段 0 条 FP/SIMD/SVE，rc=0 |
-| 集成测试 | `make test-run` | `TEST PASS (switches = 12)`，QEMU 退出码 0 |
-| 故障注入回归 | `make test-inject` | `guest fault` + `TEST FAIL (vm halted = 0x1…)`，QEMU 退出码 4 |
-| 许可证/依赖策略 | `cargo deny check`（[`deny.toml`](./deny.toml)） | advisories/bans/licenses/sources 全 ok |
-| unsafe 落点清单 | `python3 tools/unsafe_check.py` | 源码扫描落点与 [`tools/unsafe-inventory.tsv`](./tools/unsafe-inventory.tsv) 集合相等（当前 61 处） |
-| unsafe 圈禁 | `cargo geiger --manifest-path "$PWD/crates/guest-stub/Cargo.toml" --output-format Json` | 递归取全部 `forbids_unsafe` 均为 `true` |
-| 许可合规 | `python3 -m reuse lint` | 全部文件带 SPDX 头与版权信息，rc=0 |
+## 文档地图
 
-E1 文档覆盖口径（`grep` 计数与本机等价复现命令）见 [`doc/requirements.md`](./doc/requirements.md) §6。
+- **使用者**：
+  - [`doc/user/quickstart.md`](./doc/user/quickstart.md)：命令语义、构建范围、前置、运行连接、期望输出、日志位置和失败后的下一步；
+  - [`doc/user/scenarios.md`](./doc/user/scenarios.md)：全部场景、配置、工件依赖与断言；
+  - [`doc/user/console.md`](./doc/user/console.md)：UART、console 焦点、escape 与退出；
+  - [`doc/user/troubleshooting.md`](./doc/user/troubleshooting.md)：常见失败与定位。
+- **开发与贡献**：
+  - [`CONTRIBUTING.md`](./CONTRIBUTING.md)：分支模型、提交约定、门禁与 CI 的对应关系；
+  - [`NOTES.md`](./NOTES.md)：架构要点与 Phase 1 实测记录（含历史细节）；
+  - [`CHANGELOG.md`](./CHANGELOG.md)：版本、命令/配置改名与迁移对照；
+  - [工具链与 guest 工件构建链](https://github.com/MurusHV/docs/blob/develop/murus-archive/design/toolchain-setup.md)。
+- **设计与认证证据**：设计、需求、认证证据、审计、调研、阶段提示词与重构交接包已迁往 docs 仓库 `murus-archive/`，索引见 [`murus-archive/README.md`](https://github.com/MurusHV/docs/blob/develop/murus-archive/README.md)。
 
-## 静态审计：fp-audit
+## 许可与作者
 
-hypervisor 运行在 EL2，只要自身**一条 FP/SIMD 指令都不执行**，客户机浮点上下文（V0–V31、FPCR、FPSR）在「陷入 EL2 → 返回客户机」期间天然保持，无需在 trap 路径上保存/恢复。`tools/fp-audit.sh` 反汇编最终 ELF 的**可执行段**，保证 0 条 FP/SIMD/SVE 指令（退出码 0）：
+Murus 主仓的代码与文档以 Apache-2.0 发布，见 [`LICENSE`](./LICENSE)。
 
-```sh
-tools/fp-audit.sh        # 自动扫描 target/ 下的 aarch64 ELF
-tools/fp-audit.sh -v path/to/kernel.elf
-```
-
-## 目录结构
-
-```
-Cargo.toml             # Cargo workspace（resolver = "2"，版本与 lints 单源）
-Cargo.lock             # 仅含本 workspace 的 3 个 crate（零第三方依赖）
-CHANGELOG.md           # 按版本归档的变更记录
-Makefile               # build/run/test/debug/test-run/test-inject/clean
-rust-toolchain.toml    # 锁定 rustc 1.99.1（对齐 Ferrocene 26.11）
-.cargo/config.toml     # 交叉目标 rustflags（static relocation）
-LICENSE                # 符号链接 → LICENSES/Apache-2.0.txt
-LICENSES/              # REUSE 许可全文
-NOTICE                 # 版权与第三方声明
-REUSE.toml             # REUSE 注解（Cargo.lock 等生成文件）
-deny.toml              # cargo-deny 策略（许可证白名单、advisory 策略）
-.github/workflows/     # CI（构建、测试、门禁、审计）
-crates/
-  hv-core/             # 架构层：入口、stage-2、VM、上下文切换、调度、IPC、Platform trait
-  platform-qemu-virt/  # 平台层：PL011、GICv3、EL2 定时器、内存布局常量；产出最终镜像
-  guest-stub/          # 嵌入的 EL1 bare-metal stub（entry.s 汇编 + Rust panic 占位）
-doc/                   # 设计、需求、决策、认证与调研文档（见下节）
-tools/
-  fp-audit.sh              # FP/SIMD 反汇编硬门禁
-  ferrocene-check.sh       # Ferrocene 订阅者自检脚本（非本项目 CI 硬性验收）
-  inject-stage2-fault.sh   # 故障注入回归（gdb 破坏 guest 计数器基址）
-  ram_mib.sh               # 从 RAM_SIZE_MIB 派生 QEMU -m 值（单一真值）
-  unsafe_sites.py          # unsafe 落点扫描探针（--sites / --density）
-  unsafe-inventory.tsv     # unsafe 落点清单（分类 + 论证指针）
-  unsafe_check.py          # 探针与清单的集合相等校验（CI 硬门）
-```
-
-## Phase 0 范围声明
-
-**已实现：**
-
-* EL2 启动入口（`CurrentEL` 自检，非 EL2 打印错误并以退出码 2 停机）+ BSS 清零 + 栈初始化；
-* stage-2 页表（4KB 颗粒、32 位 IPA、2 级 walk、2MB block 恒等映射，构建器为可主机侧单元测试的纯函数；`MemAttr[3:0]` 按 Arm DDI 0487 Table D8-96 直接编码，RAM 用 Normal WB）；
-* 静态分区双 VM（VM0 @ 0x50000000 / VM1 @ 0x60000000，各 256MB；分区内偏移：代码 `+0x0`、计数器 `+0x1000`、共享 IPC 区 `+0x2000`、EL1 栈顶 `+0x8000`），guest 二进制 `include_bytes!` 嵌入并在启动时加载；
-* EL1 guest 上下文保存/恢复（`ERET` 进入 guest，`hvc` 主动陷入）；
-* 最小 GICv3（物理侧，仅 CPU0）+ EL2 物理定时器 `CNTHP`（PPI 26）驱动 1ms 时间片轮转，每次切换都重装绝对到期时间（`CNTHP_CVAL_EL2`）；
-* 固定轮转调度 + 每次切换打印 `[switch N] vm=… counter=… cntpct=… reload=…`；
-* hypercall：`hvc #0` 主动让出、`hvc #1` 日志；未知立即数返回错误值而不终止整机；
-* 故障隔离：guest 触发同步异常时按分区终止该 VM 并继续调度（`TEST FAIL` + 退出码 4；全部 VM 终止时退出码 5），并提供 `make test-inject` 回归用例；
-* 共享内存 IPC 桩（环形缓冲 + 读写索引的常量布局，未实现协议）；
-* PL011 轮询串口、semihosting `SYS_EXIT` 确定性退出、`TEST PASS`；
-* 工程质量门禁：workspace 级 `missing_docs`、clippy（交叉/主机）、doctest、FP/SIMD 静态审计、`cargo deny`、REUSE 合规、unsafe 落点清单集合相等。
-
-**明确不做（Phase 0 非目标）：**
-
-virtio 设备与后端、SMMU/IOMMU、多核 SMP、真板移植、动态分配器（`alloc`）、声明式配置格式与验证器、自动化需求追踪矩阵工具、Linux guest、**vGIC / vTimer（guest 虚拟中断投递，移到 Phase 1）**、GICv4 特性、性能基准套件。
-
-## 文档
-
-* 变更记录（按版本归档） → [`CHANGELOG.md`](./CHANGELOG.md)
-* 需求编号规范、doc-comment 模板、需求状态机与变更管理约定、E1 覆盖表 → [`doc/requirements.md`](./doc/requirements.md)
-* AoU（环境/硬件假设）清单 → [`doc/aou-assumptions.md`](./doc/aou-assumptions.md)
-* 架构决策记录（ADR） → [`doc/architecture-decisions.md`](./doc/architecture-decisions.md)
-* 项目愿景与路线图 → [`doc/project-vision.md`](./doc/project-vision.md)
-* Ferrocene 认证子集 → [`doc/ferrocene-certified-subset.md`](./doc/ferrocene-certified-subset.md)
-* 工具链安装与版本锁定记录 → [`doc/toolchain-setup.md`](./doc/toolchain-setup.md)
-* 开发过程记录（QEMU 参数结论、EL2 自检结果、GICv3 要点、Phase 1 待修问题） → [`NOTES.md`](./NOTES.md)
-* Phase 0 任务提示词 → [`doc/prompt-phase0.md`](./doc/prompt-phase0.md)
-* 背景调研：车机 Hypervisor 的 Rust 实现取舍 → [`doc/车机Hypervisor调研-Rust实现.md`](./doc/车机Hypervisor调研-Rust实现.md)
-* 背景调研：车载 Hypervisor 生态为何分散 → [`doc/hypervisor-ecosystem-fragmentation.md`](./doc/hypervisor-ecosystem-fragmentation.md)
-* 背景调研：车载功能安全认证的成本与商业现实 → [`doc/functional-safety-certification.md`](./doc/functional-safety-certification.md)
-* 历史文档：文档核查报告（2026-11-24） → [`doc/核查报告-2026-11-24.md`](./doc/核查报告-2026-11-24.md)；调研写作提示词 → [`doc/prompt.md`](./doc/prompt.md)
-
-## 贡献
-
-见 [`CONTRIBUTING.md`](./CONTRIBUTING.md)。分支模型采用 git-flow（`main` + `develop` + `feature/release/hotfix`），详见同文件。
+Murus contributors：Aningsk、DeepSeek

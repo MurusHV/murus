@@ -37,9 +37,21 @@ feature/*         ●──────●
 
 ### 当前状态
 
-* 已发布：`v0.1.0`（Phase 0 初始骨架）、`v0.2.0`（Phase 0 收口）、`v0.2.1`（CI 修复）。
+* 已发布：`v0.1.0`（Phase 0 初始骨架）、`v0.2.0`（Phase 0 收口）、`v0.2.1`（CI 修复）、`v0.3.0`（Phase 1 / 1.5 集成发布）。
 * 版本号记录在 `Cargo.toml` 的 `[workspace.package] version`；发布时在 `release/<semver>` 上递增，并在 `main` 的发布合并提交上打 `v<semver>` tag。
 * 日常开发在 `develop`；`main` 只承载 release/hotfix 合并提交并打 tag。
+
+### 配套仓库的分支治理（2027-01-02）
+
+`murus` 使用本文件的完整 git-flow；配套仓库按发布职责采用以下规则：
+
+| 仓库 | 长期分支 | 规则 |
+| --- | --- | --- |
+| `guests`、`service-vm`、`manifest` | `develop`、`main` | 跟随 Murus 的发布节奏。首次稳定发布可直接由 `develop` 当前提交建立/快进 `main`（共享历史，不使用空根提交）；后续按本文件 release/hotfix 流程合并并打 `v<semver>` tag。 |
+| `docs` | `develop`、`main` | 日常提交在 `develop`；`main` 只能通过 `git merge --ff-only develop` 跟随，不做 `release/*`、`hotfix/*`，也不单独要求版本 tag。 |
+| `review` | `main` | 评审交付只需 `main`，不设 `develop`；快照用 `review-YYYYMMDD-roundN` tag 固化。 |
+
+2027-01-02 的 `v0.3.0` 发布是 `guests`、`service-vm`、`manifest` 首次建立 `main`。仓库清单与检出方式见 [`manifest/README.md`](https://github.com/MurusHV/manifest)：`review` 为 `notdefault`，`docs` 保留在默认组；`repo init -b main`/`-b develop` 分别检出各仓库的对应长期分支。
 
 ## 提交约定
 
@@ -52,25 +64,29 @@ feature/*         ●──────●
 * `unsafe` 圈禁于 `arch`/`platform` 模块，开启 `#![deny(unsafe_op_in_unsafe_fn)]`；禁止 `#![allow(unsafe_op_in_unsafe_fn)]` 之类豁免。
 * `no_std` + 禁用 `alloc` + `panic = "abort"`；panic handler = 记录状态 + 安全停机。
 * 每个 crate 根放置 `#![cfg_attr(ferrocene, deny(warnings))]` 与 `#![cfg_attr(ferrocene, deny(ferrocene::unvalidated))]`，并配同名 `build.rs` 探测 `ferrocene` cfg。
-* 需求编号 = 模块路径（编译器保证唯一），doc-comment 必须含行为描述、示例（doctest）、unsafe 时的安全说明、panic 说明——完整规范见 [`doc/requirements.md`](./doc/requirements.md)。
+* 需求编号 = 模块路径（编译器保证唯一），doc-comment 必须含行为描述、示例（doctest）、unsafe 时的安全说明、panic 说明——完整规范见 [`murus-archive/design/requirements.md`](https://github.com/MurusHV/docs/blob/develop/murus-archive/design/requirements.md)。
 
 ## 提交前自检清单
 
 与 CI（[`.github/workflows/ci.yml`](./.github/workflows/ci.yml)）逐项对应：
 
+- **`build-and-test`**（PR、push、手动、nightly）：运行 `make check`、`python3 tools/check-rename.py`、免工件场景 `qemu-4vm-smoke` / `qemu-4vm-stage2-fault` / `qemu-4vm-nested-el2-fault`，随后安装并执行 `cargo deny`、`cargo geiger`（unsafe 门禁与清单集合相等）、REUSE 6.3.0 lint。**不** checkout sibling 仓库、不构建 guest 工件。
+- **`qemu-guest-scenarios`**（仅 push `develop`、nightly、手动）：一次检出 `murus`/`guests`/`service-vm`，一次安装共享工具链（composite action `.github/actions/setup`），只运行一次 `guests/scripts/build-all.sh` 生成 `tarball/artifacts`（含 `SHA256SUMS`），随后经 `make test` 的 `SCENARIO=<name>` 入口运行全部需工件场景：`qemu-4vm-ipc`、`qemu-4vm-virtio`、`qemu-4vm-irq`、`qemu-4vm-service-fault-isolation`、`qemu-4vm-smmu-pcie`、`qemu-4vm-smmu-audit-reject`、`qemu-4vm-tdm`、`qemu-4vm-tdm-smp`、`qemu-4vm-tdm-budget`、`qemu-4vm-tdm-deterministic`、`qemu-4vm-full`，以及 `qemu-4vm-console`/`qemu-4vm-single-uart` 的默认与非默认 escape 用例。新增场景须同步接入此 job 与 `scenarios.json`。
+
+本地等价命令：
+
 ```sh
-make build                    # 交叉编译零警告（missing_docs 由 workspace lints 强制）
-cargo test -p murus-hv-core   # 主机侧单元测试
-cargo test --doc --workspace  # doctest
-cargo clippy --target aarch64-unknown-none --workspace --lib --bins -- -D warnings
-cargo clippy -p murus-hv-core --all-targets -- -D warnings
-tools/fp-audit.sh             # FP/SIMD 门禁（退出码 0）
-make test-run                 # 集成测试：退出码 0 + TEST PASS
-make test-inject              # 故障注入回归：退出码 4 + TEST FAIL（需 aarch64 版 gdb）
-cargo deny check              # 许可证 / advisory 策略
-python3 tools/unsafe_check.py # unsafe 落点清单集合相等
-python3 -m reuse lint         # SPDX / 版权合规
+make check                                 # fmt/clippy/host 单测/doctest/追溯/边界/fp-audit/unsafe/check-rename 等
+make build                                 # 交叉编译零警告
+make test                                  # 主机单元测试（murus-hv-core + murus-config）
+make test SCENARIO=qemu-4vm-smoke           # 确定性免工件场景
+make test SCENARIO=qemu-4vm-stage2-fault    # 故障注入（需 aarch64 gdb），退出码按场景判据
+make test SCENARIO=qemu-4vm-nested-el2-fault
+guests/scripts/build-all.sh                 # 需工件场景前在工作区根执行一次
+make test SCENARIO=qemu-4vm-ipc             # 需工件场景（其他见 doc/user/scenarios.md）
 ```
+
+`make check` 在缺少 `cargo-deny`/`cargo-geiger`/`reuse` 时打印 `SKIP`；PR 前以 CI 结果或安装后本地复跑为准。文档命令由 `tools/check-docs-commands.py` 校验，场景真值/旧名/CI 结构/文档覆盖由 `tools/check-rename.py` 校验，二者都在 `make check` 与 CI 中执行。
 
 ## 发布流程（git-flow）
 

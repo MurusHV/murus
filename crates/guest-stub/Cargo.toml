@@ -16,5 +16,8 @@ workspace = true
 [[bin]]
 name = "guest-stub"
 path = "src/main.rs"
+# The stub is `#![no_std]` with its own panic handler and EL1 assembly entry;
+# it cannot be built as a host test harness.
+test = false
 
 [dependencies]

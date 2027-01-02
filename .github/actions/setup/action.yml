@@ -1,0 +1,44 @@
+# SPDX-FileCopyrightText: 2026 Murus contributors
+# SPDX-License-Identifier: Apache-2.0
+name: Setup Murus host
+description: Shared Rust/QEMU/guest-toolchain setup for both CI jobs.
+inputs:
+  guest:
+    description: Install the guest artifact build dependencies and musl toolchain.
+    required: false
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - name: Install Rust toolchain (1.99.1 + aarch64-unknown-none)
+      uses: dtolnay/rust-toolchain@stable
+      with:
+        toolchain: 1.99.1
+        targets: aarch64-unknown-none
+        components: rustfmt, clippy, llvm-tools
+
+    - name: Install QEMU, clang, gdb and guest build dependencies
+      shell: bash
+      run: |
+        set -euo pipefail
+        packages="qemu-system-arm qemu-system-data clang gdb-multiarch"
+        if [ "${{ inputs.guest }}" = "true" ]; then
+          packages="$packages gcc-aarch64-linux-gnu make bc flex bison libssl-dev libelf-dev python3 xz-utils cpio e2fsprogs"
+        fi
+        sudo apt-get update
+        out=$(sudo apt-get install -y $packages 2>&1) || {
+          printf '%s\n' "$out" | tail -30
+          printf '%s\n' "$out" | grep -E '^E:|^Package|no installation candidate|depends' | tail -8 | while IFS= read -r line; do echo "::error::$line"; done
+          exit 1
+        }
+        printf '%s\n' "$out"
+        qemu-system-aarch64 --version | tee /tmp/qemu-version.txt
+        grep -q "version 10.2.1" /tmp/qemu-version.txt
+
+    - name: Install aarch64 musl toolchain
+      if: inputs.guest == 'true'
+      shell: bash
+      run: |
+        sudo env ALPINE_MUSL_PREFIX=/opt/alpine-musl MUSL_WRAPPER_DIR=/opt/musl/bin \
+          bash guests/scripts/install-musl-toolchain.sh
+        echo "/opt/musl/bin" >> "$GITHUB_PATH"

@@ -17,6 +17,10 @@ guest-stub.bin
 *.o
 *.elf
 
+# Python bytecode caches (tools/*.py)
+__pycache__/
+*.py[cod]
+
 # QEMU / debug scratch files
 *.log
 gdb.log

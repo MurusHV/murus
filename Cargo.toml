@@ -2,14 +2,18 @@
 # SPDX-License-Identifier: Apache-2.0
 # Murus — the automotive Rust Type-1 hypervisor Cargo workspace.
 #
-# Layout and crate boundaries are defined in doc/prompt-phase0.md
+# Layout and crate boundaries are defined in https://github.com/MurusHV/docs/blob/develop/murus-archive/prompts/prompt-phase0.md
 # ("Workspace structure") and ADR-002:
 #   hv-core            the board-agnostic core: EL2 entry, stage-2 builder,
 #                      VM/context/scheduler, and the `Platform` trait
 #   platform-qemu-virt the QEMU virt platform: memory-layout constants, pl011,
 #                      GICv3, EL2 physical timer; produces the final image
-#   guest-stub         the embedded EL1 bare-metal stub (standalone ELF,
-#                      position-independent, embedded via `include_bytes!`)
+#   guest-stub         the EL1 bare-metal stub (standalone ELF,
+#                      position-independent, wrapped into guest-stub.mimg by
+#                      platform-qemu-virt's build script)
+#   config-tool        host build tool: TOML config parser/validator, generated
+#                      const config that references guest images (no image
+#                      embedding)
 #
 # Licensing and crate naming follow ADR-011: Apache-2.0 throughout, and internal
 # Cargo package names use the `murus-*` prefix.
@@ -20,21 +24,23 @@ members = [
     "crates/hv-core",
     "crates/platform-qemu-virt",
     "crates/guest-stub",
+    "crates/smmu-shim",
+    "crates/config-tool",
 ]
 
 [workspace.package]
-version = "0.2.1"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.99"
 license = "Apache-2.0"
-repository = "https://github.com/murus-hv/murus"
+repository = "https://github.com/MurusHV/murus"
 authors = ["Murus contributors"]
 
 # The toolchain baseline is pinned in rust-toolchain.toml
 # (channel = "1.99.1", aligned with Ferrocene 26.11). The MSRV contract
 # (`rust-version`) is only a documentation-level statement; the real version
 # lock is enforced by rust-toolchain.toml
-# (see doc/ferrocene-certified-subset.md §6.1).
+# (see https://github.com/MurusHV/docs/blob/develop/murus-archive/design/ferrocene-certified-subset.md §6.1).
 
 [workspace.lints.rust]
 # `ferrocene` is a project-specific cfg that each crate's build.rs turns on

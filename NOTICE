@@ -11,5 +11,5 @@ Apache License, Version 2.0 (the full text is in the LICENSE file):
 
   * The Ferrocene Rust compiler toolchain and its certified subset are
     used at build time only; they are not redistributed as part of this
-    repository. See doc/ferrocene-certified-subset.md for the exact
+    repository. See https://github.com/MurusHV/docs/blob/develop/murus-archive/design/ferrocene-certified-subset.md for the exact
     subset and version baseline (Ferrocene 26.11 / rustc 1.99.1).

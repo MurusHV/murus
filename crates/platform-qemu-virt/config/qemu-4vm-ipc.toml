@@ -1,0 +1,201 @@
+# SPDX-FileCopyrightText: 2026 Murus contributors
+# SPDX-License-Identifier: Apache-2.0
+#
+# Four-VM IPC scenario: primacy stub, service/guest1/guest2 Linux, six one-way IPC channels and 4 endpoints per participant; full acceptance batch 3.
+[hypervisor]
+name = "ipc-test"
+version = 1
+smp = true
+
+ipc_test = true
+
+[memory]
+base = 0x40000000
+size = 0x80000000
+
+[[vm]]
+name = "primacy"
+kind = "stub"
+vcpus = 1
+pcpu = 0
+safety = true
+ram_base = 0x50000000
+ram_size = 0x08000000
+image = "primacy-stub.img"
+staging_base = 0x44000000
+staging_max_len = 0x00006000
+entry_offset = 0
+load_offset = 0
+uart_base = 0x0a000000
+uart_irq = 32
+descriptor_base = 0x50006000
+boot_group = 0
+executable = true
+
+[[vm]]
+name = "service"
+kind = "linux"
+vcpus = 1
+pcpu = 1
+safety = false
+ram_base = 0x58000000
+ram_size = 0x10000000
+image = "service-linux.img"
+staging_base = 0x46000000
+staging_max_len = 0x02000000
+entry_offset = 0
+load_offset = 0
+uart_base = 0x0a001000
+uart_irq = 33
+descriptor_base = 0x00000000
+boot_group = 0
+executable = true
+
+[[vm]]
+name = "guest1"
+kind = "linux"
+vcpus = 1
+pcpu = 2
+safety = false
+ram_base = 0x68000000
+ram_size = 0x10000000
+image = "guest1-linux.img"
+staging_base = 0x48000000
+staging_max_len = 0x02000000
+entry_offset = 0
+load_offset = 0
+uart_base = 0x0a002000
+uart_irq = 34
+descriptor_base = 0x00000000
+boot_group = 0
+executable = true
+
+[[vm]]
+name = "guest2"
+kind = "linux"
+vcpus = 2
+pcpu = 3
+safety = false
+ram_base = 0x78000000
+ram_size = 0x40000000
+image = "guest2-linux.img"
+staging_base = 0x4a000000
+staging_max_len = 0x02000000
+entry_offset = 0
+load_offset = 0
+uart_base = 0x0a003000
+uart_irq = 39
+descriptor_base = 0x00000000
+boot_group = 0
+executable = true
+
+[[irq]]
+intid = 32
+vm = "primacy"
+vcpu = 0
+
+[[irq]]
+intid = 33
+vm = "service"
+vcpu = 0
+
+[[irq]]
+intid = 34
+vm = "guest1"
+vcpu = 0
+
+[[irq]]
+intid = 39
+vm = "guest2"
+vcpu = 0
+
+[[irq]]
+intid = 52
+vm = "guest1"
+vcpu = 0
+
+[[irq]]
+intid = 53
+vm = "primacy"
+vcpu = 0
+
+[[irq]]
+intid = 54
+vm = "guest2"
+vcpu = 0
+
+[[irq]]
+intid = 55
+vm = "primacy"
+vcpu = 0
+
+[[irq]]
+intid = 56
+vm = "guest2"
+vcpu = 0
+
+[[irq]]
+intid = 57
+vm = "guest1"
+vcpu = 0
+
+# IPC activation for guest payloads (not an EL2 feature switch).
+[[ipc]]
+name = "primacy-to-guest1"
+from = "primacy"
+to = "guest1"
+base = 0xB9000000
+irq = 52
+
+[[ipc]]
+name = "guest1-to-primacy"
+from = "guest1"
+to = "primacy"
+base = 0xB9002000
+irq = 53
+
+[[ipc]]
+name = "primacy-to-guest2"
+from = "primacy"
+to = "guest2"
+base = 0xB9004000
+irq = 54
+
+[[ipc]]
+name = "guest2-to-primacy"
+from = "guest2"
+to = "primacy"
+base = 0xB9006000
+irq = 55
+
+[[ipc]]
+name = "guest1-to-guest2"
+from = "guest1"
+to = "guest2"
+base = 0xB9008000
+irq = 56
+
+[[ipc]]
+name = "guest2-to-guest1"
+from = "guest2"
+to = "guest1"
+base = 0xB900A000
+irq = 57
+
+[[tdm]]
+pcpu = 3
+period_us = 2000
+
+[[tdm.slots]]
+vm = "guest2"
+vcpu = 0
+budget_us = 1000
+
+[[tdm.slots]]
+vm = "guest2"
+vcpu = 1
+budget_us = 1000
+
+[[boot_group]]
+id = 0
+members = ["primacy", "service", "guest1", "guest2"]

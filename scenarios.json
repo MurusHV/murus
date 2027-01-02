@@ -1,0 +1,1106 @@
+{
+  "schema": 1,
+  "default": "qemu-4vm",
+  "config_dir": "crates/platform-qemu-virt/config",
+  "artifact_dir": "../tarball/artifacts",
+  "artifact_files": [
+    "busybox",
+    "murus-service",
+    "vsock-test",
+    "murus-ipc-test",
+    "murus-irq-test",
+    "Image.service",
+    "initramfs.service.cpio.gz",
+    "rootfs.service.ext2",
+    "service-linux.img",
+    "Image.guest1",
+    "initramfs.guest1.cpio.gz",
+    "rootfs.guest1.ext2",
+    "guest1-linux.img",
+    "Image.guest2",
+    "initramfs.guest2.cpio.gz",
+    "rootfs.guest2.ext2",
+    "guest2-linux.img",
+    "primacy-stub.img",
+    "SHA256SUMS"
+  ],
+  "artifact_build_command": "guests/scripts/build-all.sh",
+  "artifact_guide": "guests/README.md",
+  "qemu_versions": {
+    "ci": "10.2.1",
+    "local": "11.1.3"
+  },
+  "console_port": 4444,
+  "scenarios": [
+    {
+      "scenario": "qemu-4vm",
+      "description": "Default 4-VM all-stub interactive run and smoke baseline",
+      "config": "crates/platform-qemu-virt/config/qemu-4vm.toml",
+      "kind": "both",
+      "build_hypervisor": true,
+      "needs_artifacts": false,
+      "needs_gdb": false,
+      "qemu_machine": "virt,virtualization=on,gic-version=3",
+      "qemu_version": "10.2.1 (CI) / 11.1.3 (local)",
+      "qemu_special_args": [],
+      "console": "none",
+      "console_port": null,
+      "timeout_s": 30,
+      "success": "4 VM banner/Plan; TEST PASS with 12 rounds",
+      "script": "tools/test-smoke.py",
+      "script_args": [],
+      "ci_job": "build-and-test",
+      "batch": 1,
+      "default": true,
+      "configs": [
+        "crates/platform-qemu-virt/config/qemu-4vm.toml"
+      ],
+      "layout": "4 VMs: primacy stub @pCPU0, service stub @pCPU1, guest1 stub @pCPU2, guest2 stub @pCPU3",
+      "estimated_duration_s": 20,
+      "artifact_build_command": null,
+      "test_features": [
+        "test-run"
+      ]
+    },
+    {
+      "scenario": "qemu-4vm-console",
+      "description": "Dual-UART 4-VM console mux, tty and escape semantics",
+      "config": "crates/platform-qemu-virt/config/qemu-4vm-console.toml",
+      "kind": "both",
+      "build_hypervisor": true,
+      "needs_artifacts": true,
+      "needs_gdb": false,
+      "qemu_machine": "virt,virtualization=on,gic-version=3",
+      "qemu_version": "10.2.1 (CI) / 11.1.3 (local)",
+      "qemu_special_args": [
+        "-echr",
+        "{qemu_echr}",
+        "-monitor",
+        "stdio",
+        "-serial",
+        "file:{hv_uart_log}",
+        "-serial",
+        "tcp:127.0.0.1:{console_port},server=on,wait=off"
+      ],
+      "console": "dual",
+      "console_port": 4444,
+      "timeout_s": 140,
+      "success": "dual-UART console semantics PASS (tagged UART0 log, focused UART1 raw, configurable escape, tty/respawn, pause/log-only, drop counters, QEMU monitor smoke)",
+      "script": "tools/test-console.py",
+      "script_args": [],
+      "ci_job": "qemu-guest-scenarios",
+      "batch": 4,
+      "default": false,
+      "complete_batch": 4,
+      "configs": [
+        "crates/platform-qemu-virt/config/qemu-4vm-console.toml"
+      ],
+      "layout": "4 VMs: primacy stub @pCPU0, service Linux @pCPU1, guest1 Linux @pCPU2, guest2 Linux (2 vCPU) @pCPU3",
+      "estimated_duration_s": 120,
+      "artifact_build_command": "guests/scripts/build-all.sh",
+      "test_features": []
+    },
+    {
+      "scenario": "qemu-4vm-single-uart",
+      "description": "Single-UART 4-VM shared log and console mux scenario",
+      "config": "crates/platform-qemu-virt/config/qemu-4vm-single-uart.toml",
+      "kind": "both",
+      "build_hypervisor": true,
+      "needs_artifacts": true,
+      "needs_gdb": false,
+      "qemu_machine": "virt,virtualization=on,gic-version=3",
+      "qemu_version": "10.2.1 (CI) / 11.1.3 (local)",
+      "qemu_special_args": [
+        "-echr",
+        "{qemu_echr}",
+        "-monitor",
+        "none",
+        "-serial",
+        "tcp:127.0.0.1:{console_port},server=on,wait=on"
+      ],
+      "console": "single",
+      "console_port": 4444,
+      "timeout_s": 140,
+      "success": "single-UART shared-channel console semantics PASS (tagged EL2/VM log, focused raw, log-only, configurable escape, no heap/busy-wait ring)",
+      "script": "tools/test-single-uart.py",
+      "script_args": [],
+      "ci_job": "qemu-guest-scenarios",
+      "batch": 4,
+      "default": false,
+      "complete_batch": 4,
+      "configs": [
+        "crates/platform-qemu-virt/config/qemu-4vm-single-uart.toml"
+      ],
+      "layout": "4 VMs: primacy stub @pCPU0, service Linux @pCPU1, guest1 Linux @pCPU2, guest2 Linux (2 vCPU) @pCPU3",
+      "estimated_duration_s": 60,
+      "artifact_build_command": "guests/scripts/build-all.sh",
+      "test_features": []
+    },
+    {
+      "scenario": "qemu-4vm-smoke",
+      "description": "4-VM all-stub deterministic smoke",
+      "config": "crates/platform-qemu-virt/config/qemu-4vm.toml",
+      "kind": "auto",
+      "build_hypervisor": true,
+      "needs_artifacts": false,
+      "needs_gdb": false,
+      "qemu_machine": "virt,virtualization=on,gic-version=3",
+      "qemu_version": "10.2.1 (CI) / 11.1.3 (local)",
+      "qemu_special_args": [],
+      "console": "none",
+      "console_port": null,
+      "timeout_s": 30,
+      "success": "TEST PASS with 4 VM banners and 12 rounds",
+      "script": "tools/test-smoke.py",
+      "script_args": [],
+      "ci_job": "build-and-test",
+      "batch": 1,
+      "default": false,
+      "configs": [
+        "crates/platform-qemu-virt/config/qemu-4vm.toml"
+      ],
+      "layout": "4 VMs: primacy stub @pCPU0, service stub @pCPU1, guest1 stub @pCPU2, guest2 stub @pCPU3",
+      "estimated_duration_s": 20,
+      "artifact_build_command": null,
+      "test_features": [
+        "test-run"
+      ]
+    },
+    {
+      "scenario": "qemu-4vm-staging-hidden",
+      "description": "stage-2 mapping proof: staging sources never appear in any guest stage-2 table",
+      "config": "crates/platform-qemu-virt/config/qemu-4vm-full.toml",
+      "kind": "auto",
+      "build_hypervisor": true,
+      "needs_artifacts": true,
+      "needs_gdb": true,
+      "qemu_machine": "virt,virtualization=on,gic-version=3,iommu=smmuv3",
+      "qemu_version": "10.2.1 (CI) / 11.1.3 (local)",
+      "qemu_special_args": [],
+      "console": "none",
+      "console_port": null,
+      "timeout_s": 60,
+      "success": "all four stage-2 table pools and the locked SMMU table decoded through gdb contain no descriptor backing a staging source range",
+      "script": "tools/test-staging-hidden.py",
+      "script_args": [],
+      "ci_job": "qemu-guest-scenarios",
+      "batch": 7,
+      "default": false,
+      "configs": [
+        "crates/platform-qemu-virt/config/qemu-4vm-full.toml"
+      ],
+      "layout": "4 VMs: primacy stub @pCPU0, service Linux @pCPU1, guest1 Linux @pCPU2, guest2 Linux (2 vCPU) @pCPU3",
+      "estimated_duration_s": 10,
+      "artifact_build_command": "guests/scripts/build-all.sh",
+      "test_features": []
+    },
+    {
+      "scenario": "qemu-4vm-image-reject",
+      "description": "Staged guest image validation: eight damaged-image refusals and restored boot",
+      "config": "crates/platform-qemu-virt/config/qemu-4vm.toml",
+      "kind": "auto",
+      "build_hypervisor": true,
+      "needs_artifacts": false,
+      "needs_gdb": false,
+      "qemu_machine": "virt,virtualization=on,gic-version=3",
+      "qemu_version": "10.2.1 (CI) / 11.1.3 (local)",
+      "qemu_special_args": [],
+      "console": "none",
+      "console_port": null,
+      "timeout_s": 120,
+      "success": "eight staged-image defects refused with stable error codes and no VM start; unchanged images boot to TEST PASS (rounds = 12)",
+      "script": "tools/test-image-reject.py",
+      "script_args": [],
+      "ci_job": "build-and-test",
+      "batch": 1,
+      "default": false,
+      "configs": [
+        "crates/platform-qemu-virt/config/qemu-4vm.toml"
+      ],
+      "layout": "4 VM primacy staging: omitted, short, bad magic, bad version, kind mismatch, CRC, payload > 64 MiB, payload beyond staging bound",
+      "estimated_duration_s": 15,
+      "artifact_build_command": null,
+      "test_features": [
+        "test-run"
+      ]
+    },
+    {
+      "scenario": "qemu-4vm-stage2-fault",
+      "description": "Stage-2 fault injection regression",
+      "config": "crates/platform-qemu-virt/config/qemu-4vm.toml",
+      "kind": "auto",
+      "build_hypervisor": true,
+      "needs_artifacts": false,
+      "needs_gdb": true,
+      "qemu_machine": "virt,virtualization=on,gic-version=3",
+      "qemu_version": "10.2.1 (CI) / 11.1.3 (local)",
+      "qemu_special_args": [],
+      "console": "none",
+      "console_port": null,
+      "timeout_s": 60,
+      "success": "QEMU exit 4, TEST FAIL, guest fault evidence",
+      "script": "tools/test-stage2-fault.py",
+      "script_args": [],
+      "ci_job": "build-and-test",
+      "batch": 1,
+      "default": false,
+      "configs": [
+        "crates/platform-qemu-virt/config/qemu-4vm.toml"
+      ],
+      "layout": "4 VMs: primacy stub @pCPU0, service stub @pCPU1, guest1 stub @pCPU2, guest2 stub @pCPU3",
+      "estimated_duration_s": 60,
+      "artifact_build_command": null,
+      "test_features": [
+        "test-run"
+      ]
+    },
+    {
+      "scenario": "qemu-4vm-nested-el2-fault",
+      "description": "Nested EL2 fault injection regression",
+      "config": "crates/platform-qemu-virt/config/qemu-4vm.toml",
+      "kind": "auto",
+      "build_hypervisor": true,
+      "needs_artifacts": false,
+      "needs_gdb": true,
+      "qemu_machine": "virt,virtualization=on,gic-version=3",
+      "qemu_version": "10.2.1 (CI) / 11.1.3 (local)",
+      "qemu_special_args": [],
+      "console": "none",
+      "console_port": null,
+      "timeout_s": 60,
+      "success": "QEMU exit 5, nested EL2 exception evidence",
+      "script": "tools/test-nested-el2-fault.py",
+      "script_args": [],
+      "ci_job": "build-and-test",
+      "batch": 1,
+      "default": false,
+      "configs": [
+        "crates/platform-qemu-virt/config/qemu-4vm.toml"
+      ],
+      "layout": "4 VMs: primacy stub @pCPU0, service stub @pCPU1, guest1 stub @pCPU2, guest2 stub @pCPU3",
+      "estimated_duration_s": 60,
+      "artifact_build_command": null,
+      "test_features": [
+        "test-run"
+      ]
+    },
+    {
+      "scenario": "qemu-4vm-ipc",
+      "description": "Unified 4-VM six-channel IPC scenario",
+      "config": "crates/platform-qemu-virt/config/qemu-4vm-ipc.toml",
+      "kind": "auto",
+      "build_hypervisor": true,
+      "needs_artifacts": true,
+      "needs_gdb": false,
+      "qemu_machine": "virt,virtualization=on,gic-version=3",
+      "qemu_version": "10.2.1 (CI) / 11.1.3 (local)",
+      "qemu_special_args": [],
+      "console": "none",
+      "console_port": null,
+      "timeout_s": 180,
+      "success": "4-VM boot; six paired IPC send/receive evidence; batch 3 completes IPC semantics",
+      "script": "tools/test-ipc.py",
+      "script_args": [],
+      "ci_job": "qemu-guest-scenarios",
+      "batch": 1,
+      "default": false,
+      "complete_batch": 3,
+      "configs": [
+        "crates/platform-qemu-virt/config/qemu-4vm-ipc.toml"
+      ],
+      "layout": "4 VMs: primacy stub @pCPU0, service Linux @pCPU1, guest1 Linux @pCPU2, guest2 Linux (2 vCPU) @pCPU3",
+      "estimated_duration_s": 180,
+      "artifact_build_command": "guests/scripts/build-all.sh",
+      "test_features": []
+    },
+    {
+      "scenario": "qemu-4vm-virtio",
+      "description": "4-VM Linux virtio, net and vsock scenario",
+      "config": "crates/platform-qemu-virt/config/qemu-4vm-virtio.toml",
+      "kind": "auto",
+      "build_hypervisor": true,
+      "needs_artifacts": true,
+      "needs_gdb": false,
+      "qemu_machine": "virt,virtualization=on,gic-version=3",
+      "qemu_version": "10.2.1 (CI) / 11.1.3 (local)",
+      "qemu_special_args": [],
+      "console": "none",
+      "console_port": null,
+      "timeout_s": 140,
+      "success": "generic guest labels; net test PASS; vsock test PASS; no guest fault",
+      "script": "tools/test-virtio.py",
+      "script_args": [],
+      "ci_job": "qemu-guest-scenarios",
+      "batch": 1,
+      "default": false,
+      "configs": [
+        "crates/platform-qemu-virt/config/qemu-4vm-virtio.toml"
+      ],
+      "layout": "4 VMs: primacy stub @pCPU0, service Linux @pCPU1, guest1 Linux @pCPU2, guest2 Linux (2 vCPU) @pCPU3",
+      "estimated_duration_s": 120,
+      "artifact_build_command": "guests/scripts/build-all.sh",
+      "test_features": []
+    },
+    {
+      "scenario": "qemu-4vm-irq",
+      "description": "4-VM ASIL-D virtual interrupt admission: vGIC priority/preemption/EOI, generic SPI routing, same-VM SGI injection over HVC #6",
+      "config": "crates/platform-qemu-virt/config/qemu-4vm-irq.toml",
+      "kind": "auto",
+      "build_hypervisor": true,
+      "needs_artifacts": true,
+      "needs_gdb": false,
+      "qemu_machine": "virt,virtualization=on,gic-version=3",
+      "qemu_version": "10.2.1 (CI) / 11.1.3 (local)",
+      "qemu_special_args": [],
+      "script": "tools/test-irq.py",
+      "script_args": [],
+      "timeout_s": 180,
+      "estimated_duration_s": 180,
+      "success": "Linux placeholder boot (4 VMs); vGIC priority order/preemption/EOI; HVC #6 INVALID/NOT_READY negatives; guest2 bidirectional SGI exactly once; routed SPIs 48/49 delivered only to guest2/primacy; RESULT: PASS; no overflow",
+      "layout": "4 VMs: primacy Linux @pCPU0 (virtio-net SPI 49); service Linux @pCPU1; guest1 Linux @pCPU2; guest2 Linux 2 vCPU @pCPU3 (virtio-blk SPI 48)",
+      "build_features": [],
+      "test_features": [],
+      "ci_job": "qemu-guest-scenarios",
+      "batch": 6,
+      "complete_batch": 6
+    },
+    {
+      "scenario": "qemu-4vm-service-fault-isolation",
+      "description": "4-VM service-fault isolation scenario with explicit guest1 halt handshake",
+      "config": "crates/platform-qemu-virt/config/qemu-4vm-service-fault-isolation.toml",
+      "kind": "auto",
+      "build_hypervisor": true,
+      "needs_artifacts": true,
+      "needs_gdb": false,
+      "qemu_machine": "virt,virtualization=on,gic-version=3",
+      "qemu_version": "10.2.1 (CI) / 11.1.3 (local)",
+      "qemu_special_args": [],
+      "console": "none",
+      "console_port": null,
+      "timeout_s": 140,
+      "success": "guest1 pre-halt checks pass; explicit halt handshake; service halt observed; guest survives; no unauthorized write success",
+      "script": "tools/test-service-fault-isolation.py",
+      "script_args": [],
+      "ci_job": "qemu-guest-scenarios",
+      "batch": 1,
+      "default": false,
+      "configs": [
+        "crates/platform-qemu-virt/config/qemu-4vm-service-fault-isolation.toml"
+      ],
+      "layout": "4 VMs: primacy stub @pCPU0, service Linux @pCPU1, guest1 Linux @pCPU2, guest2 Linux (2 vCPU) @pCPU3",
+      "estimated_duration_s": 120,
+      "artifact_build_command": "guests/scripts/build-all.sh",
+      "test_features": []
+    },
+    {
+      "scenario": "qemu-4vm-smmu-pcie",
+      "description": "4-VM SMMUv3/PCIe two-stage scenario",
+      "config": "crates/platform-qemu-virt/config/qemu-4vm-smmu-pcie.toml",
+      "kind": "auto",
+      "build_hypervisor": true,
+      "needs_artifacts": true,
+      "needs_gdb": false,
+      "qemu_machine": "virt,virtualization=on,gic-version=3,iommu=smmuv3",
+      "qemu_version": "10.2.1 (CI) / 11.1.3 (local)",
+      "qemu_special_args": [],
+      "console": "none",
+      "console_port": null,
+      "timeout_s": 300,
+      "success": "SMMU five-step order, table/state hashes and ID snapshot; PCIe/virtio binding; guest1 net/vsock PASS",
+      "script": "tools/test-smmu.py",
+      "script_args": [
+        "--mode",
+        "normal"
+      ],
+      "ci_job": "qemu-guest-scenarios",
+      "batch": 1,
+      "default": false,
+      "complete_batch": 2,
+      "configs": [
+        "crates/platform-qemu-virt/config/qemu-4vm-smmu-pcie.toml"
+      ],
+      "layout": "4 VMs: primacy stub @pCPU0, service Linux (EL1 shim + SMMU) @pCPU1, guest1 Linux @pCPU2, guest2 Linux (2 vCPU) @pCPU3",
+      "estimated_duration_s": 240,
+      "artifact_build_command": "guests/scripts/build-all.sh",
+      "test_features": []
+    },
+    {
+      "scenario": "qemu-4vm-smmu-audit-reject",
+      "description": "4-VM SMMU audit rejection scenario",
+      "config": "crates/platform-qemu-virt/config/qemu-4vm-smmu-audit-reject.toml",
+      "kind": "auto",
+      "build_hypervisor": true,
+      "needs_artifacts": true,
+      "needs_gdb": false,
+      "qemu_machine": "virt,virtualization=on,gic-version=3,iommu=smmuv3",
+      "qemu_version": "10.2.1 (CI) / 11.1.3 (local)",
+      "qemu_special_args": [],
+      "console": "none",
+      "console_port": null,
+      "timeout_s": 140,
+      "success": "audit failed: refusing to lock; service Linux not entered",
+      "script": "tools/test-smmu.py",
+      "script_args": [
+        "--mode",
+        "audit-reject"
+      ],
+      "ci_job": "qemu-guest-scenarios",
+      "batch": 1,
+      "default": false,
+      "complete_batch": 2,
+      "configs": [
+        "crates/platform-qemu-virt/config/qemu-4vm-smmu-audit-reject.toml"
+      ],
+      "layout": "4 VMs: primacy stub @pCPU0, service Linux (EL1 shim + SMMU) @pCPU1, guest1 Linux @pCPU2, guest2 Linux (2 vCPU) @pCPU3",
+      "estimated_duration_s": 120,
+      "artifact_build_command": "guests/scripts/build-all.sh",
+      "test_features": []
+    },
+    {
+      "scenario": "qemu-4vm-tdm",
+      "description": "4-VM TDM boot/TDM/deterministic scenario",
+      "config": "crates/platform-qemu-virt/config/qemu-4vm-tdm.toml",
+      "kind": "auto",
+      "build_hypervisor": true,
+      "needs_artifacts": true,
+      "needs_gdb": false,
+      "qemu_machine": "virt,virtualization=on,gic-version=3",
+      "qemu_version": "10.2.1 (CI) / 11.1.3 (local)",
+      "qemu_special_args": [],
+      "console": "none",
+      "console_port": null,
+      "timeout_s": 200,
+      "success": "guest2 2 vCPU boot; net/vsock PASS; TDM evidence; TEST PASS",
+      "script": "tools/test-tdm.py",
+      "script_args": [
+        "--mode",
+        "all"
+      ],
+      "ci_job": "qemu-guest-scenarios",
+      "batch": 1,
+      "default": false,
+      "configs": [
+        "crates/platform-qemu-virt/config/qemu-4vm-tdm.toml",
+        "crates/platform-qemu-virt/config/qemu-4vm-tdm-budget.toml"
+      ],
+      "layout": "4 VMs: primacy stub @pCPU0, service Linux @pCPU1, guest1 Linux @pCPU2, guest2 Linux (2 vCPU) @pCPU3",
+      "estimated_duration_s": 180,
+      "artifact_build_command": "guests/scripts/build-all.sh",
+      "test_features": []
+    },
+    {
+      "scenario": "qemu-4vm-tdm-smp",
+      "description": "4-VM TDM SMP secondary-CPU boot scenario",
+      "config": "crates/platform-qemu-virt/config/qemu-4vm-tdm.toml",
+      "kind": "auto",
+      "build_hypervisor": true,
+      "needs_artifacts": true,
+      "needs_gdb": false,
+      "qemu_machine": "virt,virtualization=on,gic-version=3",
+      "qemu_version": "10.2.1 (CI) / 11.1.3 (local)",
+      "qemu_special_args": [],
+      "console": "none",
+      "console_port": null,
+      "timeout_s": 200,
+      "success": "guest2 2 vCPU SMP boot evidence",
+      "script": "tools/test-tdm.py",
+      "script_args": [
+        "--mode",
+        "boot"
+      ],
+      "ci_job": "qemu-guest-scenarios",
+      "batch": 1,
+      "default": false,
+      "configs": [
+        "crates/platform-qemu-virt/config/qemu-4vm-tdm.toml"
+      ],
+      "layout": "4 VMs: primacy stub @pCPU0, service Linux @pCPU1, guest1 Linux @pCPU2, guest2 Linux (2 vCPU) @pCPU3",
+      "estimated_duration_s": 150,
+      "artifact_build_command": "guests/scripts/build-all.sh",
+      "test_features": []
+    },
+    {
+      "scenario": "qemu-4vm-tdm-budget",
+      "description": "4-VM TDM budget measurement scenario",
+      "config": "crates/platform-qemu-virt/config/qemu-4vm-tdm-budget.toml",
+      "kind": "auto",
+      "build_hypervisor": true,
+      "needs_artifacts": true,
+      "needs_gdb": false,
+      "qemu_machine": "virt,virtualization=on,gic-version=3",
+      "qemu_version": "10.2.1 (CI) / 11.1.3 (local)",
+      "qemu_special_args": [],
+      "console": "none",
+      "console_port": null,
+      "timeout_s": 200,
+      "success": "at least 20 TDM samples per vCPU; budget/period evidence",
+      "script": "tools/test-tdm.py",
+      "script_args": [
+        "--mode",
+        "tdm"
+      ],
+      "ci_job": "qemu-guest-scenarios",
+      "batch": 1,
+      "default": false,
+      "configs": [
+        "crates/platform-qemu-virt/config/qemu-4vm-tdm-budget.toml"
+      ],
+      "layout": "4 VMs: primacy stub @pCPU0, service Linux @pCPU1, guest1 Linux @pCPU2, guest2 Linux (2 vCPU) @pCPU3",
+      "estimated_duration_s": 60,
+      "artifact_build_command": "guests/scripts/build-all.sh",
+      "test_features": []
+    },
+    {
+      "scenario": "qemu-4vm-tdm-deterministic",
+      "description": "4-VM TDM deterministic run scenario",
+      "config": "crates/platform-qemu-virt/config/qemu-4vm-tdm.toml",
+      "kind": "auto",
+      "build_hypervisor": true,
+      "needs_artifacts": true,
+      "needs_gdb": false,
+      "qemu_machine": "virt,virtualization=on,gic-version=3",
+      "qemu_version": "10.2.1 (CI) / 11.1.3 (local)",
+      "qemu_special_args": [],
+      "console": "none",
+      "console_port": null,
+      "timeout_s": 90,
+      "success": "TEST PASS (4-VM/TDM test-run)",
+      "script": "tools/test-tdm.py",
+      "script_args": [
+        "--mode",
+        "test-run"
+      ],
+      "ci_job": "qemu-guest-scenarios",
+      "batch": 1,
+      "default": false,
+      "configs": [
+        "crates/platform-qemu-virt/config/qemu-4vm-tdm.toml"
+      ],
+      "layout": "4 VMs: primacy stub @pCPU0, service Linux @pCPU1, guest1 Linux @pCPU2, guest2 Linux (2 vCPU) @pCPU3",
+      "estimated_duration_s": 60,
+      "artifact_build_command": "guests/scripts/build-all.sh",
+      "test_features": [
+        "test-run"
+      ]
+    },
+    {
+      "scenario": "qemu-4vm-full",
+      "description": "Cumulative 4-VM + TDM + IPC + virtio + SMMU/PCIe + console reference",
+      "config": "crates/platform-qemu-virt/config/qemu-4vm-full.toml",
+      "kind": "auto",
+      "build_hypervisor": true,
+      "needs_artifacts": true,
+      "needs_gdb": false,
+      "qemu_machine": "virt,virtualization=on,gic-version=3,iommu=smmuv3",
+      "qemu_version": "10.2.1 (CI) / 11.1.3 (local)",
+      "qemu_special_args": [
+        "-echr",
+        "{qemu_echr}",
+        "-monitor",
+        "stdio",
+        "-serial",
+        "file:{hv_uart_log}",
+        "-serial",
+        "tcp:127.0.0.1:{console_port},server=on,wait=off",
+        "-drive",
+        "file={rootfs_artifact},if=none,id=svcblk,format=raw,snapshot=on",
+        "-device",
+        "virtio-blk-pci,drive=svcblk",
+        "-netdev",
+        "socket,id=svcnet,listen=127.0.0.1:{net_port}",
+        "-device",
+        "virtio-net-pci,netdev=svcnet",
+        "-chardev",
+        "socket,id=svcser,path={serial_sock},server=on,wait=off",
+        "-device",
+        "virtio-serial-pci",
+        "-device",
+        "virtserialport,chardev=svcser,name=org.murus.serial"
+      ],
+      "console": "dual",
+      "console_port": 4444,
+      "timeout_s": 300,
+      "success": "cumulative product-form PASS: 4 VMs + TDM vCPU1, SMMU audit/lock/probe/pcie, virtio blk/net/serial, guest1 net/vsock, 6 paired IPC channels, dual-UART console focus/pause/help",
+      "script": "tools/test-full.py",
+      "script_args": [],
+      "ci_job": "qemu-guest-scenarios",
+      "batch": 5,
+      "default": false,
+      "complete_batch": 5,
+      "configs": [
+        "crates/platform-qemu-virt/config/qemu-4vm-full.toml"
+      ],
+      "layout": "4 VMs: primacy stub @pCPU0, service Linux @pCPU1, guest1 Linux @pCPU2, guest2 Linux (2 vCPU) @pCPU3",
+      "estimated_duration_s": 240,
+      "artifact_build_command": "guests/scripts/build-all.sh",
+      "test_features": []
+    },
+    {
+      "scenario": "qemu-4vm-vm-fault-isolation",
+      "description": "INV-9 asynchronous lower-EL FIQ containment: one VM halts, others keep running",
+      "config": "crates/platform-qemu-virt/config/qemu-4vm-virtio.toml",
+      "kind": "auto",
+      "build_hypervisor": true,
+      "needs_artifacts": true,
+      "needs_gdb": true,
+      "qemu_machine": "virt,virtualization=on,gic-version=3",
+      "qemu_version": "10.2.1 (CI) / 11.1.3 (local)",
+      "qemu_special_args": [],
+      "console": "none",
+      "console_port": null,
+      "timeout_s": 200,
+      "success": "real Group-0 FIQ attributed to primacy; halted state published; other VMs keep booting and pass virtio net/vsock; no whole-machine exit",
+      "script": "tools/test-vm-fault-isolation.py",
+      "script_args": [],
+      "ci_job": "qemu-guest-scenarios",
+      "batch": 7,
+      "default": false,
+      "configs": [
+        "crates/platform-qemu-virt/config/qemu-4vm-virtio.toml"
+      ],
+      "layout": "4 VMs: primacy stub @pCPU0, service Linux @pCPU1, guest1 Linux @pCPU2, guest2 Linux (2 vCPU) @pCPU3",
+      "estimated_duration_s": 180,
+      "artifact_build_command": "guests/scripts/build-all.sh",
+      "test_features": []
+    },
+    {
+      "scenario": "qemu-4vm-vm-restart",
+      "description": "ADR-018/INV-10 platform-issued single-VM restart with validation, SMMU owner rebuild and state publication",
+      "config": "crates/platform-qemu-virt/config/qemu-4vm-full.toml",
+      "kind": "auto",
+      "build_hypervisor": true,
+      "needs_artifacts": true,
+      "needs_gdb": true,
+      "qemu_machine": "virt,virtualization=on,gic-version=3,iommu=smmuv3",
+      "qemu_version": "10.2.1 (CI) / 11.1.3 (local)",
+      "qemu_special_args": [],
+      "console": "none",
+      "console_port": null,
+      "timeout_s": 300,
+      "success": "legal restart accepted and completed with seq/state publication; target re-enters boot; invalid/stale/duplicate/non-allowlisted commands rejected without state change; SMMU owner replays the five steps or is deterministically rejected",
+      "script": "tools/test-vm-restart.py",
+      "script_args": [],
+      "ci_job": "qemu-guest-scenarios",
+      "batch": 7,
+      "default": false,
+      "configs": [
+        "crates/platform-qemu-virt/config/qemu-4vm-full.toml"
+      ],
+      "layout": "4 VMs: primacy stub @pCPU0, service Linux @pCPU1, guest1 Linux @pCPU2, guest2 Linux (2 vCPU) @pCPU3",
+      "estimated_duration_s": 240,
+      "artifact_build_command": "guests/scripts/build-all.sh",
+      "test_features": []
+    },
+    {
+      "scenario": "qemu-4vm-image-reload-reject",
+      "description": "Reverse injection: corrupt staging is refused on reload and restored guest1 and SMMU-owner images reload through reset_vm",
+      "config": "crates/platform-qemu-virt/config/qemu-4vm-full.toml",
+      "kind": "auto",
+      "build_hypervisor": true,
+      "needs_artifacts": true,
+      "needs_gdb": true,
+      "qemu_machine": "virt,virtualization=on,gic-version=3,iommu=smmuv3",
+      "qemu_version": "10.2.1 (CI) / 11.1.3 (local)",
+      "qemu_special_args": [],
+      "console": "none",
+      "console_port": null,
+      "timeout_s": 300,
+      "success": "corrupt staged-image CRC makes reset_vm report rebuild-failed without completing for guest1 and the SMMU owner service (other VMs untouched); restoring the CRC lets the same restart path complete, replay the SMMU sequence and boot",
+      "script": "tools/test-image-reload.py",
+      "script_args": [],
+      "ci_job": "qemu-guest-scenarios",
+      "batch": 7,
+      "default": false,
+      "configs": [
+        "crates/platform-qemu-virt/config/qemu-4vm-full.toml"
+      ],
+      "layout": "4 VMs: primacy stub @pCPU0, service Linux @pCPU1, guest1 Linux @pCPU2, guest2 Linux (2 vCPU) @pCPU3",
+      "estimated_duration_s": 240,
+      "artifact_build_command": "guests/scripts/build-all.sh",
+      "test_features": []
+    }
+  ],
+  "staging": {
+    "crates/platform-qemu-virt/config/qemu-4vm.toml": [
+      {
+        "image": "target/murus-images/guest-stub.mimg",
+        "vm": "primacy",
+        "base": "0x44000000",
+        "max_len": "0x6000",
+        "kind": 2
+      },
+      {
+        "image": "target/murus-images/guest-stub.mimg",
+        "vm": "service",
+        "base": "0x46000000",
+        "max_len": "0x6000",
+        "kind": 2
+      },
+      {
+        "image": "target/murus-images/guest-stub.mimg",
+        "vm": "guest1",
+        "base": "0x48000000",
+        "max_len": "0x6000",
+        "kind": 2
+      },
+      {
+        "image": "target/murus-images/guest-stub.mimg",
+        "vm": "guest2",
+        "base": "0x4a000000",
+        "max_len": "0x6000",
+        "kind": 2
+      }
+    ],
+    "crates/platform-qemu-virt/config/qemu-4vm-console.toml": [
+      {
+        "image": "../tarball/artifacts/primacy-stub.img",
+        "vm": "primacy",
+        "base": "0x44000000",
+        "max_len": "0x6000",
+        "kind": 2
+      },
+      {
+        "image": "../tarball/artifacts/service-linux.img",
+        "vm": "service",
+        "base": "0x46000000",
+        "max_len": "0x2000000",
+        "kind": 3
+      },
+      {
+        "image": "../tarball/artifacts/guest1-linux.img",
+        "vm": "guest1",
+        "base": "0x48000000",
+        "max_len": "0x2000000",
+        "kind": 3
+      },
+      {
+        "image": "../tarball/artifacts/guest2-linux.img",
+        "vm": "guest2",
+        "base": "0x4a000000",
+        "max_len": "0x2000000",
+        "kind": 3
+      }
+    ],
+    "crates/platform-qemu-virt/config/qemu-4vm-single-uart.toml": [
+      {
+        "image": "../tarball/artifacts/primacy-stub.img",
+        "vm": "primacy",
+        "base": "0x44000000",
+        "max_len": "0x6000",
+        "kind": 2
+      },
+      {
+        "image": "../tarball/artifacts/service-linux.img",
+        "vm": "service",
+        "base": "0x46000000",
+        "max_len": "0x2000000",
+        "kind": 3
+      },
+      {
+        "image": "../tarball/artifacts/guest1-linux.img",
+        "vm": "guest1",
+        "base": "0x48000000",
+        "max_len": "0x2000000",
+        "kind": 3
+      },
+      {
+        "image": "../tarball/artifacts/guest2-linux.img",
+        "vm": "guest2",
+        "base": "0x4a000000",
+        "max_len": "0x2000000",
+        "kind": 3
+      }
+    ],
+    "crates/platform-qemu-virt/config/qemu-4vm-ipc.toml": [
+      {
+        "image": "../tarball/artifacts/primacy-stub.img",
+        "vm": "primacy",
+        "base": "0x44000000",
+        "max_len": "0x6000",
+        "kind": 2
+      },
+      {
+        "image": "../tarball/artifacts/service-linux.img",
+        "vm": "service",
+        "base": "0x46000000",
+        "max_len": "0x2000000",
+        "kind": 3
+      },
+      {
+        "image": "../tarball/artifacts/guest1-linux.img",
+        "vm": "guest1",
+        "base": "0x48000000",
+        "max_len": "0x2000000",
+        "kind": 3
+      },
+      {
+        "image": "../tarball/artifacts/guest2-linux.img",
+        "vm": "guest2",
+        "base": "0x4a000000",
+        "max_len": "0x2000000",
+        "kind": 3
+      }
+    ],
+    "crates/platform-qemu-virt/config/qemu-4vm-virtio.toml": [
+      {
+        "image": "../tarball/artifacts/primacy-stub.img",
+        "vm": "primacy",
+        "base": "0x44000000",
+        "max_len": "0x6000",
+        "kind": 2
+      },
+      {
+        "image": "../tarball/artifacts/service-linux.img",
+        "vm": "service",
+        "base": "0x46000000",
+        "max_len": "0x2000000",
+        "kind": 3
+      },
+      {
+        "image": "../tarball/artifacts/guest1-linux.img",
+        "vm": "guest1",
+        "base": "0x48000000",
+        "max_len": "0x2000000",
+        "kind": 3
+      },
+      {
+        "image": "../tarball/artifacts/guest2-linux.img",
+        "vm": "guest2",
+        "base": "0x4a000000",
+        "max_len": "0x2000000",
+        "kind": 3
+      }
+    ],
+    "crates/platform-qemu-virt/config/qemu-4vm-irq.toml": [
+      {
+        "image": "../tarball/artifacts/guest1-linux.img",
+        "vm": "primacy",
+        "base": "0x44000000",
+        "max_len": "0x2000000",
+        "kind": 3
+      },
+      {
+        "image": "../tarball/artifacts/service-linux.img",
+        "vm": "service",
+        "base": "0x46000000",
+        "max_len": "0x2000000",
+        "kind": 3
+      },
+      {
+        "image": "../tarball/artifacts/guest1-linux.img",
+        "vm": "guest1",
+        "base": "0x48000000",
+        "max_len": "0x2000000",
+        "kind": 3
+      },
+      {
+        "image": "../tarball/artifacts/guest2-linux.img",
+        "vm": "guest2",
+        "base": "0x4a000000",
+        "max_len": "0x2000000",
+        "kind": 3
+      }
+    ],
+    "crates/platform-qemu-virt/config/qemu-4vm-service-fault-isolation.toml": [
+      {
+        "image": "../tarball/artifacts/primacy-stub.img",
+        "vm": "primacy",
+        "base": "0x44000000",
+        "max_len": "0x6000",
+        "kind": 2
+      },
+      {
+        "image": "../tarball/artifacts/service-linux.img",
+        "vm": "service",
+        "base": "0x46000000",
+        "max_len": "0x2000000",
+        "kind": 3
+      },
+      {
+        "image": "../tarball/artifacts/guest1-linux.img",
+        "vm": "guest1",
+        "base": "0x48000000",
+        "max_len": "0x2000000",
+        "kind": 3
+      },
+      {
+        "image": "../tarball/artifacts/guest2-linux.img",
+        "vm": "guest2",
+        "base": "0x4a000000",
+        "max_len": "0x2000000",
+        "kind": 3
+      }
+    ],
+    "crates/platform-qemu-virt/config/qemu-4vm-smmu-pcie.toml": [
+      {
+        "image": "../tarball/artifacts/primacy-stub.img",
+        "vm": "primacy",
+        "base": "0x44000000",
+        "max_len": "0x6000",
+        "kind": 2
+      },
+      {
+        "image": "../tarball/artifacts/service-linux.img",
+        "vm": "service",
+        "base": "0x46000000",
+        "max_len": "0x2000000",
+        "kind": 3
+      },
+      {
+        "image": "../tarball/artifacts/guest1-linux.img",
+        "vm": "guest1",
+        "base": "0x48000000",
+        "max_len": "0x2000000",
+        "kind": 3
+      },
+      {
+        "image": "../tarball/artifacts/guest2-linux.img",
+        "vm": "guest2",
+        "base": "0x4a000000",
+        "max_len": "0x2000000",
+        "kind": 3
+      },
+      {
+        "image": "target/murus-images/smmu-shim.mimg",
+        "vm": "shim",
+        "base": "0x4c000000",
+        "max_len": "0x2000000",
+        "kind": 2
+      }
+    ],
+    "crates/platform-qemu-virt/config/qemu-4vm-smmu-audit-reject.toml": [
+      {
+        "image": "../tarball/artifacts/primacy-stub.img",
+        "vm": "primacy",
+        "base": "0x44000000",
+        "max_len": "0x6000",
+        "kind": 2
+      },
+      {
+        "image": "../tarball/artifacts/service-linux.img",
+        "vm": "service",
+        "base": "0x46000000",
+        "max_len": "0x2000000",
+        "kind": 3
+      },
+      {
+        "image": "../tarball/artifacts/guest1-linux.img",
+        "vm": "guest1",
+        "base": "0x48000000",
+        "max_len": "0x2000000",
+        "kind": 3
+      },
+      {
+        "image": "../tarball/artifacts/guest2-linux.img",
+        "vm": "guest2",
+        "base": "0x4a000000",
+        "max_len": "0x2000000",
+        "kind": 3
+      },
+      {
+        "image": "target/murus-images/smmu-shim.mimg",
+        "vm": "shim",
+        "base": "0x4c000000",
+        "max_len": "0x2000000",
+        "kind": 2
+      }
+    ],
+    "crates/platform-qemu-virt/config/qemu-4vm-tdm.toml": [
+      {
+        "image": "../tarball/artifacts/primacy-stub.img",
+        "vm": "primacy",
+        "base": "0x44000000",
+        "max_len": "0x6000",
+        "kind": 2
+      },
+      {
+        "image": "../tarball/artifacts/service-linux.img",
+        "vm": "service",
+        "base": "0x46000000",
+        "max_len": "0x2000000",
+        "kind": 3
+      },
+      {
+        "image": "../tarball/artifacts/guest1-linux.img",
+        "vm": "guest1",
+        "base": "0x48000000",
+        "max_len": "0x2000000",
+        "kind": 3
+      },
+      {
+        "image": "../tarball/artifacts/guest2-linux.img",
+        "vm": "guest2",
+        "base": "0x4a000000",
+        "max_len": "0x2000000",
+        "kind": 3
+      }
+    ],
+    "crates/platform-qemu-virt/config/qemu-4vm-tdm-budget.toml": [
+      {
+        "image": "../tarball/artifacts/primacy-stub.img",
+        "vm": "primacy",
+        "base": "0x44000000",
+        "max_len": "0x6000",
+        "kind": 2
+      },
+      {
+        "image": "../tarball/artifacts/service-linux.img",
+        "vm": "service",
+        "base": "0x46000000",
+        "max_len": "0x2000000",
+        "kind": 3
+      },
+      {
+        "image": "../tarball/artifacts/guest1-linux.img",
+        "vm": "guest1",
+        "base": "0x48000000",
+        "max_len": "0x2000000",
+        "kind": 3
+      },
+      {
+        "image": "../tarball/artifacts/guest2-linux.img",
+        "vm": "guest2",
+        "base": "0x4a000000",
+        "max_len": "0x2000000",
+        "kind": 3
+      }
+    ],
+    "crates/platform-qemu-virt/config/qemu-4vm-full.toml": [
+      {
+        "image": "../tarball/artifacts/primacy-stub.img",
+        "vm": "primacy",
+        "base": "0x44000000",
+        "max_len": "0x6000",
+        "kind": 2
+      },
+      {
+        "image": "../tarball/artifacts/service-linux.img",
+        "vm": "service",
+        "base": "0x46000000",
+        "max_len": "0x2000000",
+        "kind": 3
+      },
+      {
+        "image": "../tarball/artifacts/guest1-linux.img",
+        "vm": "guest1",
+        "base": "0x48000000",
+        "max_len": "0x2000000",
+        "kind": 3
+      },
+      {
+        "image": "../tarball/artifacts/guest2-linux.img",
+        "vm": "guest2",
+        "base": "0x4a000000",
+        "max_len": "0x2000000",
+        "kind": 3
+      },
+      {
+        "image": "target/murus-images/smmu-shim.mimg",
+        "vm": "shim",
+        "base": "0x4c000000",
+        "max_len": "0x2000000",
+        "kind": 2
+      }
+    ]
+  }
+}

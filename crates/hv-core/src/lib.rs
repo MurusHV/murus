@@ -28,11 +28,19 @@
 #![cfg_attr(ferrocene, deny(warnings))]
 #![cfg_attr(ferrocene, deny(ferrocene::unvalidated))]
 
+pub mod config;
+pub mod image;
 pub mod ipc;
+pub mod lifecycle;
 pub mod partition;
 pub mod platform;
 pub mod scheduler;
+pub mod smmu;
 pub mod stage2;
+#[cfg(any(target_arch = "aarch64", test))]
+pub(crate) mod vgic;
+#[cfg(any(target_arch = "aarch64", test))]
+pub(crate) mod vgic_mmio;
 pub mod vm;
 
 #[cfg(target_arch = "aarch64")]
@@ -41,6 +49,12 @@ pub mod arch;
 #[cfg(target_arch = "aarch64")]
 pub mod boot;
 
+#[cfg(target_arch = "aarch64")]
+pub(crate) mod virtio;
+
+pub use lifecycle::{
+    CommandDecision, PlatformCommand, VmLifecycleState, VmStateEvent, VmStateReason,
+};
 pub use partition::Partition;
-pub use platform::{MemoryLayout, Platform};
+pub use platform::{El2Irq, Platform};
 pub use vm::{GuestContext, Vm, VmId};

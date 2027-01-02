@@ -1,88 +1,86 @@
 # SPDX-FileCopyrightText: 2026 Murus contributors
 # SPDX-License-Identifier: Apache-2.0
-# Murus Phase 0 — top-level Makefile.
+# Murus top-level Makefile.
 #
-# Targets:
-#   make build      build the hypervisor (release, aarch64-unknown-none)
-#   make run        run interactively in QEMU (prints the EL2 banner and switch
-#                   lines forever; quit with Ctrl-A x)
-#   make test       run host-side unit tests (cargo test -p murus-hv-core)
-#   make debug      suspend QEMU and start a GDB stub (localhost:1234)
-#   make test-run   deterministic run: exit via semihosting after N switches
-#                   and assert TEST PASS
-#   make test-inject build with test-run and assert an injected stage-2 fault
-#                   surfaces as TEST FAIL (needs an aarch64-capable gdb;
-#                   auto-detected, or pass GDB=/path/to/gdb)
-#   make clean      remove build artifacts
+# Top-level actions only:
+#   make help                 scenario list and plans from scenarios.json
+#   make build                release hypervisor (aarch64-unknown-none)
+#   make run [SCENARIO=...]   interactive QEMU run (default qemu-4vm)
+#   make test [SCENARIO=...]  host unit tests, or one automated QEMU scenario
+#   make check                local host-side gates
+#   make debug [SCENARIO=...] QEMU paused with a gdb stub on localhost:1234
+#   make clean                remove build output
 #
-# Environment: `cargo`/`rustc` live in `~/.cargo/bin` (not on the default PATH).
-# GNU Make runs a recipe command with no shell metacharacters through an execvp
-# fast path using Make's own process environment, so `export PATH` only affects
-# commands that actually run through a shell. CARGO and QEMU must therefore be
-# absolute paths rather than relying on `export PATH`.
+# `make run` / `make debug` use the scenario metadata for their QEMU arguments;
+# `make test SCENARIO=<name>` runs the scenario's script. Scenario metadata is
+# the single source of truth (scenarios.json, read via tools/scenario.py).
 
-# ---- Toolchain (absolute paths; see execvp note above) ----------------------
 export PATH := $(HOME)/.cargo/bin:$(PATH)
 
-TARGET        := aarch64-unknown-none
-CARGO         := $(HOME)/.cargo/bin/cargo
-QEMU_HOME     := $(HOME)/.local/qemu/bin/qemu-system-aarch64
-QEMU          := $(shell if [ -x "$(QEMU_HOME)" ]; then echo "$(QEMU_HOME)"; else command -v qemu-system-aarch64; fi)
+TARGET := aarch64-unknown-none
+CARGO  := $(HOME)/.cargo/bin/cargo
+PYTHON ?= python3
+SCENARIO ?=
 
-# Hypervisor ELF and QEMU arguments (per doc/prompt-phase0.md).
-#
-# The `-m` argument is the single source of truth for guest RAM: it is derived
-# from `RAM_SIZE_MIB` in crates/platform-qemu-virt/src/memory.rs (C2) via
-# tools/ram_mib.sh, so it can never drift from the hypervisor's view of RAM. If
-# the constant is renamed or removed, the script exits 1 and the `ifeq` guard
-# below fails the build loudly.
-RAM_MIB := $(shell tools/ram_mib.sh)
-ifeq ($(strip $(RAM_MIB)),)
-$(error failed to derive RAM_MIB from crates/platform-qemu-virt/src/memory.rs)
-endif
+.PHONY: help build run test check debug clean python-check
 
-KERNEL        := target/$(TARGET)/release/murus
-QEMU_ARGS     := -M virt,virtualization=on,gic-version=3 \
-                 -cpu cortex-a72 \
-                 -m $(RAM_MIB) \
-                 -kernel $(KERNEL) \
-                 -nographic
+# tools/ use `from __future__ import annotations`, which requires Python >= 3.7
+# (3.6 fails with "future feature annotations is not defined"). Check before any
+# target that runs the Python tooling so the error names the interpreter.
+python-check:
+	@$(PYTHON) -c 'import sys; sys.exit(0 if sys.version_info >= (3, 7) else "murus: $(PYTHON) is Python %d.%d, but Python >= 3.7 is required by tools/; set PYTHON=/path/to/python3, e.g. make PYTHON=/usr/bin/python3 help" % sys.version_info[:2])'
 
-.PHONY: all build run test debug test-run test-inject clean
+help: python-check
+	$(PYTHON) tools/scenario.py help
 
-all: build
+build: $(if $(strip $(SCENARIO)),python-check)
+	$(if $(strip $(SCENARIO)),MURUS_CONFIG=$$($(PYTHON) tools/scenario.py config $(SCENARIO)),) $(CARGO) build --release --target $(TARGET) -p murus-platform-qemu-virt
 
-build:
-	$(CARGO) build --release --target $(TARGET)
+run: python-check
+	$(PYTHON) tools/scenario.py run $(SCENARIO)
 
-# Interactive run: prints switch lines until the user quits QEMU with Ctrl-A x.
-run: build
-	$(QEMU) $(QEMU_ARGS)
-
-# Host-side unit tests (stage-2 builder, partition, VM, scheduler, IPC).
+ifeq ($(strip $(SCENARIO)),)
 test:
 	$(CARGO) test -p murus-hv-core
+	$(CARGO) test -p murus-config
+else
+test: python-check
+	$(PYTHON) tools/scenario.py test $(SCENARIO)
+endif
 
-# GDB debugging: QEMU suspends and listens on localhost:1234; connect with
-# `gdb-multiarch` from another terminal.
-debug: build
-	$(QEMU) $(QEMU_ARGS) -s -S
+debug: python-check
+	$(PYTHON) tools/scenario.py debug $(SCENARIO)
 
-# Deterministic run: build with the `test-run` feature so `boot::run` exits via
-# semihosting SYS_EXIT after TEST_SWITCHES(=12) context switches, ending QEMU
-# with the guest's exit code; 0 = TEST PASS. `make run`/`make build` remain
-# feature-free and run forever (B5: separate termination for run vs test-run).
-test-run:
-	$(CARGO) build --release --target $(TARGET) \
-		-p murus-platform-qemu-virt --features test-run
-	$(QEMU) $(QEMU_ARGS) \
-		-semihosting-config enable=on,target=native
-
-# Fault-injection regression (N-6/N-24): the script builds with test-run itself
-# and asserts that an injected stage-2 fault surfaces as `TEST FAIL` with QEMU
-# exit code 4 (and not `TEST PASS`). Requires gdb-multiarch (CI installs it).
-test-inject:
-	tools/inject-stage2-fault.sh
+# Host-side gates available on this machine. CI-only tools (cargo-deny,
+# cargo-geiger, REUSE) are invoked when installed and reported as SKIP when
+# absent; build-and-test installs them and runs the same gates.
+# tools/check-rename.py is the batch-5 machine truth check for role names,
+# connection scheme, UART escape, configs, scenarios, CI and docs.
+check: python-check
+	$(CARGO) fmt --all -- --check
+	$(CARGO) clippy --target $(TARGET) -p murus-hv-core -p murus-platform-qemu-virt -p murus-guest-stub -p murus-smmu-shim --lib --bins -- -D warnings
+	$(CARGO) clippy -p murus-hv-core --all-targets -- -D warnings
+	$(CARGO) clippy -p murus-config --all-targets -- -D warnings
+	$(CARGO) test -p murus-hv-core
+	$(CARGO) test -p murus-config
+	$(CARGO) test --doc --workspace
+	$(PYTHON) tools/scenario.py help >/dev/null
+	$(PYTHON) tools/check-rename.py
+	$(PYTHON) tools/check-docs-commands.py
+	$(PYTHON) tools/traceability.py --check
+	$(PYTHON) tools/check-platform-boundary.py
+	tools/fp-audit.sh
+	$(PYTHON) tools/unsafe_check.py
+	@if command -v cargo-deny >/dev/null 2>&1; then \
+	  if ! cargo deny check; then \
+	    mkdir -p target/cargo-home; \
+	    rm -rf target/cargo-home/advisory-dbs; \
+	    cp -R "$${HOME}/.cargo/advisory-dbs" target/cargo-home/ 2>/dev/null || true; \
+	    CARGO_HOME="$(CURDIR)/target/cargo-home" cargo deny --offline check; \
+	  fi; \
+	else echo 'SKIP cargo deny: cargo-deny not installed'; fi
+	@if command -v cargo-geiger >/dev/null 2>&1; then cargo geiger --manifest-path "$(CURDIR)/crates/guest-stub/Cargo.toml"; else echo 'SKIP cargo geiger: cargo-geiger not installed'; fi
+	@if command -v reuse >/dev/null 2>&1; then reuse lint; else echo 'SKIP REUSE lint: reuse not installed'; fi
 
 clean:
 	$(CARGO) clean

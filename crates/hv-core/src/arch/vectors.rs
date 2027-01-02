@@ -8,16 +8,12 @@
 //! `0x480` (IRQ from lower EL → CNTHP timer) — and the rest route to controlled
 //! "unexpected" handlers rather than silently branching to themselves (B2).
 
-use crate::vm::GuestContext;
-
-/// The currently running VM's context pointer (read by the trap-entry assembly,
-/// updated by the core).
-///
-/// The trap-entry assembly loads this symbol's value with `adrp`/`ldr`; `boot`
-/// updates it on every switch.
-#[no_mangle]
-pub static mut CURRENT_CONTEXT: *mut GuestContext = core::ptr::null_mut();
-
+// Trap-entry helper documentation: there is deliberately no global
+// current-context pointer in SMP builds. Each core keeps its current
+// GuestContext pointer in TPIDR_EL2 (set by the core on every context
+// switch), which keeps traps from different CPUs from stomping each other.
+// The trap-entry assembly resets SP_EL2 to the core's own stack top
+// (__stack_top - MPIDR_EL1.Aff0 * __hv_stack_size).
 core::arch::global_asm!(
     r#"
     .macro ventry label
@@ -29,8 +25,7 @@ core::arch::global_asm!(
         // Borrow [sp,#-16]! to stash the guest x30, then reuse x30 as the ctx
         // base pointer.
         str  x30, [sp, #-16]!
-        adrp x30, CURRENT_CONTEXT
-        ldr  x30, [x30, :lo12:CURRENT_CONTEXT]
+        mrs  x30, tpidr_el2
         stp  x0, x1, [x30, #0]
         stp  x2, x3, [x30, #16]
         stp  x4, x5, [x30, #32]
@@ -48,9 +43,14 @@ core::arch::global_asm!(
         stp  x28, x29, [x30, #224]
         ldr  x1, [sp], #16
         str  x1, [x30, #240]
-        // Reset the EL2 stack top so Rust call frames do not accumulate on
-        // every trap.
-        ldr  x1, =__stack_top
+        // Reset this core's EL2 stack top so Rust call frames do not accumulate
+        // on every trap. Core N's stack top is __stack_top - N*__hv_stack_size.
+        mrs  x1, mpidr_el1
+        and  x1, x1, #0xff
+        ldr  x2, =__stack_top
+        ldr  x3, =__hv_stack_size
+        mul  x1, x1, x3
+        sub  x1, x2, x1
         mov  sp, x1
         mov  x0, x30
     .endm
@@ -72,8 +72,8 @@ el2_vector_table:
     // 0x400-0x580: exceptions taken from lower EL (AArch64).
     ventry sync_lower_el    // sync, lower EL AArch64 (hvc)
     ventry irq_lower_el     // IRQ, lower EL AArch64 (CNTHP)
-    ventry lower_unexpected // FIQ, lower EL AArch64
-    ventry lower_unexpected // SError, lower EL AArch64
+    ventry lower_fiq        // FIQ, lower EL AArch64 (INV-9 containment)
+    ventry lower_serror     // SError, lower EL AArch64 (INV-9 containment)
     // 0x600-0x780: exceptions taken from lower EL (AArch32). Never taken in
     // Phase 0 (HCR_EL2.RW = 1 keeps the guest in AArch64).
     ventry el2_unexpected   // sync, lower EL AArch32
@@ -97,12 +97,25 @@ irq_lower_el:
     bl   hv_irq_handler
     b    .
 
-    // Lower-EL FIQ/SError: save guest GPRs then call the Rust handler.
-    .global lower_unexpected
-    .type lower_unexpected, %function
-lower_unexpected:
+    // Lower-EL FIQ/SError: save guest GPRs then call the Rust asynchronous
+    // fault handler with the fault kind (x1: 1 = FIQ, 2 = SError). EL2
+    // contains the fault to the current VM instead of resetting the platform
+    // (ADR-017 INV-9); EL2-internal/nested unexpected exceptions still take
+    // the el2_unexpected fatal path (INV-6).
+    .global lower_fiq
+    .type lower_fiq, %function
+lower_fiq:
     save_guest_gprs
-    bl   lower_unexpected_handler
+    mov  x1, #1
+    bl   hv_async_handler
+    b    .
+
+    .global lower_serror
+    .type lower_serror, %function
+lower_serror:
+    save_guest_gprs
+    mov  x1, #2
+    bl   hv_async_handler
     b    .
 
     // EL2-level unexpected: no guest GPRs to save (the GPRs are the

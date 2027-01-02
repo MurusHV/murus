@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: 2026 Murus contributors
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "murus-config"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Host-side Murus configuration parser, validator and code generator"
+
+[dependencies]
+murus-hv-core = { path = "../hv-core" }
+toml = { version = "0.8", default-features = false, features = ["parse"] }
+
+[lints]
+workspace = true

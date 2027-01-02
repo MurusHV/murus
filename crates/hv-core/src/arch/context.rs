@@ -8,8 +8,8 @@
 //! are read/written by name here with `mrs`/`msr`. Finally [`restore_and_eret`]
 //! restores the GPRs and `eret`s.
 
-use crate::vm::GuestContext;
 use super::sysregs::{mrs, msr};
+use crate::vm::GuestContext;
 
 /// Saves the current guest's non-GPR system-register state into `ctx`.
 ///
@@ -33,6 +33,8 @@ pub unsafe fn save_sysregs(ctx: &mut GuestContext) {
     ctx.sp_el1 = mrs!("sp_el1");
     ctx.elr_el1 = mrs!("elr_el1");
     ctx.spsr_el1 = mrs!("spsr_el1");
+    ctx.esr_el1 = mrs!("esr_el1");
+    ctx.far_el1 = mrs!("far_el1");
     ctx.sctlr_el1 = mrs!("sctlr_el1");
     ctx.tcr_el1 = mrs!("tcr_el1");
     ctx.ttbr0_el1 = mrs!("ttbr0_el1");
@@ -51,6 +53,43 @@ pub unsafe fn save_sysregs(ctx: &mut GuestContext) {
     // either (A4) — the virtual timer is Phase 1 scope. The field stays in
     // `GuestContext` for Phase 1 but is unused here.
     ctx.cntkctl_el1 = mrs!("cntkctl_el1");
+}
+
+/// Saves the current vCPU's vGIC virtual CPU interface state into `ctx`.
+///
+/// The `ICH_VMCR_EL2`, `ICH_AP*R*_EL2` and `ICH_LR*_EL2` registers describe
+/// the currently scheduled vCPU's virtual CPU interface; they are not banked by
+/// hardware across vCPU switches. When two vCPUs share one pCPU (static TDM),
+/// the outgoing vCPU's list/active-priority state must be saved and the
+/// incoming vCPU's state restored, otherwise a pending/active virtual
+/// interrupt leaks across vCPUs. Call after any maintenance handler has cleared
+/// completed list registers and immediately before switching away.
+///
+/// # Safety
+/// Must be called at EL2 while the outgoing vCPU is current. Callers must pair
+/// it with [`restore_vgic_state`] for the incoming vCPU.
+pub unsafe fn save_vgic_state(ctx: &mut GuestContext) {
+    ctx.vgic_vmcr = mrs!("ich_vmcr_el2");
+    // ICH_AP*R*_EL2 are not accessible on all GICv3 implementations at EL2
+    // (QEMU's virt GICv3 traps them), so per-vCPU active-priority state is
+    // left to the hardware/guest path until batch 6's full vGIC split.
+    ctx.vgic_lr0 = mrs!("ich_lr0_el2");
+    ctx.vgic_lr1 = mrs!("ich_lr1_el2");
+    ctx.vgic_lr2 = mrs!("ich_lr2_el2");
+    ctx.vgic_lr3 = mrs!("ich_lr3_el2");
+}
+
+/// Restores a vCPU's vGIC virtual CPU interface state from `ctx`.
+///
+/// # Safety
+/// Must be called at EL2 immediately before ERET into the vCPU described by
+/// `ctx`, with that vCPU's stage-2/context already selected.
+pub unsafe fn restore_vgic_state(ctx: &GuestContext) {
+    msr!("ich_vmcr_el2", ctx.vgic_vmcr);
+    msr!("ich_lr0_el2", ctx.vgic_lr0);
+    msr!("ich_lr1_el2", ctx.vgic_lr1);
+    msr!("ich_lr2_el2", ctx.vgic_lr2);
+    msr!("ich_lr3_el2", ctx.vgic_lr3);
 }
 
 /// Restores a guest's non-GPR system-register state (without the GPRs or
@@ -72,6 +111,8 @@ pub unsafe fn restore_sysregs(ctx: &GuestContext) {
     msr!("sp_el1", ctx.sp_el1);
     msr!("elr_el1", ctx.elr_el1);
     msr!("spsr_el1", ctx.spsr_el1);
+    msr!("esr_el1", ctx.esr_el1);
+    msr!("far_el1", ctx.far_el1);
     msr!("sctlr_el1", ctx.sctlr_el1);
     msr!("tcr_el1", ctx.tcr_el1);
     msr!("ttbr0_el1", ctx.ttbr0_el1);

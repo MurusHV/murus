@@ -1,0 +1,237 @@
+# SPDX-FileCopyrightText: 2026 Murus contributors
+# SPDX-License-Identifier: Apache-2.0
+#
+# Four-VM SMMU/PCIe scenario: primacy stub, service owns SMMU shim/Pcie, guest1 virtio owner, guest2 2 vCPU with static TDM.
+[hypervisor]
+name = "smmu-pcie"
+version = 1
+smp = true
+fp_test = true
+
+[memory]
+base = 0x40000000
+size = 0x80000000
+
+[[vm]]
+name = "primacy"
+kind = "stub"
+vcpus = 1
+pcpu = 0
+safety = true
+ram_base = 0x50000000
+ram_size = 0x08000000
+image = "primacy-stub.img"
+staging_base = 0x44000000
+staging_max_len = 0x00006000
+entry_offset = 0
+load_offset = 0
+uart_base = 0x0a000000
+uart_irq = 32
+descriptor_base = 0x50006000
+boot_group = 0
+executable = true
+
+[[vm]]
+name = "service"
+kind = "linux"
+vcpus = 1
+pcpu = 1
+safety = false
+ram_base = 0x58000000
+ram_size = 0x10000000
+image = "service-linux.img"
+staging_base = 0x46000000
+staging_max_len = 0x02000000
+entry_offset = 0
+load_offset = 0
+uart_base = 0x0a001000
+uart_irq = 33
+descriptor_base = 0x65000000
+boot_group = 0
+executable = true
+
+[[vm]]
+name = "guest1"
+kind = "linux"
+vcpus = 1
+pcpu = 2
+safety = false
+ram_base = 0x68000000
+ram_size = 0x10000000
+image = "guest1-linux.img"
+staging_base = 0x48000000
+staging_max_len = 0x02000000
+entry_offset = 0
+load_offset = 0
+uart_base = 0x0a002000
+uart_irq = 34
+descriptor_base = 0x00000000
+boot_group = 0
+executable = true
+
+[[vm]]
+name = "guest2"
+kind = "linux"
+vcpus = 2
+pcpu = 3
+safety = false
+ram_base = 0x78000000
+ram_size = 0x40000000
+image = "guest2-linux.img"
+staging_base = 0x4a000000
+staging_max_len = 0x02000000
+entry_offset = 0
+load_offset = 0
+uart_base = 0x0a003000
+uart_irq = 39
+descriptor_base = 0x00000000
+boot_group = 0
+executable = true
+
+[[irq]]
+intid = 32
+vm = "primacy"
+vcpu = 0
+
+[[irq]]
+intid = 33
+vm = "service"
+vcpu = 0
+
+[[irq]]
+intid = 34
+vm = "guest1"
+vcpu = 0
+
+[[irq]]
+intid = 39
+vm = "guest2"
+vcpu = 0
+
+[[irq]]
+intid = 35
+vm = "service"
+vcpu = 0
+
+[[irq]]
+intid = 36
+vm = "service"
+vcpu = 0
+
+[[irq]]
+intid = 37
+vm = "service"
+vcpu = 0
+
+[[irq]]
+intid = 38
+vm = "service"
+vcpu = 0
+
+[[irq]]
+intid = 48
+vm = "guest1"
+vcpu = 0
+
+[[irq]]
+intid = 49
+vm = "guest1"
+vcpu = 0
+
+[[irq]]
+intid = 50
+vm = "guest1"
+vcpu = 0
+
+[[virtio]]
+vm = "guest1"
+name = "blk"
+reg_base = 0x0b000000
+reg_size = 0x1000
+queue_base = 0x68f00000
+queue_size = 0x10000
+doorbell = 0x0b000050
+irq = 48
+
+[[virtio]]
+vm = "guest1"
+name = "net"
+reg_base = 0x0b001000
+reg_size = 0x1000
+queue_base = 0x68f10000
+queue_size = 0x10000
+doorbell = 0x0b001050
+irq = 49
+mac = "52:54:00:12:34:56"
+
+[[virtio]]
+vm = "guest1"
+name = "vsock"
+reg_base = 0x0b002000
+reg_size = 0x1000
+queue_base = 0x68f20000
+queue_size = 0x10000
+doorbell = 0x0b002050
+irq = 50
+
+[shim]
+vm = "service"
+image = "smmu-shim.mimg"
+staging_base = 0x4c000000
+staging_max_len = 0x02000000
+entry_offset = 0x08000000
+load_offset = 0x08000000
+
+[pcie]
+host_vm = "service"
+ecam_pa = 0x4010000000
+ecam_ipa = 0xC0000000
+ecam_size = 0x10000000
+mmio_pa = 0x10000000
+mmio_size = 0x2EFF0000
+mmio64_pa = 0x8000000000
+mmio64_ipa = 0xE0000000
+mmio64_size = 0x10000000
+io_pa = 0x3EFF0000
+io_size = 0x10000
+
+[[pcie.device]]
+name = "blk"
+rid = 0x08
+bypass = false
+
+[[pcie.device]]
+name = "net"
+rid = 0x10
+bypass = false
+
+[[pcie.device]]
+name = "serial"
+rid = 0x18
+bypass = false
+
+[smmu]
+owner_vm = "service"
+base = 0x09050000
+size = 0x20000
+stream_table_base = 0x66000000
+log2size = 6
+inject_unauthorized = false
+
+[[tdm]]
+pcpu = 3
+period_us = 2000
+
+[[tdm.slots]]
+vm = "guest2"
+vcpu = 0
+budget_us = 1000
+
+[[tdm.slots]]
+vm = "guest2"
+vcpu = 1
+budget_us = 1000
+
+[[boot_group]]
+id = 0
+members = ["primacy", "service", "guest1", "guest2"]
