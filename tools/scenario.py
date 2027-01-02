@@ -15,6 +15,27 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import testlib as tl
 
 
+# Mirror of hv-core's staging descriptor limits (PAGE_SIZE and
+# IMAGE_STAGING_MAX_LEN) so the scenario metadata cannot drift silently.
+STAGING_PAGE = 4096
+STAGING_MAX_LEN = 64 * 1024 * 1024 + STAGING_PAGE
+STAGING_KINDS = (2, 3)
+
+
+def staging_number(image: dict, config: str, key: str) -> int:
+    value = image[key]
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        raise AssertionError(
+            f"staging {config} {image.get('vm')}: {key}={value!r} is not a number"
+        )
+    try:
+        return value if isinstance(value, int) else int(value, 0)
+    except ValueError as exc:
+        raise AssertionError(
+            f"staging {config} {image.get('vm')}: {key}={value!r} is not a number"
+        ) from exc
+
+
 def validate_metadata() -> None:
     data = tl.metadata()
     names = set()
@@ -25,6 +46,25 @@ def validate_metadata() -> None:
         for image in images:
             for key in ("image", "vm", "base", "max_len", "kind"):
                 assert key in image, f"staging {config}: missing {key}"
+            base = staging_number(image, config, "base")
+            max_len = staging_number(image, config, "max_len")
+            kind = staging_number(image, config, "kind")
+            assert base % STAGING_PAGE == 0, (
+                f"staging {config} {image.get('vm')}: base={image['base']!r} "
+                "is not page aligned"
+            )
+            assert max_len % STAGING_PAGE == 0, (
+                f"staging {config} {image.get('vm')}: max_len={image['max_len']!r} "
+                "is not page aligned"
+            )
+            assert STAGING_PAGE <= max_len <= STAGING_MAX_LEN, (
+                f"staging {config} {image.get('vm')}: max_len={image['max_len']!r} "
+                f"is outside [{STAGING_PAGE:#x}, {STAGING_MAX_LEN:#x}]"
+            )
+            assert kind in STAGING_KINDS, (
+                f"staging {config} {image.get('vm')}: kind={image['kind']!r} "
+                f"must be one of {STAGING_KINDS}"
+            )
     for item in data["scenarios"]:
         name = item["scenario"]
         assert name not in names, f"duplicate scenario {name}"

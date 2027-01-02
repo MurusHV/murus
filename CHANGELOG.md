@@ -8,6 +8,14 @@
 
 ## [Unreleased]
 
+### Fixed (2027-01-02 第十轮 review 核实 N-31～N-35)
+
+- console 测试链路：`tools/console_check.py` 的 `Link` 在 `connect` 探测与 `pump`/`expect` 读到 EOF 时标记 `closed`，`wait_log`/`expect`/`expect_regex` 在 peer 关闭时立即以 `console: peer closed ...` 失败；`connect` 对 QEMU 接受后立即关闭的启动竞态重连一次，持续关闭在数秒内失败，不再耗尽整段超时。`wait_log` 同时接受预生成的日志回调，`text` 超时未命中也带缺失标记与尾部。
+- `hv-core` 的 `reset_vm`：SMMU owner（`shim_vm`）重建前校验 shim 与 service Linux 两个镜像，坏镜像返回 `false` 并让外部重启回 `RestartRejected`/`rebuild-failed`（不再出现先装载后退出）；冷启动 `smmu_handle_probe_fault` 的装载失败仍稳定 `exit(2)`。`qemu-4vm-image-reload-reject` 扩展为 guest1 与 SMMU owner 两段反向/恢复校验，并断言整机只 boot 一次。
+- staging 元数据机判：`tools/check-rename.py` 校验各配置 `staging` 条目的 `base`/`max_len`/`kind` 与对应 VM/`shim` 配置一致；`tools/scenario.py` 校验 staging 的对齐、长度上下限与 kind 集合。
+- 构建脚本与注释：`guests/scripts/build-primacy-stub.sh` 在 `murus/` 内调用 cargo/rustc，工作区根与 `murus/` 两处调用均可用；`murus/README.md`、`guests/README.md` 同步构建调用说明。`murus-config`、`image.rs`、`platform-qemu-virt/build.rs` 的注释更新为 staging 实现后的真实职责与依赖输入。
+- 验证：`qemu-4vm-image-reload-reject`、`qemu-4vm-full`、`qemu-4vm-console`（`CONSOLE_ESCAPE=0x1d`）、`qemu-4vm-single-uart`（`CONSOLE_ESCAPE=0x02`）全部 PASS；`check-rename` 正反两向 PASS/FAIL/PASS；console peer 关闭注入均在 0.3 s 内以 `peer closed` 失败。
+
 ### Changed (2026-12-31 M9 真板前研契约与证据收口)
 
 - 收口文档：`docs/murus-archive/design/phase2-preflight.md` 新增「真板引导器/分区加载契约」节并追加两项未勾选的真板前置项（启动期校验/拷贝开销实测、staging 常驻占用在完整平台内存图中的 2 GiB/`RAM_SIZE_MIB` 预算复核）；`architecture-decisions.md` ADR-019 追加 2026-12-31 实现说明（staging 布局/字段/错误码、四条装载路径、场景装载元数据、角色产物命名、验收结果）；`aou-assumptions.md` AOU-038–042 补齐 2026-12-31 当前状态；`requirements.md` 追加 E1 对账（无新增需求 ID，保持 95 项 = 26 doctest + 69 书面降级）；`platform-trait-freeze.md`/`architecture-freeze.md` 追加现行确认（`Platform` trait 保持 `platform-trait-1.3.0` 未变更）。

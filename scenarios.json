@@ -693,7 +693,7 @@
     },
     {
       "scenario": "qemu-4vm-image-reload-reject",
-      "description": "M6 reverse injection: corrupt staging is refused on reload and a restored image reloads through reset_vm",
+      "description": "Reverse injection: corrupt staging is refused on reload and restored guest1 and SMMU-owner images reload through reset_vm",
       "config": "crates/platform-qemu-virt/config/qemu-4vm-full.toml",
       "kind": "auto",
       "build_hypervisor": true,
@@ -705,7 +705,7 @@
       "console": "none",
       "console_port": null,
       "timeout_s": 300,
-      "success": "corrupt staged-image CRC makes reset_vm report rebuild-failed without completing; restoring the CRC lets the same restart path complete and guest1 boot",
+      "success": "corrupt staged-image CRC makes reset_vm report rebuild-failed without completing for guest1 and the SMMU owner service (other VMs untouched); restoring the CRC lets the same restart path complete, replay the SMMU sequence and boot",
       "script": "tools/test-image-reload.py",
       "script_args": [],
       "ci_job": "qemu-guest-scenarios",

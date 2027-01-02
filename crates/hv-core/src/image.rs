@@ -310,8 +310,9 @@ pub fn offsets(image: &[u8]) -> (u64, u64) {
 
 /// Builds the 64-byte image header for `payload` into `out`.
 ///
-/// Used by the host build tool (`murus-config`) to wrap guest payloads; the
-/// runtime only parses headers. Returns the number of bytes written (64).
+/// Used by the platform build script (`crates/platform-qemu-virt/build.rs`) to
+/// wrap guest payloads; the runtime only parses headers. Returns the number of
+/// bytes written (64).
 ///
 /// # Examples
 ///

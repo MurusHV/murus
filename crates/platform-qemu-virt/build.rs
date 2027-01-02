@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Build script for `murus-platform-qemu-virt`.
 //!
-//! Three jobs:
+//! Four jobs:
 //! 1. The Ferrocene probe (same as every other crate).
 //! 2. On `aarch64-unknown-none`, link the final hypervisor image with the
 //!    absolute path of `linker.ld` (only for the `murus` bin, not the lib).

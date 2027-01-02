@@ -2436,10 +2436,18 @@ unsafe fn reset_vm(index: usize) -> bool {
         // state or hardware. An invalid staged image fails the reset instead
         // of silently skipping the copy and reporting success.
         if shim_vm {
+            // The SMMU owner reloads two staged images: the shim now and its
+            // Linux image after the lock probe. Validate both before clearing
+            // state so a corrupt owner image rejects the reset instead of
+            // reporting completion and aborting the machine from the deferred
+            // load path.
             if let Some(shim) = config.shim {
                 if validate_shim_image(shim, vm_cfg).is_err() {
                     return false;
                 }
+            }
+            if validate_vm_image(vm_cfg).is_err() {
+                return false;
             }
         } else if validate_vm_image(vm_cfg).is_err() {
             return false;

@@ -1,17 +1,16 @@
 // SPDX-FileCopyrightText: 2026 Murus contributors
 // SPDX-License-Identifier: Apache-2.0
-//! Host-side configuration parser, validator, image wrapper and code
-//! generator for Murus.
+//! Host-side configuration parser, validator and code generator for Murus.
 //!
 //! # Behavior
 //!
 //! [`load`] parses a TOML configuration file, resolves symbolic VM names to
-//! indices, wraps raw guest artifacts in the Murus image format (or accepts
-//! pre-wrapped images), computes the FNV-1a 64 hash of the normalized TOML
-//! source, and runs [`murus_hv_core::config::validate`] on the result.
-//! [`generate`] additionally writes one `*.mimg` per VM and a
-//! `murus_config.rs` module into the output directory, which the platform
-//! crate includes with `include!`.
+//! indices, computes the FNV-1a 64 hash of the normalized TOML source, records
+//! each VM's staging descriptor without reading any guest image, and runs
+//! [`murus_hv_core::config::validate`] on the result.
+//! [`generate`] writes only the `murus_config.rs` module into the output
+//! directory, which the platform crate includes with `include!`; guest image
+//! payloads are neither read nor embedded here.
 //!
 //! The runtime never sees TOML; it only receives the generated `'static`
 //! [`murus_hv_core::config::Config`] and validates it again.
@@ -157,7 +156,7 @@ pub struct Loaded {
     pub config: &'static Config,
     /// FNV-1a 64 hash of the normalized TOML source.
     pub hash: u64,
-    /// Input files (config, stub, images) that should trigger a rebuild.
+    /// Input files for build-script dependency tracking (the configuration TOML).
     pub inputs: Vec<PathBuf>,
 }
 

@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Murus contributors
 # SPDX-License-Identifier: Apache-2.0
-"""M6 reverse injection: a reload must not bypass staging validation.
+"""Reverse injection: a reload must not bypass staging validation.
 
 Uses the product `qemu-4vm-full` configuration and the QEMU platform event
 fixture. After guest1 faults, its staging image CRC is corrupted through the
 gdb debug entry; an ADR-018 external restart then reaches the shared
 `reset_vm` reload path and must be rejected deterministically with
 `rebuild-failed` before touching VM state. Restoring the CRC and issuing the
-next sequence proves the same path then completes the reload.
+next sequence proves the same path then completes the reload. The same
+sequence then runs for the SMMU owner (`service`), whose reset reloads both
+the shim and its Linux image: a corrupt owner image must be rejected before
+state is cleared, with the other VMs untouched.
 """
 from __future__ import annotations
 
@@ -30,6 +33,8 @@ GICR_ISPENDR0 = 0x200
 FIQ_FIXTURE_SGI = 15
 ACTION_RESTART = 1
 IMAGE_CRC_OFFSET = 28
+SERVICE_INDEX = 1
+SERVICE_CORE = 1
 
 
 def text_of(paths) -> str:
@@ -139,8 +144,16 @@ def main() -> int:
         image for image in tl.staging_images(item["config"]) if image["vm"] == "guest1"
     )
     crc_addr = guest1["base"] + IMAGE_CRC_OFFSET
+    service = next(
+        image for image in tl.staging_images(item["config"]) if image["vm"] == "service"
+    )
+    service_crc_addr = service["base"] + IMAGE_CRC_OFFSET
     print(
         f"{name}: guest1 staging base={hex(guest1['base'])} crc_addr={hex(crc_addr)}",
+        flush=True,
+    )
+    print(
+        f"{name}: service staging base={hex(service['base'])} crc_addr={hex(service_crc_addr)}",
         flush=True,
     )
 
@@ -277,21 +290,120 @@ def main() -> int:
             forbidden=global_forbidden,
         )
 
+        # Second segment: the SMMU owner (`service`). `reset_vm` must validate
+        # the owner's Linux image as well as the shim before clearing state;
+        # a corrupt owner image must reject the restart without touching the
+        # other three VMs, and restoring it must replay the SMMU sequence.
+        before = text_of(logs_list)
+        run_gdb(gdb, gdb_fault_script(handler, SERVICE_CORE), gdb_dir / "fault-service.gdb")
+        wait_added(
+            logs_list,
+            before,
+            [
+                '[Murus] guest async fault vm1 name="service" kind=fiq core=1',
+                "[Murus] vm-state vm=service idx=1 state=halted reason=async-fault seq=0",
+            ],
+            60,
+            name + " service fault",
+            proc,
+            forbidden=global_forbidden,
+        )
+
+        run_gdb(
+            gdb,
+            gdb_flip_script(handler, service_crc_addr),
+            gdb_dir / "corrupt-service-crc.gdb",
+        )
+        before = text_of(logs_list)
+        run_gdb(
+            gdb,
+            gdb_command_script(handler, control, SERVICE_INDEX, 3),
+            gdb_dir / "restart-service-bad.gdb",
+        )
+        wait_added(
+            logs_list,
+            before,
+            [
+                "[Murus] external restart accepted vm=service idx=1 action=1 seq=3",
+                "[Murus] vm-state vm=service idx=1 state=restart-rejected reason=rebuild-failed seq=3",
+                "[Murus] external restart rejected vm=service idx=1 action=1 seq=3 reason=rebuild-failed",
+            ],
+            60,
+            name + " corrupt owner reload rejected",
+            proc,
+            forbidden=global_forbidden,
+        )
+        rejected = text_of(logs_list)
+        if "[Murus] external restart completed vm=service idx=1 action=1 seq=3" in rejected:
+            raise AssertionError(f"{name}: corrupt owner reload reported completion")
+        time.sleep(1.0)
+        still_alive = text_of(logs_list)
+        if proc.poll() is not None:
+            raise AssertionError(f"{name}: QEMU exited after owner restart rejection")
+        if still_alive.count("Type-1 hypervisor booting") != 1:
+            raise AssertionError(f"{name}: owner restart rejection reset the machine")
+
+        # Restore the owner image and retry the same reset_vm path.
+        run_gdb(
+            gdb,
+            gdb_flip_script(handler, service_crc_addr),
+            gdb_dir / "restore-service-crc.gdb",
+        )
+        before = text_of(logs_list)
+        run_gdb(
+            gdb,
+            gdb_command_script(handler, control, SERVICE_INDEX, 4),
+            gdb_dir / "restart-service-good.gdb",
+        )
+        wait_added(
+            logs_list,
+            before,
+            [
+                "[Murus] vm-state vm=service idx=1 state=restart-accepted reason=external-restart seq=4",
+                "[Murus] external restart accepted vm=service idx=1 action=1 seq=4",
+                "[Murus] vm-state vm=service idx=1 state=restart-completed reason=external-restart seq=4",
+                "[Murus] external restart completed vm=service idx=1 action=1 seq=4",
+                "[Murus] vm-state vm=service idx=1 state=running reason=external-restart seq=4",
+            ],
+            120,
+            name + " restored owner reload accepted/completed",
+            proc,
+            forbidden=global_forbidden,
+        )
+        wait_added(
+            logs_list,
+            before,
+            [
+                "[smmu] audit ok",
+                "[smmu] lock ok",
+                "[smmu] lock probe fault",
+                "[smmu] shim->linux switch",
+                "[service] linux booted",
+            ],
+            180,
+            name + " restored owner SMMU replay and boot",
+            proc,
+            forbidden=global_forbidden,
+        )
+
         time.sleep(1.0)
         final = text_of(logs_list)
         for bad in global_forbidden:
             if bad in final:
                 raise AssertionError(f"{name}: forbidden marker after reload: {bad!r}")
-        if final.count("[Murus] external restart completed") != 1:
-            raise AssertionError(f"{name}: expected exactly one completed reload")
-        if final.count("[Murus] external restart rejected") != 1:
-            raise AssertionError(f"{name}: expected exactly one rejected reload")
+        if final.count("[Murus] external restart completed") != 2:
+            raise AssertionError(f"{name}: expected exactly two completed reloads")
+        if final.count("[Murus] external restart rejected") != 2:
+            raise AssertionError(f"{name}: expected exactly two rejected reloads")
+        if final.count("Type-1 hypervisor booting") != 1:
+            raise AssertionError(f"{name}: unexpected hypervisor reboot")
     finally:
         stop.set()
         tl.stop(proc)
     print(
-        f"{name}: corrupt staging reload rejected with rebuild-failed; "
-        "restored image reloaded through reset_vm",
+        f"{name}: corrupt staging reloads rejected with rebuild-failed for "
+        "guest1 and the SMMU owner service; restored images reloaded "
+        "through reset_vm",
         flush=True,
     )
     return tl.finish(name, 0)

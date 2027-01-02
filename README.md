@@ -79,7 +79,7 @@ primacy 需要运行 Linux IRQ 自测，使用 `guest1-linux.img`。
 - **Rust**：`rust-toolchain.toml` 固定 1.99.1（Ferrocene 基线），`cargo` 在 `~/.cargo/bin`。
 - **基础工具**：Python 3、GNU make、QEMU（`qemu-system-aarch64`）。
 - **clang**：`guest-stub` / `smmu-shim` 的 EL1 入口汇编要求 clang 兼容汇编器；仅装普通 GCC `cc` 不够。
-- **Linux guest 场景**：与 `murus` 同级检出 `guests` 和 `service-vm`，并在工作区根执行一次 `guests/scripts/build-all.sh`；该命令生成 `../tarball/artifacts/` 与 `SHA256SUMS`（构建产物，不提交 Git）。musl 交叉工具链与 guest 工件构建链见 [toolchain-setup.md](https://github.com/MurusHV/docs/blob/develop/murus-archive/design/toolchain-setup.md)。
+- **Linux guest 场景**：与 `murus` 同级检出 `guests` 和 `service-vm`，并在工作区根执行一次 `guests/scripts/build-all.sh`（脚本不依赖当前目录，也可在 `murus/` 下调用）；该命令生成 `../tarball/artifacts/` 与 `SHA256SUMS`（构建产物，不提交 Git）。musl 交叉工具链与 guest 工件构建链见 [toolchain-setup.md](https://github.com/MurusHV/docs/blob/develop/murus-archive/design/toolchain-setup.md)。
 - **故障注入场景**：另需 aarch64 gdb（CI 使用 `gdb-multiarch`）。
 
 ### 最短路径：先确认 hypervisor 能启动
@@ -96,7 +96,7 @@ make test SCENARIO=qemu-4vm-smoke          # 4 VM 全 stub 冒烟，期望 TEST 
 ### 完整产品形态：构建 guest 工件后验证组合
 
 ```sh
-# 在工作区根（与 murus/ 同级）执行一次
+# 在工作区根（与 murus/ 同级）执行一次；也可在 murus/ 下调用 ../guests/scripts/build-all.sh
 guests/scripts/build-all.sh
 
 # 回到 murus/

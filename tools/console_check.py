@@ -27,6 +27,7 @@ class Link:
         self.sock = sock
         self.buf = b""
         self.history = b""
+        self.closed = False
 
     def pump(self, timeout: float = 0.05) -> None:
         self.sock.settimeout(timeout)
@@ -34,11 +35,30 @@ class Link:
             while True:
                 chunk = self.sock.recv(4096)
                 if not chunk:
+                    self.closed = True
                     break
                 self.buf += chunk
                 self.history += chunk
-        except (socket.timeout, BlockingIOError, OSError):
+        except (socket.timeout, BlockingIOError):
             pass
+        except OSError:
+            self.closed = True
+
+    def probe(self, timeout: float = 0.2) -> None:
+        """Reads pending bytes once and records whether the peer already closed."""
+        self.sock.settimeout(timeout)
+        try:
+            chunk = self.sock.recv(4096)
+        except (socket.timeout, BlockingIOError):
+            return
+        except OSError:
+            self.closed = True
+            return
+        if not chunk:
+            self.closed = True
+            return
+        self.buf += chunk
+        self.history += chunk
 
     def pump_for(self, seconds: float) -> None:
         end = time.monotonic() + seconds
@@ -69,6 +89,11 @@ class Link:
                 segment = self.buf[:stop]
                 self.buf = self.buf[stop:]
                 return segment
+            if self.closed:
+                raise AssertionError(
+                    f"console: peer closed while waiting for {label} {text!r}; "
+                    f"tail={self.history[-1500:]!r}"
+                )
         raise AssertionError(
             f"console: timeout waiting for {label} {text!r}; "
             f"tail={self.history[-1500:]!r}"
@@ -84,6 +109,11 @@ class Link:
             if match is not None:
                 self.buf = self.buf[match.end():]
                 return match
+            if self.closed:
+                raise AssertionError(
+                    f"console: peer closed while waiting for regex {label} {pattern!r}; "
+                    f"tail={self.history[-1500:]!r}"
+                )
         raise AssertionError(
             f"console: timeout waiting for regex {label} {pattern!r}; "
             f"tail={self.history[-1500:]!r}"
@@ -92,15 +122,36 @@ class Link:
 
 def connect(port: int, timeout: float = 20.0) -> Link:
     end = time.monotonic() + timeout
-    last_error: typing.Optional[OSError] = None
+    last_error: typing.Optional[object] = None
+    accepted_closed = 0
     while time.monotonic() < end:
         try:
             sock = socket.create_connection(("127.0.0.1", port), timeout=0.5)
-            sock.settimeout(0.2)
-            return Link(sock)
         except OSError as exc:
             last_error = exc
             time.sleep(0.2)
+            continue
+        link = Link(sock)
+        # The QEMU TCP chardev can accept a connection and close it right away
+        # during startup. Probe once so a dead link is never handed to a test;
+        # one reconnect rides out that transient race, while a peer that keeps
+        # closing fails fast with an explicit `peer closed` error.
+        link.probe(0.3)
+        if link.closed:
+            accepted_closed += 1
+            try:
+                sock.close()
+            except OSError:
+                pass
+            last_error = f"peer closed the console connection after accept (attempt {accepted_closed})"
+            if accepted_closed >= 2:
+                raise AssertionError(
+                    f"console: peer closed 127.0.0.1:{port}: {last_error}"
+                )
+            time.sleep(0.2)
+            continue
+        sock.settimeout(0.2)
+        return link
     raise AssertionError(
         f"console: could not connect to 127.0.0.1:{port}: {last_error}"
     )
@@ -124,6 +175,12 @@ def wait_log(
         for bad in forbidden:
             if bad in text:
                 raise AssertionError(f"{label}: unexpected marker {bad!r}")
+        if link.closed:
+            missing = [marker for marker in markers if marker not in text]
+            raise AssertionError(
+                f"{label}: peer closed; missing={missing}; "
+                f"tail={text[-1500:]!r}"
+            )
         time.sleep(0.05)
     missing = [marker for marker in markers if marker not in text]
     raise AssertionError(

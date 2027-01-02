@@ -141,6 +141,20 @@ def check_escape() -> None:
     fail("console escape", errors)
 
 
+def staging_value(value: object) -> int | None:
+    """Normalize a scenario staging number (TOML int or JSON 0x string)."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        try:
+            return int(value, 0)
+        except ValueError:
+            return None
+    return None
+
+
 def cfg_parse(path: Path) -> Dict[str, object]:
     data: Dict[str, object] = {}
     current: Dict[str, object] = data
@@ -380,9 +394,24 @@ def check_scenarios() -> None:
         cfg_images = {
             vm.get("name"): Path(str(vm.get("image", ""))).name for vm in cfg.get("vm", [])
         }
+        # Numeric staging descriptors are a second copy of the configuration
+        # truth; compare base/max_len/kind field by field (normalized).
+        cfg_staging: Dict[str, Dict[str, object]] = {
+            str(vm.get("name")): {
+                "base": vm.get("staging_base"),
+                "max_len": vm.get("staging_max_len"),
+                "kind": 3 if vm.get("kind") == "linux" else 2,
+            }
+            for vm in cfg.get("vm", [])
+        }
         shim = cfg.get("shim")
         if isinstance(shim, dict) and shim.get("image"):
             cfg_images["shim"] = Path(str(shim["image"])).name
+            cfg_staging["shim"] = {
+                "base": shim.get("staging_base"),
+                "max_len": shim.get("staging_max_len"),
+                "kind": 2,
+            }
         seen = set()
         for entry in entries:
             vm_name = entry.get("vm")
@@ -394,6 +423,18 @@ def check_scenarios() -> None:
                 errors.append(
                     f"{cfg_rel}: staging image for {vm_name} is {image!r}, config uses {cfg_images[vm_name]!r}"
                 )
+            expected = cfg_staging.get(str(vm_name))
+            if expected is not None:
+                for key in ("base", "max_len", "kind"):
+                    want = expected[key]
+                    got = staging_value(entry.get(key))
+                    if not isinstance(want, int):
+                        continue
+                    if got != want:
+                        errors.append(
+                            f"{cfg_rel}: staging {vm_name} {key}={entry.get(key)!r}, "
+                            f"config uses {want!r}"
+                        )
             if image in ("Image", "guest-linux.img", "initramfs.cpio.gz", "rootfs.ext2"):
                 errors.append(f"{cfg_rel}: staging still references legacy artifact {image}")
         if seen != set(cfg_images):
