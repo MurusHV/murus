@@ -113,10 +113,10 @@ make test SCENARIO=qemu-4vm-full          # TDM + IPC + virtio + SMMU/PCIe + con
 make run SCENARIO=qemu-4vm-console
 ```
 
-再开一个终端连接 console。`stty raw -echo` 关闭本终端的行缓冲、回显和信号处理，避免 escape 前缀或控制字符被本地终端吞掉；`nc` 结束后用 `stty sane` 恢复终端：
+再开一个终端连接 console。`stty raw -echo` 关闭本终端的行缓冲、回显和信号处理，避免 escape 前缀或控制字符被本地终端吞掉；`stty opost onlcr` 单独恢复输出侧的 CR/LF 转换，使只发送 LF 的输出（如 primacy 裸机 stub 的心跳）也能回到行首，macOS 上尤其需要；`nc` 结束后用 `stty sane` 恢复终端：
 
 ```sh
-stty raw -echo; nc 127.0.0.1 4444; stty sane
+stty raw -echo; stty opost onlcr; nc 127.0.0.1 4444; stty sane
 ```
 
 端口默认是 4444，可用 `CONSOLE_PORT` 覆盖（例如 `CONSOLE_PORT=5555 make run SCENARIO=qemu-4vm-console`，连接时也改用 5555）。运行 QEMU 的第一个终端同时是 QEMU monitor，输入 `quit` 退出 QEMU；退出连接后若第二个终端仍处于 raw 模式，可在其中手动执行 `stty sane`。console 焦点、escape 前缀和日志开关见 [`doc/user/console.md`](./doc/user/console.md)。

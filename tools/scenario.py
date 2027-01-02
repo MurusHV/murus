@@ -202,8 +202,8 @@ def _run_hypervisor(item: dict, action: str, debug: bool = False) -> int:
         escape, escape_name, escape_source = tl.console_escape(item)
         print(
             f"Interactive console: connect with "
-            f"`stty raw -echo; nc 127.0.0.1 {port}; stty sane` "
-            f"(override port with CONSOLE_PORT or --console-port).",
+            f"`stty raw -echo; stty opost onlcr; nc 127.0.0.1 {port}; "
+            f"stty sane` (override port with CONSOLE_PORT or --console-port).",
             flush=True,
         )
         print(
@@ -237,7 +237,8 @@ def _run_hypervisor(item: dict, action: str, debug: bool = False) -> int:
             f"Hypervisor/VM log output: {hv_uart_log}"
             + (f"; shared single-UART console is also on nc 127.0.0.1 {port}."
                if item.get("console") == "single" else
-               f"; focused VM raw output: stty raw -echo; nc 127.0.0.1 {port}; stty sane."),
+               f"; focused VM raw output: stty raw -echo; stty opost onlcr; "
+               f"nc 127.0.0.1 {port}; stty sane."),
             flush=True,
         )
     try:

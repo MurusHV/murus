@@ -454,7 +454,7 @@ def print_plan(item: dict, action: str, script_args: Sequence[str] = ()) -> None
         )
     if item.get("console") in ("dual", "single"):
         print(
-            f"  guest console connection: stty raw -echo; "
+            f"  guest console connection: stty raw -echo; stty opost onlcr; "
             f"nc 127.0.0.1 {console_port()}; stty sane "
             "(CONSOLE_PORT or --console-port overrides the port)",
             flush=True,

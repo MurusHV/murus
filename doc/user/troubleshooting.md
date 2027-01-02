@@ -26,8 +26,9 @@ gdb 的 CI runner 复跑，不能放宽断言。
 ## console 连不上 / 端口占用
 
 - 先确认 `make run` 打印的连接端口；默认 4444，可用 `CONSOLE_PORT` 覆盖。
-- 用 `stty raw -echo; nc 127.0.0.1 <port>; stty sane`；不要用其他串口转发方案。
-  `stty` 避免终端行规程吞掉/回显控制字符；若连接异常中断，手动执行 `stty sane`。
+- 用 `stty raw -echo; stty opost onlcr; nc 127.0.0.1 <port>; stty sane`；不要用其他串口转发方案。
+  `stty raw -echo` 避免终端行规程吞掉/回显控制字符，`stty opost onlcr` 恢复输出侧 CR/LF 转换
+  （只发 LF 的裸机 stub 也需要）；若连接异常中断，手动执行 `stty sane`。
 - 焦点切换用 `<prefix><digit>`，暂停用 `<prefix>p`，帮助 `<prefix>?`；
   escape 有效值由配置与 `CONSOLE_ESCAPE` 决定，非法值会直接报错。
 - 详见 [console.md](console.md)。

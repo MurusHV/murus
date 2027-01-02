@@ -8,6 +8,10 @@
 
 ## [Unreleased]
 
+### Changed (2027-01-02 console 连接提示)
+
+- console 连接命令与 `make run`/`make test` 提示统一为 `stty raw -echo; stty opost onlcr; nc 127.0.0.1 4444; stty sane`：`stty raw` 会关闭输出侧 `OPOST`/`ONLCR`，补上 `stty opost onlcr` 后只输出 LF 的裸机 stub（primacy 心跳）在 macOS 和 Linux 上都能回到行首；同步更新 `README.md`、`doc/user/console.md`、`doc/user/quickstart.md`、`doc/user/troubleshooting.md`。
+
 ### Fixed (2027-01-02 第十一轮 review 核实 N-36～N-42)
 
 - FP helper 门控（N-36）：`hv-core/src/arch/fp.rs` 的 `enabled` 由「无 SMMU」改为「本配置存在同 pCPU vCPU 复用（`vcpus>1` 或 TDM）」，两处调用点、模块注释与 `aou-assumptions.md`/`architecture-freeze.md` 声明同步；新增 `murus.fp_test=1` 配置/DTB/cmdline 传递，`qemu-4vm-tdm.toml`、`qemu-4vm-full.toml`、`qemu-4vm-smmu-pcie.toml`、`qemu-4vm-smmu-audit-reject.toml` 在 guest2 运行新的 `murus-fp-test`（两 vCPU 各写不同 `q0–q31`/`FPCR`/`FPSR` 并跨 TDM 切换回读比对），`test-tdm.py`/`test-full.py`/`test-smmu.py` 增加 PASS/FAIL 断言。

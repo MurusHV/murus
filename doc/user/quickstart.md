@@ -7,7 +7,7 @@
 
 - Rust：`rust-toolchain.toml` 固定 1.99.1（Ferrocene 基线），`cargo` 在 `~/.cargo/bin`。
 - clang：`guest-stub`/`smmu-shim` 的 EL1 入口汇编要求 clang 兼容汇编器（`cc` 仅在本身是 clang 时接受）。
-- Python 3、GNU make、QEMU：开发机实测 11.1.3；CI 断言 10.2.1。控制台连接用 `nc`，建议配合 `stty raw -echo` / `stty sane`（见 [console.md](console.md)）。
+- Python 3、GNU make、QEMU：开发机实测 11.1.3；CI 断言 10.2.1。控制台连接用 `nc`，建议配合 `stty raw -echo; stty opost onlcr` / `stty sane`（见 [console.md](console.md)）。
 - 故障注入场景另需 aarch64 gdb（CI 装 `gdb-multiarch`）。
 - 需 Linux guest 工件的场景：在同级检出 `guests`、`service-vm`，并在工作区根执行一次
   `guests/scripts/build-all.sh`（musl 工具链见 [murus-archive/design/toolchain-setup.md](https://github.com/MurusHV/docs/blob/develop/murus-archive/design/toolchain-setup.md)）。
@@ -28,7 +28,7 @@ guests/scripts/build-all.sh      # 仅需工件场景：生成 tarball/artifacts
 | `make check` | fmt、clippy、host 单测、doctest、场景元数据、`check-rename.py`、`check-docs-commands.py`、追溯、平台边界、FP、unsafe、可选 deny/geiger/REUSE | 不启 QEMU、不建 guest 工件 | Rust、Python、`sh`；可选工具缺省打印 `SKIP` | 无，退出码 0 为通过 | 各门禁 PASS/汇总 | 优先修第一处失败；可选工具以 CI 为准 |
 | `make test` | 主机单测：`murus-hv-core` 与 `murus-config` | 不建 guest 工件、不启 QEMU | Rust | 无 | cargo test 汇总 | 见 cargo 输出 |
 | `make test SCENARIO=<name>` | 用该场景配置构建 hypervisor 并跑其脚本断言 | 不自动重建 guest 工件、不检查工件新鲜度 | 按场景见 [scenarios.md](scenarios.md)；需 gdb 的场景另见前置 | 脚本判据决定退出码（故障注入场景按文档期望非零） | 脚本打印 PASS/FAIL 与日志尾部；日志在 `target/test-<name>-logs/` | 先看末尾 20 行与 `doc/user/troubleshooting.md` |
-| `make run` | 按场景配置构建 hypervisor 并交互启动 QEMU（默认 `qemu-4vm`） | 不建 guest 工件 | 同场景；console 场景用 `stty raw -echo; nc 127.0.0.1 4444; stty sane` | QEMU monitor/console 退出；见 [console.md](console.md) | 启动打印配置/工件/连接/日志路径；日志 `target/murus-hv-uart.log`、`target/murus-vm-uart.log` | 限制：QEMU 结果只作机制验证；失败查 artifacts 与 QEMU 版本 |
+| `make run` | 按场景配置构建 hypervisor 并交互启动 QEMU（默认 `qemu-4vm`） | 不建 guest 工件 | 同场景；console 场景用 `stty raw -echo; stty opost onlcr; nc 127.0.0.1 4444; stty sane` | QEMU monitor/console 退出；见 [console.md](console.md) | 启动打印配置/工件/连接/日志路径；日志 `target/murus-hv-uart.log`、`target/murus-vm-uart.log` | 限制：QEMU 结果只作机制验证；失败查 artifacts 与 QEMU 版本 |
 | `make debug` | 构建后以 gdb stub 暂停启动 QEMU（`localhost:1234`） | 不建 guest 工件 | aarch64 gdb | gdb 连接后退出/继续 | 打印连接提示 | gdb 环境见 troubleshooting |
 | `make clean` | 删除 cargo 构建输出 | 不删 `tarball/artifacts/` 工件 | Rust | 无 | 命令成功 | 需要时再跑 `build-all.sh` |
 
