@@ -5,8 +5,9 @@
 //! EL2 never executes FP/SIMD instructions (`tools/fp-audit.sh`). On a vCPU
 //! switch the hypervisor ERETs to a tiny EL1 helper that saves the outgoing
 //! state and restores the incoming state, then returns through HVC #5; EL2
-//! switches stage-2 and enters the guest. Static one-vCPU-per-pCPU SMMU
-//! configs keep the direct-FP path, where no per-vCPU multiplexing occurs.
+//! switches stage-2 and enters the guest. Configurations that never
+//! multiplex vCPUs on a pCPU (static one-vCPU-per-pCPU bindings, with or
+//! without SMMU) keep the direct-FP path.
 
 use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicU32, Ordering};
@@ -42,8 +43,15 @@ fn pack(vm: usize, vcpu: u8) -> u32 {
 }
 
 /// Returns whether the EL1 FP helper is used for this configuration.
-pub(crate) fn enabled(has_smmu: bool) -> bool {
-    !has_smmu
+///
+/// The helper is required exactly when a configuration can multiplex more
+/// than one vCPU on a physical core. The config validator requires vcpus > 1
+/// to be fully TDM-scheduled, so any multi-vCPU VM or TDM table means some
+/// pCPU has more than one vCPU using the hardware FP/SIMD registers. SMMU is
+/// orthogonal: an SMMU configuration may still time-slice guest2's two vCPUs
+/// on one core.
+pub(crate) fn enabled(config: &crate::config::Config) -> bool {
+    !config.tdm.is_empty() || config.vms.iter().any(|vm| vm.vcpus > 1)
 }
 
 pub(crate) fn helper_code_pa() -> u64 {

@@ -1350,9 +1350,10 @@ pub unsafe fn run(platform: &'static dyn Platform) -> ! {
 
         // Map the EL1 FP helper code and this VM's state/scratch
         // pages. The helper executes entirely at EL1; EL2 only ERETs into it
-        // and never contains FP/SIMD instructions. SMMU/static configs keep
-        // the direct-FP path because they do not multiplex vCPUs.
-        if arch::fp::enabled(config.smmu.is_some()) {
+        // and never contains FP/SIMD instructions. Configurations that never
+        // multiplex vCPUs on a pCPU keep the direct-FP path; SMMU alone does
+        // not disable the helper.
+        if arch::fp::enabled(config) {
             push(Stage2Region::new(
                 arch::fp::HELPER_CODE_IPA,
                 arch::fp::helper_code_pa(),
@@ -1699,7 +1700,7 @@ unsafe fn enter_guest_raw(core: usize, id: VmId, vcpu: u8) -> ! {
 /// already be armed.
 unsafe fn enter_selected(core: usize, id: VmId, vcpu: u8) -> ! {
     let p = unsafe { platform() };
-    if arch::fp::enabled(p.config().smmu.is_some()) {
+    if arch::fp::enabled(p.config()) {
         let target = (id.index(), vcpu);
         let active = unsafe { arch::fp::active(core) };
         if active != Some(target) {
@@ -1875,31 +1876,6 @@ fn guest_irq_enabled_vcpu(id: VmId, vcpu: u8, intid: u32) -> bool {
     }
     // SAFETY: `id` is a valid VM index and its GIC state lives for the VM.
     unsafe { (*gic_state_ptr(id.index())).irq_enabled_for(vcpu as usize, intid) }
-}
-
-/// Emulates a trapped `MRS` of an ID register (TID3 trap): PFR0 is sanitized to
-/// hide FP/SIMD, other trapped ID registers read as zero for now.
-///
-/// # Safety
-/// `ctx` must be the saved context of the current VM at EL2.
-unsafe fn emulate_id_read(ctx: *mut GuestContext, esr: u64) -> bool {
-    unsafe {
-        let op1 = (esr >> 17) & 0x7;
-        let crn = (esr >> 13) & 0xF;
-        let crm = (esr >> 9) & 0xF;
-        let op2 = (esr >> 5) & 0x7;
-        let rt = (esr & 0x1F) as usize;
-        let value = if op1 == 0 && crn == 0 && crm == 4 && op2 == 0 {
-            arch::sysregs::guest_id_aa64pfr0_el1()
-        } else {
-            0
-        };
-        if rt < 31 {
-            (*ctx).x[rt] = value;
-        }
-        (*ctx).pc = (*ctx).pc.wrapping_add(4);
-        true
-    }
 }
 
 /// Emulates a trapped guest write to `ICC_SGI1R_EL1` / `ICC_ASGI1R_EL1` /
@@ -3075,11 +3051,10 @@ pub unsafe extern "C" fn hv_sync_handler(ctx: *mut GuestContext) -> ! {
             arch::context::restore_sysregs(&*ctx);
             arch::context::restore_and_eret(ctx);
         }
-        if ec == 0x18 && emulate_id_read(ctx, esr) {
-            el2_nesting_leave();
-            arch::context::restore_sysregs(&*ctx);
-            arch::context::restore_and_eret(ctx);
-        }
+        // ID-register reads do not trap: HCR_EL2_INIT keeps TID3 clear, so
+        // guests read the architectural ID values directly. The former
+        // `emulate_id_read` TID3 path was unreachable and has been removed;
+        // if TID3 is ever set, add truthful ID emulation here.
 
         // PSCI over trapped SMC (HCR_EL2.TSC), or HVC #0 when x0 carries a PSCI
         // function ID. Existing hypercalls keep their immediate encoding.
@@ -3653,7 +3628,7 @@ unsafe fn switch_next(core: usize) -> ! {
                 core::hint::spin_loop();
             }
             log_lock();
-            p.puts("[Murus] TEST PASS (switches = ");
+            p.puts("[Murus] TEST PASS (rounds = ");
             put_dec(p, sched.rounds());
             p.puts(")\n");
             log_unlock();

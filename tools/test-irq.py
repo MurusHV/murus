@@ -68,6 +68,7 @@ def assert_single_vcpu_vm(log: str, vm: str) -> None:
     ctx = f"{vm} virtual IRQ log"
     for marker in (
         "[irq] info version=1 vcpus=1 early_ok=1",
+        "[irq] group1 disable state=ok",
         "[irq] prio order hi=10 lo=8",
         "[irq] preempt hi=10 preempted=8",
         "[irq] eoi intid=10 state=ok",
@@ -93,6 +94,7 @@ def assert_guest2(log: str) -> None:
     ctx = "guest2 virtual IRQ log"
     for marker in (
         "[irq] info version=1 vcpus=2 early_ok=1",
+        "[irq] group1 disable state=ok",
         "[irq] sgi send from_vcpu=0 to_vcpu=2 intid=8 status=INVALID",
         "[irq] sgi send from_vcpu=0 to_vcpu=0 intid=16 status=INVALID",
         "[irq] sgi send from_vcpu=0 to_vcpu=1 intid=9 status=NOT_READY",

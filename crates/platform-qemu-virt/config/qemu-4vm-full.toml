@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Murus contributors
 # SPDX-License-Identifier: Apache-2.0
 #
-# Cumulative product-form reference scenario: 4-VM + TDM + IPC + virtio + SMMU/PCIe + console. ipc_test is a guest-payload activation; sa004_test/inject_unauthorized/tdm_measure stay false. Full combination acceptance is batch 5.
+# Cumulative product-form reference scenario: 4-VM + TDM + IPC + virtio + SMMU/PCIe + console. ipc_test is a guest-payload activation; sa004_test/inject_unauthorized/tdm_measure stay false; fp_test activates the guest FP/SIMD state acceptance program. Full combination acceptance is batch 5.
 [hypervisor]
 name = "qemu-4vm-full"
 version = 1
@@ -16,6 +16,7 @@ restart_allowlist = ["service", "guest1"]
 sa004_test = false
 ipc_test = true
 tdm_measure = false
+fp_test = true
 
 [memory]
 base = 0x40000000

@@ -73,6 +73,7 @@ FORBIDDEN = (
     "[primacy] ipc FAIL",
     "linux ipc test exit 1",
     "linux ipc test: FAIL",
+    "[guest2] fp test: FAIL",
     "net test: FAIL",
     "vsock test: FAIL",
     "unexpected EL2 exception",
@@ -230,6 +231,7 @@ def main() -> int:
             "[guest1] vsock test: PASS",
             "[guest1] linux ipc test exit 0",
             "[guest2] linux ipc test exit 0",
+            "[guest2] fp test: PASS",
             "[guest2] smp: Brought up 1 node, 2 CPUs",
             "[guest2] CPU1: Booted secondary processor",
         ]
@@ -337,6 +339,7 @@ def main() -> int:
         require(uart1, "[primacy] guest", "primacy VM runs")
         require(uart1, "[guest1] net test: PASS", "generic guest net data path")
         require(uart1, "[guest1] vsock test: PASS", "generic guest vsock data path")
+        require(uart1, "[guest2] fp test: PASS", "guest2 FP/SIMD state under TDM")
         for label, (sender, receiver) in CHANNELS.items():
             for marker in (sender, receiver):
                 exactly_once(uart1, marker, label)

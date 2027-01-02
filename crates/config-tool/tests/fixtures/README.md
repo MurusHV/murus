@@ -33,6 +33,12 @@ during TOML parsing or symbolic name resolution, before the validator runs.
 | `virtio_duplicate_region.toml` | `CONFIG` 0x014 | Two virtio devices share a register region |
 | `virtio_unknown_vm.toml` | `PARSE` | Virtio device references unknown VM `ghost` |
 | `virtio_irq_unrouted.toml` | `CONFIG` 0x019 | Virtio INTID 36 is not routed to its VM |
+| `staging_overlap_vm.toml` | `CONFIG` 0x02E | `vm1` image staging overlaps the `vm0` partition |
+| `staging_overlap_elf.toml` | `CONFIG` 0x02E | `vm0` image staging overlaps the hypervisor ELF image |
+| `staging_overlap_stack.toml` | `CONFIG` 0x02E | `vm0` image staging overlaps the EL2 stack |
+| `staging_overlap_locked_stage2.toml` | `CONFIG` 0x02E | `vm0` image staging overlaps the locked stage-2 pool |
+| `staging_overlap_ipc.toml` | `CONFIG` 0x02E | `vm2` image staging overlaps an IPC shared region |
+| `staging_overlap_pcie_ecam.toml` | `CONFIG` 0x02E | `vm0` image staging overlaps the PCIe ECAM window |
 
 ## Positive fixture
 

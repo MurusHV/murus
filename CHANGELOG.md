@@ -8,6 +8,14 @@
 
 ## [Unreleased]
 
+### Fixed (2027-01-02 第十一轮 review 核实 N-36～N-42)
+
+- FP helper 门控（N-36）：`hv-core/src/arch/fp.rs` 的 `enabled` 由「无 SMMU」改为「本配置存在同 pCPU vCPU 复用（`vcpus>1` 或 TDM）」，两处调用点、模块注释与 `aou-assumptions.md`/`architecture-freeze.md` 声明同步；新增 `murus.fp_test=1` 配置/DTB/cmdline 传递，`qemu-4vm-tdm.toml`、`qemu-4vm-full.toml`、`qemu-4vm-smmu-pcie.toml`、`qemu-4vm-smmu-audit-reject.toml` 在 guest2 运行新的 `murus-fp-test`（两 vCPU 各写不同 `q0–q31`/`FPCR`/`FPSR` 并跨 TDM 切换回读比对），`test-tdm.py`/`test-full.py`/`test-smmu.py` 增加 PASS/FAIL 断言。
+- vGIC（N-38）：`ICH_HCR_EL2` 只置 `En`，不再置 `VGrp1DIE`，避免 guest 清 `ICC_IGRPEN1_EL1` 时维护 PPI 风暴；guest `murus-irq` 驱动新增 `MURUS_IRQ_IOC_GROUP1` 禁用/恢复周期，`murus-irq-test` 输出 `[irq] group1 disable state=ok` 并在 `test-irq.py` 的 `qemu-4vm-irq` 与完整场景中断言；反向注入旧位段会卡死超时。
+- 镜像头（N-39）：`image::Header` 的 `load_offset`/`entry_offset` 字段改为保留（32–48 字节必须为 0），删除无人使用的 `offsets()` 与 `write_header` 的偏移参数，`wrap_image` 与测试同步；`qemu-4vm-image-reject` 扩展保留字检查并保持正向恢复。
+- 静态清理（N-40～N-42）：归档文档中旧 `make test-m3/m4/m5` 等历史命令统一补「历史记录」注记；修正 `guest_id_aa64pfr0_el1`/`CPTR_EL2` 注释并删除位段错误的 `emulate_id_read`；`TEST PASS` 标签由不准确的 `switches` 改为 `rounds`，同步测试断言与场景说明；更新过期 Cargo.toml/注释，`boot_group`/`el2_phys_eoi` 等残留说明与 unsafe 清单收口；`guests` 新增 FP 测试程序并更新构建/校验脚本。
+- 验证：`qemu-4vm-full`、`qemu-4vm-smmu-pcie`、`qemu-4vm-smmu-audit-reject`、`qemu-4vm-tdm-smp`、`qemu-4vm-irq`、`qemu-4vm-image-reject` 六场景及 `qemu-4vm`/`qemu-4vm-tdm-deterministic` PASS；`make check` 全绿；N-36 矩阵冲突 3→0，N-37 helper 关闭注入红、N-38 VGrp1DIE 反向注入超时红。
+
 ### Fixed (2027-01-02 第十轮 review 核实 N-31～N-35)
 
 - console 测试链路：`tools/console_check.py` 的 `Link` 在 `connect` 探测与 `pump`/`expect` 读到 EOF 时标记 `closed`，`wait_log`/`expect`/`expect_regex` 在 peer 关闭时立即以 `console: peer closed ...` 失败；`connect` 对 QEMU 接受后立即关闭的启动竞态重连一次，持续关闭在数秒内失败，不再耗尽整段超时。`wait_log` 同时接受预生成的日志回调，`text` 超时未命中也带缺失标记与尾部。

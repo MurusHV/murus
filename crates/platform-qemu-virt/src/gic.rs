@@ -123,8 +123,8 @@ pub unsafe fn init_core(core: usize) {
         gicr + GICR_ISENABLER0,
         read_mmio32(gicr + GICR_ISENABLER0) | (1 << 26) | (1 << 25) | (1 << FIQ_FIXTURE_SGI),
     );
-    // SGI 0 is a Group 0 interrupt (GICR_IGROUPR0 bit 0 clear) with priority
-    // 0xA0 so the QEMU FIQ fixture reaches EL2 as a physical FIQ.
+    // FIQ_FIXTURE_SGI (15) is a Group 0 interrupt (GICR_IGROUPR0 bit 15 clear)
+    // with priority 0xA0 so the QEMU FIQ fixture reaches EL2 as a physical FIQ.
     write_mmio32(
         gicr + GICR_IGROUPR0,
         read_mmio32(gicr + GICR_IGROUPR0) & !(1 << FIQ_FIXTURE_SGI),

@@ -15,8 +15,8 @@
 //! | 20 | 4 | payload_align | required load alignment (4096) |
 //! | 24 | 4 | max_size | maximum payload size (64 MiB) |
 //! | 28 | 4 | crc32 | IEEE CRC-32 of the payload |
-//! | 32 | 8 | load_offset | offset of payload from the partition base |
-//! | 40 | 8 | entry_offset | entry point offset from the partition base |
+//! | 32 | 8 | reserved | must be zero; load offset comes from configuration |
+//! | 40 | 8 | reserved | must be zero; entry offset comes from configuration |
 //! | 48 | 16 | reserved | must be zero |
 //!
 //! The 64-byte header is internal to the build tool and the hypervisor; guest
@@ -136,10 +136,6 @@ const fn le32(bytes: &[u8], off: usize) -> u32 {
 }
 
 /// Reads a little-endian `u64` at `off`.
-const fn le64(bytes: &[u8], off: usize) -> u64 {
-    (le32(bytes, off) as u64) | ((le32(bytes, off + 4) as u64) << 32)
-}
-
 /// Computes the IEEE CRC-32 (reflected polynomial `0xEDB8_8320`) of `data`.
 ///
 /// # Examples
@@ -202,8 +198,10 @@ fn parse_header(header: &[u8], expected_kind: u16) -> Result<ImageHeader, ImageE
     if payload_size > max_size as u64 || payload_size > IMAGE_MAX_PAYLOAD as u64 {
         return Err(ImageError::TooLarge);
     }
-    // Reserved bytes [48..64] must be zero.
-    if header[48..64].iter().any(|&b| b != 0) {
+    // Reserved bytes [32..64] must be zero. Load and entry offsets are
+    // configuration-only; keeping them out of the image header avoids a
+    // second source of truth.
+    if header[32..64].iter().any(|&b| b != 0) {
         return Err(ImageError::BadHeader);
     }
     Ok(ImageHeader {
@@ -298,21 +296,12 @@ pub unsafe fn validate(source: &ImageSource) -> Result<ImageInfo, ImageError> {
     })
 }
 
-/// Returns `(load_offset, entry_offset)` from a validated image header.
-///
-/// # Examples
-///
-/// No runnable example: offsets are read by the boot loader after
-/// [`validate`] and covered by the host unit tests.
-pub fn offsets(image: &[u8]) -> (u64, u64) {
-    (le64(image, 32), le64(image, 40))
-}
-
 /// Builds the 64-byte image header for `payload` into `out`.
 ///
 /// Used by the platform build script (`crates/platform-qemu-virt/build.rs`) to
 /// wrap guest payloads; the runtime only parses headers. Returns the number of
-/// bytes written (64).
+/// bytes written (64). Load and entry offsets are not part of the format: they
+/// come only from configuration.
 ///
 /// # Examples
 ///
@@ -322,14 +311,7 @@ pub fn offsets(image: &[u8]) -> (u64, u64) {
 /// # Panics
 ///
 /// Panics if `out` is shorter than 64 bytes.
-pub fn write_header(
-    out: &mut [u8],
-    kind: u16,
-    payload_size: u32,
-    load_offset: u64,
-    entry_offset: u64,
-    crc: u32,
-) -> usize {
+pub fn write_header(out: &mut [u8], kind: u16, payload_size: u32, crc: u32) -> usize {
     assert!(out.len() >= IMAGE_HEADER_SIZE as usize);
     out[..IMAGE_HEADER_SIZE as usize].fill(0);
     out[0..4].copy_from_slice(&IMAGE_MAGIC.to_le_bytes());
@@ -341,8 +323,6 @@ pub fn write_header(
     out[20..24].copy_from_slice(&IMAGE_ALIGN.to_le_bytes());
     out[24..28].copy_from_slice(&IMAGE_MAX_PAYLOAD.to_le_bytes());
     out[28..32].copy_from_slice(&crc.to_le_bytes());
-    out[32..40].copy_from_slice(&load_offset.to_le_bytes());
-    out[40..48].copy_from_slice(&entry_offset.to_le_bytes());
     IMAGE_HEADER_SIZE as usize
 }
 
@@ -352,7 +332,7 @@ mod tests {
 
     fn build(kind: u16, payload: &[u8]) -> Vec<u8> {
         let mut image = vec![0u8; IMAGE_HEADER_SIZE as usize + payload.len()];
-        write_header(&mut image, kind, payload.len() as u32, 0, 0, crc32(payload));
+        write_header(&mut image, kind, payload.len() as u32, crc32(payload));
         image[IMAGE_HEADER_SIZE as usize..].copy_from_slice(payload);
         image
     }
@@ -374,7 +354,23 @@ mod tests {
         assert_eq!(info.kind, IMAGE_KIND_BAREMETAL);
         assert_eq!(info.payload_addr, IMAGE_HEADER_SIZE as u64);
         assert_eq!(info.payload_len, 5);
-        assert_eq!(offsets(&image), (0, 0));
+    }
+
+    #[test]
+    fn rejects_nonzero_reserved_offset_fields() {
+        let mut bytes = build(IMAGE_KIND_BAREMETAL, b"hello");
+        bytes[32] = 1;
+        assert_eq!(
+            check(&bytes, IMAGE_KIND_BAREMETAL),
+            Err(ImageError::BadHeader)
+        );
+
+        let mut bytes = build(IMAGE_KIND_BAREMETAL, b"hello");
+        bytes[47] = 1;
+        assert_eq!(
+            check(&bytes, IMAGE_KIND_BAREMETAL),
+            Err(ImageError::BadHeader)
+        );
     }
 
     #[test]

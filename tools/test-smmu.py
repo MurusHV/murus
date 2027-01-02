@@ -185,6 +185,7 @@ def run(mode: str, scenario_name) -> int:
                     "[service] virtio_blk virtio0: [vda]",
                     "[guest1] net test: PASS",
                     "[guest1] vsock test: PASS",
+                    "[guest2] fp test: PASS",
                 ],
                 item["timeout_s"],
                 name,
@@ -240,6 +241,7 @@ def run(mode: str, scenario_name) -> int:
         forbid("[smmu] lock probe fault", "post-lock probe")
         forbid("[smmu] shim->linux switch", "Linux switch")
         forbid("[service] linux booted", "service Linux entry")
+        forbid("[guest2] fp test: FAIL", "guest2 FP/SIMD state")
     else:
         require(
             f"[Murus] vm{expect['service_index']} name=\"service\" "
@@ -306,6 +308,7 @@ def run(mode: str, scenario_name) -> int:
         )
         require("[guest1] net test: PASS", "generic guest net data path")
         require("[guest1] vsock test: PASS", "generic guest vsock data path")
+        require("[guest2] fp test: PASS", "guest2 FP/SIMD state under TDM")
         forbid("smmuv3", "SMMU node in guest DT")
         forbid("arm-smmu", "SMMU driver in guest")
         for bad in (
@@ -313,6 +316,7 @@ def run(mode: str, scenario_name) -> int:
             "[Murus] guest fault",
             "[Murus] LOCK FAILED",
             "panic",
+            "[guest2] fp test: FAIL",
         ):
             forbid(bad, f"failure marker {bad}")
     return tl.finish(name, 1 if failed else 0)

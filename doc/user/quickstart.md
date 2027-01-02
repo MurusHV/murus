@@ -38,7 +38,8 @@ guests/scripts/build-all.sh      # 仅需工件场景：生成 tarball/artifacts
 `guest1`（通用 VM，pCPU2 独占）、`guest2`（通用 Linux VM，2 vCPU，pCPU3 TDM）。
 `primacy` 安全目标为 ASIL-D（安全目标，非认证状态）。配置真值在
 `crates/platform-qemu-virt/config/qemu-4vm*.toml`；`qemu-4vm-full` 是 QEMU 产品形态
-累积参考配置。
+累积参考配置。`[[boot_group]]` 目前只在配置/校验/生成层与 DTB 中存在；运行时按
+VM 索引和固定 PSCI 顺序启动，不消费 `boot_group` 做分阶段启动（该能力待 Phase 2）。
 
 ### 角色期望
 

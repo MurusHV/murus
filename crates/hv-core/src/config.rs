@@ -373,6 +373,10 @@ pub struct TdmPcpu {
 }
 
 /// Boot group (VMs launched together, ADR-010).
+///
+/// Configuration, validation, generation and DTB only: the runtime boot path
+/// orders VMs by index and the fixed PSCI order and does not consume this
+/// table to stage launches. Grouped launch remains a Phase-2 item.
 #[derive(Debug, Clone, Copy)]
 pub struct BootGroup {
     /// Group identifier.
@@ -456,6 +460,9 @@ pub struct Config {
     /// Test-only: run the guest IRQ/SGI acceptance program
     /// (`murus.irq_test=1`). Production configurations leave this false.
     pub irq_test: bool,
+    /// Test-only: run the guest FP/SIMD state acceptance program
+    /// (`murus.fp_test=1`). Production configurations leave this false.
+    pub fp_test: bool,
     /// Serial-console mux escape prefix byte (default Ctrl-A, 0x01).
     pub console_escape: u8,
     /// When true, Linux guests boot an interactive shell on their console for
@@ -484,7 +491,8 @@ pub struct Config {
     pub mmio: &'static [MmioRange],
     /// TDM budgets.
     pub tdm: &'static [TdmPcpu],
-    /// Boot groups.
+    /// Boot groups (configured/validated/generated, not consumed by the
+    /// runtime boot path; grouped launch is Phase-2 work).
     pub boot_groups: &'static [BootGroup],
     /// Static shared-memory IPC channels.
     pub ipc: &'static [IpcChannel],
@@ -1649,6 +1657,7 @@ mod tests {
             ipc_test: false,
             tdm_measure: false,
             irq_test: false,
+            fp_test: false,
             console_escape: 0x01,
             console_shell: false,
             single_uart: false,

@@ -15,7 +15,7 @@ workspace = true
 
 [features]
 # Enables the deterministic test harness: `boot::run` terminates via semihosting
-# SYS_EXIT after TEST_SWITCHES context switches instead of running forever (B5).
+# SYS_EXIT after TEST_SWITCHES scheduling rounds instead of running forever (B5).
 test-run = []
 
 [dependencies]

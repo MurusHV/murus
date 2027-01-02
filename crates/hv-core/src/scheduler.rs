@@ -9,7 +9,8 @@
 use crate::config::TdmPcpu;
 use crate::vm::VmId;
 
-/// Switch-count threshold for test runs (≥10). Reached => deterministic exit.
+/// Scheduling-round threshold for test runs (≥10). Reached => deterministic
+/// exit; `switches()` still counts only real VM/vCPU changes.
 pub const TEST_SWITCHES: u64 = 12;
 
 /// Fixed-order round-robin scheduler state.

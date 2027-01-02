@@ -65,11 +65,12 @@ const HCR_EL2_TSC: u64 = 1 << 19;
 pub const HCR_EL2_INIT: u64 =
     HCR_EL2_VM | HCR_EL2_FMO | HCR_EL2_IMO | HCR_EL2_AMO | HCR_EL2_RW | HCR_EL2_TSC;
 
-/// FP/SIMD policy: leave guest EL1/EL0 FP/SIMD enabled. Linux uses
-/// FP/SIMD in the kernel and userspace, while the hypervisor itself still
-/// executes none (`tools/fp-audit.sh`). The phase-1 reference topology pins
-/// one VM per pCPU (or time-shares vCPUs of the same VM), so no cross-VM FP
-/// register state is shared; full save/restore remains a Phase-2 item.
+/// FP/SIMD policy: leave guest EL1/EL0 FP/SIMD enabled. Linux uses FP/SIMD
+/// in the kernel and userspace, while the hypervisor itself executes none
+/// (`tools/fp-audit.sh`). When a physical core time-shares several vCPUs
+/// (TDM, or any `vcpus > 1` VM), the EL1 FP helper saves and restores
+/// `q0-q31`/`FPCR`/`FPSR`; static one-vCPU-per-pCPU configurations keep the
+/// direct pass-through path.
 pub const CPTR_EL2_INIT: u64 = 0;
 
 // ---- VTCR_EL2 ---------------------------------------------------------------
@@ -259,10 +260,10 @@ pub unsafe fn read_id_aa64pfr0_el1() -> u64 {
 
 /// Returns the `ID_AA64PFR0_EL1` value a guest is allowed to observe.
 ///
-/// FP (bits 16..19), AdvSIMD (bits 20..23), and SVE (bits 32..35 in newer
-/// revisions; masked here too) are cleared because the guest FP/SIMD policy
-/// is deny-and-report-absent. Guest-visible ID fields must match the chosen
-/// policy (no lying about implemented state).
+/// With TID3 clear in `HCR_EL2_INIT`, guest reads of the architectural ID
+/// registers pass through unchanged, so FP/SIMD (and SVE) are reported
+/// truthfully. The policy is pass-through with the EL1 FP helper for shared
+/// vCPUs; the hypervisor never lies about implemented state.
 ///
 /// # Safety
 /// Must be called at EL2 where `ID_AA64PFR0_EL1` is readable.
@@ -367,8 +368,10 @@ pub const VGIC_VTIMER_INTID: u32 = 27;
 /// Enables the GICv3 virtual CPU interface on the current core.
 ///
 /// Programs `ICH_VMCR_EL2` (Group 1 enabled, priority mask 0xFF) and
-/// `ICH_HCR_EL2` (`En`, and Group 1 deactivation maintenance so guest EOIs
-/// raise the maintenance PPI).
+/// `ICH_HCR_EL2` (`En` only). EOI maintenance is tracked per list register
+/// (`EOI=1`), so the Group 1 deactivation maintenance enables (`VGrp1DIE`)
+/// are deliberately left clear: a guest clearing `ICC_IGRPEN1_EL1` must not
+/// raise a maintenance storm.
 ///
 /// # Safety
 /// Must be called at EL2 after `ICC_SRE_EL2.Enable` is set and before entering
@@ -380,7 +383,7 @@ pub const VGIC_VTIMER_INTID: u32 = 27;
 /// by `make test-run` under QEMU.
 pub unsafe fn configure_vgic() {
     let vmcr: u64 = crate::vm::VGIC_DEFAULT_VMCR;
-    let hcr: u64 = 1u64 | (1u64 << 7);
+    let hcr: u64 = 1u64;
     unsafe {
         core::arch::asm!(
             "msr ich_vmcr_el2, {vmcr}",
@@ -506,14 +509,9 @@ pub unsafe fn vgic_completed_intids() -> [u32; 4] {
     out
 }
 
-/// Drops the physical priority and signals EOI for a deferred physical SPI.
-///
-/// # Safety
-/// Must be called at EL2 while the physical interrupt is active and its
-/// virtual interrupt has been completed by the guest.
-pub unsafe fn el2_phys_eoi(intid: u64) {
-    unsafe { core::arch::asm!("msr icc_eoir1_el1, {v}", v = in(reg) intid) };
-}
+// Deferred physical SPI EOI is not wired yet: the current vGIC path only
+// handles maintenance EOIs. If deferred physical SPI completion is added,
+// route it through this module and cover it with a scenario-level test.
 
 /// Services a vGIC maintenance interrupt: reads the maintenance syndrome and
 /// consumes the EOI information, then clears any completed list-register state.

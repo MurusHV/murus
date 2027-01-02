@@ -28,8 +28,6 @@ hv-core	arch/sysregs.rs	configure_el2	unsafe-decl	1	asm	self # Safety	-
 hv-core	arch/sysregs.rs	configure_vgic	unsafe-block	1	asm	self # Safety	-
 hv-core	arch/sysregs.rs	configure_vgic	unsafe-decl	1	asm	self # Safety	-
 hv-core	arch/sysregs.rs	current_core	unsafe-decl	1	asm	self # Safety	-
-hv-core	arch/sysregs.rs	el2_phys_eoi	unsafe-block	1	asm	self # Safety	-
-hv-core	arch/sysregs.rs	el2_phys_eoi	unsafe-decl	1	asm	self # Safety	-
 hv-core	arch/sysregs.rs	guest_id_aa64pfr0_el1	unsafe-block	1	call	self # Safety	-
 hv-core	arch/sysregs.rs	guest_id_aa64pfr0_el1	unsafe-decl	1	raw-ptr	self # Safety	-
 hv-core	arch/sysregs.rs	publish_writes	unsafe-block	1	asm	self # Safety	-
@@ -58,8 +56,6 @@ hv-core	boot.rs	el2_unexpected_handler	unsafe-block	1	raw-ptr	self # Safety	-
 hv-core	boot.rs	el2_unexpected_handler	unsafe-decl	1	asm	self # Safety	-
 hv-core	boot.rs	emulate_gic	unsafe-block	1	raw-ptr	self # Safety	-
 hv-core	boot.rs	emulate_gic	unsafe-decl	1	raw-ptr	self # Safety	-
-hv-core	boot.rs	emulate_id_read	unsafe-block	1	raw-ptr	self # Safety	-
-hv-core	boot.rs	emulate_id_read	unsafe-decl	1	raw-ptr	self # Safety	-
 hv-core	boot.rs	emulate_uart	unsafe-block	1	raw-ptr	self # Safety	-
 hv-core	boot.rs	emulate_uart	unsafe-decl	1	raw-ptr	self # Safety	-
 hv-core	boot.rs	enter_core	unsafe-block	1	raw-ptr	self # Safety	-

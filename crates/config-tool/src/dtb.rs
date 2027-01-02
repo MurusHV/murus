@@ -370,6 +370,9 @@ pub fn build_linux_dtb(config: &Config, index: usize, buf: &mut [u8]) -> Option<
     if config.irq_test && !append_bytes(args, &mut args_len, b" murus.irq_test=1") {
         return None;
     }
+    if config.fp_test && !append_bytes(args, &mut args_len, b" murus.fp_test=1") {
+        return None;
+    }
     // A guest switches to /dev/vda only when the platform supplies its own
     // role rootfs through the service VM's host block device (the PCIe blk
     // device driven by the QEMU fixture). Without that backend the
@@ -805,6 +808,7 @@ mod tests {
             ipc_test: false,
             tdm_measure: false,
             irq_test: false,
+            fp_test: false,
             console_escape: 1,
             console_shell: false,
             single_uart: false,
@@ -890,6 +894,23 @@ mod tests {
         let contains = |needle: &[u8]| all.windows(needle.len()).any(|w| w == needle);
         assert!(contains(b"murus,vm-index"));
         assert!(!contains(b"murus.ipc_test=1"));
+    }
+
+    #[test]
+    fn emits_fp_test_bootarg() {
+        let mut config = test_config();
+        config.fp_test = true;
+        let mut buf = [0u8; FDT_MAX_SIZE];
+        let size = build_linux_dtb(&config, 0, &mut buf).unwrap();
+        let all = &buf[..size];
+        let contains = |needle: &[u8]| all.windows(needle.len()).any(|w| w == needle);
+        assert!(contains(b"murus.fp_test=1"));
+
+        config.fp_test = false;
+        let size = build_linux_dtb(&config, 0, &mut buf).unwrap();
+        let all = &buf[..size];
+        let contains = |needle: &[u8]| all.windows(needle.len()).any(|w| w == needle);
+        assert!(!contains(b"murus.fp_test=1"));
     }
 
     #[test]

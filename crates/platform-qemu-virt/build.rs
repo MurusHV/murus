@@ -89,8 +89,6 @@ fn wrap_image(raw: &Path, out: &Path) {
         &mut bytes,
         murus_hv_core::image::IMAGE_KIND_BAREMETAL,
         payload.len() as u32,
-        0,
-        0,
         murus_hv_core::image::crc32(&payload),
     );
     bytes[murus_hv_core::image::IMAGE_HEADER_SIZE as usize..].copy_from_slice(&payload);

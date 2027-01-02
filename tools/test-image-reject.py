@@ -127,7 +127,7 @@ def main() -> int:
     try:
         tl.wait_for(
             [stdio, uart],
-            ["vms=4", "TEST PASS (switches = 12)"],
+            ["vms=4", "TEST PASS (rounds = 12)"],
             item["timeout_s"],
             f"{name}/recovery",
             forbidden=("[Murus] config error", "TEST FAIL"),

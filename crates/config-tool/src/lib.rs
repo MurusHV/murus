@@ -420,6 +420,7 @@ pub fn load(config_path: &Path) -> Result<Loaded, Error> {
     let ipc_test = opt_bool(hyper, "ipc_test", false)?;
     let tdm_measure = opt_bool(hyper, "tdm_measure", false)?;
     let irq_test = opt_bool(hyper, "irq_test", false)?;
+    let fp_test = opt_bool(hyper, "fp_test", false)?;
     let console_escape_u64 = opt_u64(hyper, "console_escape", "hypervisor", 1)?;
     let console_escape = validate_console_escape(console_escape_u64)
         .map_err(|e| Error::parse(format!("[hypervisor] console_escape: {}", e.message)))?;
@@ -820,6 +821,7 @@ pub fn load(config_path: &Path) -> Result<Loaded, Error> {
         ipc_test,
         tdm_measure,
         irq_test,
+        fp_test,
         console_escape,
         console_shell,
         single_uart,
@@ -1103,7 +1105,7 @@ pub fn generate_code(config: &Config) -> String {
         host_pcie_fields = "    pcie: None,\n    smmu: None,\n    shim: None,\n".to_string();
     }
     s.push_str(&format!(
-"pub static MURUS_CONFIG: murus_hv_core::config::Config = murus_hv_core::config::Config {{\n    name: {:?},\n    version: {},\n    hash: {:#x},\n    ram_base: {:#x},\n    ram_size: {:#x},\n    smp: {},\n    sa004_test: {},\n    ipc_test: {},\n    tdm_measure: {},\n    irq_test: {},\n    console_escape: {},\n    console_shell: {},\n    single_uart: {},\n    restart_allowlist: &[{}],\n    vms: &MURUS_VMS,\n    irq_routes: &MURUS_IRQ_ROUTES,\n    virtio: &MURUS_VIRTIO,\n    ipc: &MURUS_IPC,\n    mmio: &MURUS_MMIO,\n    tdm: &MURUS_TDM,\n    boot_groups: &MURUS_BOOT_GROUPS,\n{}",
+"pub static MURUS_CONFIG: murus_hv_core::config::Config = murus_hv_core::config::Config {{\n    name: {:?},\n    version: {},\n    hash: {:#x},\n    ram_base: {:#x},\n    ram_size: {:#x},\n    smp: {},\n    sa004_test: {},\n    ipc_test: {},\n    tdm_measure: {},\n    irq_test: {},\n    fp_test: {},\n    console_escape: {},\n    console_shell: {},\n    single_uart: {},\n    restart_allowlist: &[{}],\n    vms: &MURUS_VMS,\n    irq_routes: &MURUS_IRQ_ROUTES,\n    virtio: &MURUS_VIRTIO,\n    ipc: &MURUS_IPC,\n    mmio: &MURUS_MMIO,\n    tdm: &MURUS_TDM,\n    boot_groups: &MURUS_BOOT_GROUPS,\n{}",
         config.name,
         config.version,
         config.hash,
@@ -1114,6 +1116,7 @@ pub fn generate_code(config: &Config) -> String {
         config.ipc_test,
         config.tdm_measure,
         config.irq_test,
+        config.fp_test,
         config.console_escape,
         config.console_shell,
         config.single_uart,

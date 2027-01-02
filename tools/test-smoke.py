@@ -5,7 +5,7 @@
 
 Builds the hypervisor with the test-run feature (no guest artifacts), boots
 the four-VM configuration, and requires the deterministic test-run verdict
-after exactly 12 switches.  The marker strings come from the scenario
+after exactly 12 scheduling rounds.  The marker strings come from the scenario
 metadata so the scenario definition stays the single source of truth.
 """
 from __future__ import annotations
@@ -41,7 +41,7 @@ def main() -> int:
                 'service',
                 'guest1',
                 'guest2',
-                'TEST PASS (switches = 12)',
+                'TEST PASS (rounds = 12)',
             ],
             item["timeout_s"],
             name,
@@ -54,7 +54,7 @@ def main() -> int:
             return tl.finish(name, 1)
     finally:
         tl.stop(proc)
-    print(f"{name}: 4-VM banner, 12-switch deterministic TEST PASS", flush=True)
+    print(f"{name}: 4-VM banner, 12-round deterministic TEST PASS", flush=True)
     return tl.finish(name, 0)
 
 
