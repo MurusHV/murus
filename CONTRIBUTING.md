@@ -48,7 +48,7 @@ feature/*         ●──────●
 | 仓库 | 长期分支 | 规则 |
 | --- | --- | --- |
 | `guests`、`service-vm`、`manifest` | `develop`、`main` | 跟随 Murus 的发布节奏。首次稳定发布可直接由 `develop` 当前提交建立/快进 `main`（共享历史，不使用空根提交）；后续按本文件 release/hotfix 流程合并并打 `v<semver>` tag。 |
-| `docs` | `develop`、`main` | 日常提交在 `develop`；`main` 只能通过 `git merge --ff-only develop` 跟随，不做 `release/*`、`hotfix/*`，也不单独要求版本 tag。 |
+| `docs` | `develop`、`main` | 日常提交在 `develop`；`main` 只能通过 `git merge --ff-only develop` 跟随，不做 `release/*`、`hotfix/*`；发布时在 `main` 打与 Murus 对应的 `v<semver>` tag。 |
 | `review` | `main` | 评审交付只需 `main`，不设 `develop`；快照用 `review-YYYYMMDD-roundN` tag 固化。 |
 
 2027-01-02 的 `v0.3.0` 发布是 `guests`、`service-vm`、`manifest` 首次建立 `main`。仓库清单与检出方式见 [`manifest/README.md`](https://github.com/MurusHV/manifest)：`review` 为 `notdefault`，`docs` 保留在默认组；`repo init -b main`/`-b develop` 分别检出各仓库的对应长期分支。
