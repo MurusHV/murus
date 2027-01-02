@@ -32,7 +32,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "murus-config"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "murus-hv-core",
  "toml",
@@ -40,15 +40,15 @@ dependencies = [
 
 [[package]]
 name = "murus-guest-stub"
-version = "0.2.1"
+version = "0.3.0"
 
 [[package]]
 name = "murus-hv-core"
-version = "0.2.1"
+version = "0.3.0"
 
 [[package]]
 name = "murus-platform-qemu-virt"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "murus-config",
  "murus-hv-core",
@@ -56,7 +56,7 @@ dependencies = [
 
 [[package]]
 name = "murus-smmu-shim"
-version = "0.2.1"
+version = "0.3.0"
 
 [[package]]
 name = "proc-macro2"

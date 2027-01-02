@@ -8,6 +8,15 @@
 
 ## [Unreleased]
 
+## [0.3.0] - 2027-01-02
+
+Phase 1 / Phase 1.5 集成发布：覆盖批次 1–7 重构、每角色独立镜像与 staging 镜像源、
+SMMU/PCIe、TDM、故障遏制与外部重启接口，并收口 review N-31～N-42 与 console 连接提示。
+
+### Changed (2027-01-02 配套仓库分支治理)
+
+- `CONTRIBUTING.md` 记录配套仓库分支规则：`guests`/`service-vm`/`manifest` 跟随发布节奏，`docs` 的 `main` 只从 `develop` fast-forward，`review` 只保留 `main`；`manifest` 中 `review` 改为 `notdefault`，`docs` 留在默认组。
+
 ### Changed (2027-01-02 console 连接提示)
 
 - console 连接命令与 `make run`/`make test` 提示统一为 `stty raw -echo; stty opost onlcr; nc 127.0.0.1 4444; stty sane`：`stty raw` 会关闭输出侧 `OPOST`/`ONLCR`，补上 `stty opost onlcr` 后只输出 LF 的裸机 stub（primacy 心跳）在 macOS 和 Linux 上都能回到行首；同步更新 `README.md`、`doc/user/console.md`、`doc/user/quickstart.md`、`doc/user/troubleshooting.md`。
